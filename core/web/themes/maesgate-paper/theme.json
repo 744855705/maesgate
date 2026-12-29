@@ -1,0 +1,9 @@
+{
+  "id": "maesgate-paper",
+  "name": "MaesGate Paper",
+  "description": "极简高对比纸感效率主题，参考 Linear/Notion 的克制排版与细腻层次，支持亮/暗/跟随系统。",
+  "level": 1,
+  "supports_modes": ["light", "dark", "system"],
+  "entry_css": "tokens.css",
+  "entry_js": ""
+}

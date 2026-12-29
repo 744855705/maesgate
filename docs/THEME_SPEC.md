@@ -32,6 +32,14 @@ core/web/themes/                 # 内置主题（Go embed，随二进制发布�
     template.js
 ```
 
+内置官方主题（均支持 `light` / `dark` / `system`）：
+
+| 主题 id | 风格定位 | Level |
+| --- | --- | --- |
+| `maesgate-studio` | 默认精密工坊风 | 1 |
+| `maesgate-paper` | 极简纸感高对比效率风 | 1 |
+| `maesgate-terminal` | 等宽字体高密度极客控制台风（Solarized 亮色 / 冷峻暗色） | 2 |
+
 ### 2.1 主题 id 规则
 
 - 必须与主题目录名完全一致；
@@ -389,10 +397,125 @@ SDK 提供以下 Promise 风格动作（具体参数与后端 `/api/v1/*` 契约
 
 Level 2 模板示例见 `template.js` 生命周期契约（§6）；其 `theme.json` 需同时设置 `"level": 2` 与 `"entry_js": "template.js"`。
 
+### 10.1 Level 2 外部模板主题：完整最小可运行示例
+
+以下脚本在 `$MAESGATE_HOME/themes/rose-pine/`（缺省 `~/.maesgate/themes/rose-pine/`）落盘一套可直接运行的 Level 2 外部主题，保存后无需重启服务：
+
+```bash
+THEME_DIR="${MAESGATE_HOME:-$HOME/.maesgate}/themes/rose-pine"
+mkdir -p "$THEME_DIR"
+
+cat > "$THEME_DIR/theme.json" <<'JSON'
+{
+  "id": "rose-pine",
+  "name": "Rose Pine Layer2",
+  "description": "External Level 2 template theme example",
+  "level": 2,
+  "supports_modes": ["light", "dark", "system"],
+  "entry_css": "tokens.css",
+  "entry_js": "template.js"
+}
+JSON
+
+cat > "$THEME_DIR/tokens.css" <<'CSS'
+:root {
+  --mg-radius-sm: 6px;
+  --mg-radius-md: 10px;
+  --mg-radius-lg: 14px;
+  --mg-shadow-sm: 0 1px 2px rgba(0, 0, 0, .08);
+  --mg-shadow-md: 0 6px 20px rgba(0, 0, 0, .12);
+  --mg-font-sans: system-ui, sans-serif;
+  --mg-font-mono: ui-monospace, monospace;
+}
+[data-color-mode="light"] {
+  --mg-bg: #faf4ed;
+  --mg-bg-subtle: #f2e9e1;
+  --mg-surface: #fffaf3;
+  --mg-surface-elevated: #ffffff;
+  --mg-border: #dfdad9;
+  --mg-border-subtle: #ebe5e3;
+  --mg-text: #575279;
+  --mg-text-secondary: #6e6a86;
+  --mg-text-muted: #9893a5;
+  --mg-accent: #907aa9;
+  --mg-accent-soft: #f4eef8;
+  --mg-ok: #56949f;
+  --mg-ok-soft: #e9f3f4;
+  --mg-warn: #ea9d34;
+  --mg-warn-soft: #fdf3e3;
+  --mg-danger: #b4637a;
+  --mg-danger-soft: #f9e9ee;
+}
+[data-color-mode="dark"] {
+  --mg-bg: #191724;
+  --mg-bg-subtle: #1f1d2e;
+  --mg-surface: #26233a;
+  --mg-surface-elevated: #2e2a44;
+  --mg-border: #403d52;
+  --mg-border-subtle: #302d41;
+  --mg-text: #e0def4;
+  --mg-text-secondary: #c4c0d9;
+  --mg-text-muted: #908caa;
+  --mg-accent: #c4a7e7;
+  --mg-accent-soft: #312a45;
+  --mg-ok: #9ccfd8;
+  --mg-ok-soft: #23343a;
+  --mg-warn: #f6c177;
+  --mg-warn-soft: #3d3124;
+  --mg-danger: #eb6f92;
+  --mg-danger-soft: #3c2530;
+}
+CSS
+
+cat > "$THEME_DIR/template.js" <<'JS'
+var unsubscribe = null;
+var mountedContainer = null;
+
+export function mount(container, core) {
+  mountedContainer = container || null;
+  if (container && container.setAttribute) {
+    container.setAttribute("data-rose-pine", "mounted");
+  }
+  if (core && typeof core.subscribe === "function") {
+    unsubscribe = core.subscribe(function () { /* 按需响应状态变化 */ });
+  }
+}
+
+export function onColorModeChange(mode) {
+  var html = typeof document !== "undefined" ? document.documentElement : null;
+  if (html && html.setAttribute) {
+    html.setAttribute("data-rose-pine-mode", mode === "light" ? "light" : "dark");
+  }
+}
+
+export function unmount() {
+  if (typeof unsubscribe === "function") { unsubscribe(); unsubscribe = null; }
+  if (mountedContainer && mountedContainer.removeAttribute) {
+    mountedContainer.removeAttribute("data-rose-pine");
+  }
+  mountedContainer = null;
+  var html = typeof document !== "undefined" ? document.documentElement : null;
+  if (html && html.removeAttribute) {
+    html.removeAttribute("data-rose-pine-mode");
+  }
+}
+JS
+```
+
+验证发现与加载（默认监听 `127.0.0.1:7420`）：
+
+```bash
+curl -sS http://127.0.0.1:7420/api/v1/themes
+curl -sSI http://127.0.0.1:7420/themes/rose-pine/tokens.css
+curl -sSI http://127.0.0.1:7420/themes/rose-pine/template.js
+```
+
+预期 `GET /api/v1/themes` 返回的 `rose-pine` 条目满足 `source: "external"`、`level: 2`、`entry_js: "template.js"`，两个静态资源均返回 `200` 且 `Cache-Control: no-store`。
+
 ## 11. 验收与测试命令
 
 ```bash
-cd core && go test -race -count=1 ./internal/server/... ./web/...
+cd core && go test -race -count=1 ./...
 ```
 
-测试至少覆盖：内置主题扫描、外部目录覆盖与热加载、文件级回退内置、畸形 manifest 容错、路径穿越/绝对路径/反斜杠拦截、文件与主题目录符号链接逃逸拦截、Content-Type 映射、嵌入资源离线红线与现有页面测试。
+测试至少覆盖：三套官方内置主题（`maesgate-studio` / `maesgate-paper` / `maesgate-terminal`）扫描与静态资源加载、外部目录覆盖与热加载、文件级回退内置、畸形 manifest 容错、路径穿越/绝对路径/反斜杠拦截、文件与主题目录符号链接逃逸拦截、Content-Type 映射、Level 2 模板生命周期契约、嵌入资源离线红线与现有页面测试。

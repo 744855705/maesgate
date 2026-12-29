@@ -135,9 +135,18 @@ func TestThemesListBuiltinAndPublic(t *testing.T) {
 		t.Fatalf("served theme.json does not match embedded manifest")
 	}
 
-	status, _, body = httpGetThemeBody(t, ts.Client(), ts.URL+"/themes/maesgate-studio/tokens.css")
-	if status != http.StatusNotFound || !strings.Contains(string(body), `"not_found"`) {
-		t.Fatalf("missing built-in asset status = %d body=%s want 404 JSON not_found", status, string(body))
+	status, headers, body = httpGetThemeBody(t, ts.Client(), ts.URL+"/themes/maesgate-studio/tokens.css")
+	if status != http.StatusOK {
+		t.Fatalf("GET built-in tokens.css status = %d want 200 (body=%s)", status, string(body))
+	}
+	if !strings.Contains(headers.Get("Content-Type"), "text/css") {
+		t.Fatalf("tokens.css content-type = %q want text/css", headers.Get("Content-Type"))
+	}
+	if headers.Get("Cache-Control") != "no-store" {
+		t.Fatalf("tokens.css cache-control = %q want no-store", headers.Get("Cache-Control"))
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		t.Fatalf("built-in tokens.css returned empty body")
 	}
 	status, _, body = httpGetThemeBody(t, ts.Client(), ts.URL+"/themes/missing-theme/theme.json")
 	if status != http.StatusNotFound || !strings.Contains(string(body), `"not_found"`) {
@@ -402,6 +411,161 @@ func TestThemesContentTypes(t *testing.T) {
 		}
 		if len(bytes.TrimSpace(body)) == 0 {
 			t.Fatalf("GET %s returned empty body", name)
+		}
+	}
+}
+
+// TestThemesOfficialBuiltinPackages 验证三套官方内置主题通过 /api/v1/themes 稳定发现，
+// 每套主题的 theme.json、tokens.css 以及 Level 2 的 template.js 都能经静态资源路由加载。
+func TestThemesOfficialBuiltinPackages(t *testing.T) {
+	_, ts := newThemeTestServer(t)
+	themes := fetchThemeList(t, ts.Client(), ts.URL)
+	official := []struct {
+		id       string
+		level    int
+		entryCSS string
+		entryJS  string
+	}{
+		{id: "maesgate-paper", level: 1, entryCSS: "tokens.css"},
+		{id: "maesgate-studio", level: 1, entryCSS: "tokens.css"},
+		{id: "maesgate-terminal", level: 2, entryCSS: "tokens.css", entryJS: "template.js"},
+	}
+	previous := ""
+	for _, want := range official {
+		got, ok := findTheme(themes, want.id)
+		if !ok {
+			t.Fatalf("official built-in theme %q not discovered: %+v", want.id, themes)
+		}
+		if got.Source != "builtin" {
+			t.Fatalf("%s source = %q want builtin", want.id, got.Source)
+		}
+		if got.Name == "" || got.Description == "" {
+			t.Fatalf("%s metadata missing: %+v", want.id, got)
+		}
+		if got.Level != want.level {
+			t.Fatalf("%s level = %d want %d", want.id, got.Level, want.level)
+		}
+		if strings.Join(got.SupportsModes, ",") != "light,dark,system" {
+			t.Fatalf("%s supports_modes = %v want [light dark system]", want.id, got.SupportsModes)
+		}
+		if got.EntryCSS != want.entryCSS || got.EntryJS != want.entryJS {
+			t.Fatalf("%s entries = (%q,%q) want (%q,%q)", want.id, got.EntryCSS, got.EntryJS, want.entryCSS, want.entryJS)
+		}
+		if got.ID < previous {
+			t.Fatalf("themes must be sorted by id: %q appeared after %q", got.ID, previous)
+		}
+		previous = got.ID
+
+		assets := []struct {
+			file        string
+			contentType string
+		}{
+			{file: "theme.json", contentType: "application/json"},
+			{file: want.entryCSS, contentType: "text/css"},
+		}
+		if want.entryJS != "" {
+			assets = append(assets, struct {
+				file        string
+				contentType string
+			}{file: want.entryJS, contentType: "javascript"})
+		}
+		for _, asset := range assets {
+			status, headers, body := httpGetThemeBody(t, ts.Client(), ts.URL+"/themes/"+want.id+"/"+asset.file)
+			if status != http.StatusOK {
+				t.Fatalf("GET /themes/%s/%s status = %d want 200 (body=%s)", want.id, asset.file, status, string(body))
+			}
+			if !strings.Contains(headers.Get("Content-Type"), asset.contentType) {
+				t.Fatalf("GET /themes/%s/%s content-type = %q want %q", want.id, asset.file, headers.Get("Content-Type"), asset.contentType)
+			}
+			if headers.Get("Cache-Control") != "no-store" {
+				t.Fatalf("GET /themes/%s/%s cache-control = %q want no-store", want.id, asset.file, headers.Get("Cache-Control"))
+			}
+			if len(bytes.TrimSpace(body)) == 0 {
+				t.Fatalf("GET /themes/%s/%s returned empty body", want.id, asset.file)
+			}
+			embedded, err := web.FS.ReadFile("themes/" + want.id + "/" + asset.file)
+			if err != nil {
+				t.Fatalf("read embedded themes/%s/%s: %v", want.id, asset.file, err)
+			}
+			if !bytes.Equal(body, embedded) {
+				t.Fatalf("GET /themes/%s/%s does not match embedded asset", want.id, asset.file)
+			}
+		}
+	}
+}
+
+// TestThemesExternalOverrideOfficialPackages 验证外部目录可覆盖官方内置主题包（含 Level 2 模板脚本），
+// 删除外部覆盖后立即回退内置版本，且不需要重启服务。
+func TestThemesExternalOverrideOfficialPackages(t *testing.T) {
+	srv, ts := newThemeTestServer(t)
+	home := srv.opts.HomeDir
+	client := ts.Client()
+
+	paperDir := filepath.Join(home, "themes", "maesgate-paper")
+	paperManifest := `{"id":"maesgate-paper","name":"Paper External","description":"override paper","level":1,"supports_modes":["light"],"entry_css":"tokens.css"}`
+	mustWriteThemeTestFile(t, filepath.Join(paperDir, "theme.json"), paperManifest)
+	mustWriteThemeTestFile(t, filepath.Join(paperDir, "tokens.css"), "/* external paper */\n")
+
+	themes := fetchThemeList(t, client, ts.URL)
+	paper, ok := findTheme(themes, "maesgate-paper")
+	if !ok || paper.Source != "external" || paper.Name != "Paper External" {
+		t.Fatalf("external maesgate-paper override not applied: %+v", paper)
+	}
+	if strings.Join(paper.SupportsModes, ",") != "light" {
+		t.Fatalf("external maesgate-paper supports_modes = %v want [light]", paper.SupportsModes)
+	}
+	status, headers, body := httpGetThemeBody(t, client, ts.URL+"/themes/maesgate-paper/tokens.css")
+	if status != http.StatusOK || string(body) != "/* external paper */\n" {
+		t.Fatalf("GET external maesgate-paper tokens.css status=%d body=%q", status, string(body))
+	}
+	if !strings.Contains(headers.Get("Content-Type"), "text/css") {
+		t.Fatalf("external paper tokens.css content-type = %q want text/css", headers.Get("Content-Type"))
+	}
+
+	terminalDir := filepath.Join(home, "themes", "maesgate-terminal")
+	terminalManifest := `{"id":"maesgate-terminal","name":"Terminal External","description":"override terminal","level":2,"supports_modes":["light","dark","system"],"entry_css":"tokens.css","entry_js":"template.js"}`
+	mustWriteThemeTestFile(t, filepath.Join(terminalDir, "theme.json"), terminalManifest)
+	mustWriteThemeTestFile(t, filepath.Join(terminalDir, "tokens.css"), "/* external terminal */\n")
+	mustWriteThemeTestFile(t, filepath.Join(terminalDir, "template.js"), "export function mount() {}\nexport function onColorModeChange() {}\nexport function unmount() {}\n")
+
+	themes = fetchThemeList(t, client, ts.URL)
+	terminal, ok := findTheme(themes, "maesgate-terminal")
+	if !ok || terminal.Source != "external" || terminal.Name != "Terminal External" || terminal.Level != 2 || terminal.EntryJS != "template.js" {
+		t.Fatalf("external maesgate-terminal override not applied: %+v", terminal)
+	}
+	status, headers, body = httpGetThemeBody(t, client, ts.URL+"/themes/maesgate-terminal/template.js")
+	if status != http.StatusOK || !strings.Contains(string(body), "export function mount") {
+		t.Fatalf("GET external maesgate-terminal template.js status=%d body=%q", status, string(body))
+	}
+	if !strings.Contains(headers.Get("Content-Type"), "javascript") {
+		t.Fatalf("external terminal template.js content-type = %q want javascript", headers.Get("Content-Type"))
+	}
+
+	// 删除外部覆盖后，三套官方主题都回退到内嵌版本。
+	if err := os.RemoveAll(paperDir); err != nil {
+		t.Fatalf("remove external paper: %v", err)
+	}
+	if err := os.RemoveAll(terminalDir); err != nil {
+		t.Fatalf("remove external terminal: %v", err)
+	}
+	themes = fetchThemeList(t, client, ts.URL)
+	for _, id := range []string{"maesgate-paper", "maesgate-terminal"} {
+		restored, found := findTheme(themes, id)
+		if !found || restored.Source != "builtin" {
+			t.Fatalf("builtin %s not restored after external removal: %+v", id, restored)
+		}
+	}
+	for _, file := range []string{"tokens.css", "template.js"} {
+		status, _, body = httpGetThemeBody(t, client, ts.URL+"/themes/maesgate-terminal/"+file)
+		if status != http.StatusOK {
+			t.Fatalf("GET restored built-in terminal %s status = %d want 200", file, status)
+		}
+		embedded, err := web.FS.ReadFile("themes/maesgate-terminal/" + file)
+		if err != nil {
+			t.Fatalf("read embedded terminal %s: %v", file, err)
+		}
+		if !bytes.Equal(body, embedded) {
+			t.Fatalf("restored built-in terminal %s does not match embedded asset", file)
 		}
 	}
 }

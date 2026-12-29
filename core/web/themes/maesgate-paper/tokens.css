@@ -1,0 +1,122 @@
+/* MaesGate Paper 主题 Token — 极简纸感高对比效率主题（Level 1） */
+/* 遵循 docs/THEME_SPEC.md 第 5 节：提供亮/暗两套完整语义变量。 */
+
+:root {
+  /* 几何：更克制的圆角与紧凑间距 */
+  --mg-radius-sm: 3px;
+  --mg-radius-md: 6px;
+  --mg-radius-lg: 8px;
+  --mg-radius-full: 999px;
+  --mg-space-1: 0.25rem;
+  --mg-space-2: 0.5rem;
+  --mg-space-3: 0.75rem;
+  --mg-space-4: 1rem;
+  --mg-space-5: 1.25rem;
+  --mg-space-6: 1.5rem;
+  /* 字体与排版 */
+  --mg-font-sans: "Inter", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mg-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --mg-font-size-sm: 0.75rem;
+  --mg-font-size-base: 0.875rem;
+  --mg-font-size-lg: 1.05rem;
+  --mg-line-height: 1.6;
+  /* 布局与层级 */
+  --mg-nav-width: 232px;
+  --mg-toolbar-height: 48px;
+  --mg-z-header: 30;
+  --mg-z-modal: 120;
+  --mg-z-toast: 90;
+  /* 动效 */
+  --mg-transition-fast: 110ms ease;
+  --mg-transition-normal: 180ms ease;
+}
+
+[data-color-mode="light"] {
+  color-scheme: light;
+  --mg-bg: #f7f6f2;
+  --mg-bg-subtle: #efede6;
+  --mg-surface: #ffffff;
+  --mg-surface-elevated: #ffffff;
+  --mg-surface-hover: #f2f0ea;
+  --mg-border: #dcd8cf;
+  --mg-border-subtle: #e9e6df;
+  --mg-border-strong: #bdb7aa;
+  --mg-text: #1f1e1c;
+  --mg-text-secondary: #4b4842;
+  --mg-text-muted: #7a756b;
+  --mg-text-inverse: #ffffff;
+  --mg-accent: #1a56db;
+  --mg-accent-bright: #2f6bf0;
+  --mg-accent-hover: #1747b8;
+  --mg-accent-soft: #e8efff;
+  --mg-accent-strong: #123a99;
+  --mg-on-accent: #ffffff;
+  --mg-focus-ring: rgba(26, 86, 219, 0.22);
+  --mg-ok: #087a55;
+  --mg-ok-soft: #e4f5ed;
+  --mg-warn: #8a5a00;
+  --mg-warn-soft: #fbf1dd;
+  --mg-danger: #b42323;
+  --mg-danger-soft: #fbe8e8;
+  --mg-info: #1a56db;
+  --mg-info-soft: #e8efff;
+  --mg-violet: #6d3fd4;
+  --mg-violet-soft: #f0eafc;
+  --mg-on-warn: #ffffff;
+  --mg-input-bg: #ffffff;
+  --mg-inset: #f1efe9;
+  --mg-code-bg: #f1efe9;
+  --mg-overlay: rgba(24, 22, 18, 0.42);
+  --mg-overlay-soft: rgba(24, 22, 18, 0.28);
+  --mg-qr-bg: #ffffff;
+  --mg-terminal-bg: #1c1b19;
+  --mg-terminal-text: #c9f0d8;
+  --mg-shadow-sm: 0 1px 1px rgba(24, 22, 18, 0.05);
+  --mg-shadow-md: 0 6px 18px rgba(24, 22, 18, 0.08);
+  --mg-shadow-lg: 0 16px 40px rgba(24, 22, 18, 0.12);
+}
+
+[data-color-mode="dark"] {
+  color-scheme: dark;
+  --mg-bg: #171614;
+  --mg-bg-subtle: #1e1c19;
+  --mg-surface: #24221e;
+  --mg-surface-elevated: #2b2823;
+  --mg-surface-hover: #302d27;
+  --mg-border: #3b3731;
+  --mg-border-subtle: #2e2b26;
+  --mg-border-strong: #504b42;
+  --mg-text: #ece8df;
+  --mg-text-secondary: #c2bcb0;
+  --mg-text-muted: #928b7e;
+  --mg-text-inverse: #171614;
+  --mg-accent: #8fb3ff;
+  --mg-accent-bright: #a6c3ff;
+  --mg-accent-hover: #b3ccff;
+  --mg-accent-soft: #232d42;
+  --mg-accent-strong: #c6d9ff;
+  --mg-on-accent: #0d1220;
+  --mg-focus-ring: rgba(143, 179, 255, 0.28);
+  --mg-ok: #6fd3a7;
+  --mg-ok-soft: #1c342a;
+  --mg-warn: #e9b965;
+  --mg-warn-soft: #3a2e1c;
+  --mg-danger: #f08a8a;
+  --mg-danger-soft: #3b2424;
+  --mg-info: #8fb3ff;
+  --mg-info-soft: #202c42;
+  --mg-violet: #b9a2ff;
+  --mg-violet-soft: #2b2444;
+  --mg-on-warn: #1a1408;
+  --mg-input-bg: #1b1916;
+  --mg-inset: #141310;
+  --mg-code-bg: #201e1a;
+  --mg-overlay: rgba(5, 5, 4, 0.7);
+  --mg-overlay-soft: rgba(5, 5, 4, 0.55);
+  --mg-qr-bg: #ffffff;
+  --mg-terminal-bg: #0f0e0c;
+  --mg-terminal-text: #a8e8c0;
+  --mg-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --mg-shadow-md: 0 8px 22px rgba(0, 0, 0, 0.38);
+  --mg-shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.46);
+}

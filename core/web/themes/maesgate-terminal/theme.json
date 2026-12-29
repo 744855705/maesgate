@@ -1,0 +1,9 @@
+{
+  "id": "maesgate-terminal",
+  "name": "MaesGate Terminal",
+  "description": "等宽字体高密度极客控制台主题，Solarized 亮色与冷峻暗色双模式，配套 Level 2 终端皮肤模板。",
+  "level": 2,
+  "supports_modes": ["light", "dark", "system"],
+  "entry_css": "tokens.css",
+  "entry_js": "template.js"
+}

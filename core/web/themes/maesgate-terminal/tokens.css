@@ -1,0 +1,122 @@
+/* MaesGate Terminal 主题 Token — 等宽高密度极客控制台主题（Level 2） */
+/* 遵循 docs/THEME_SPEC.md 第 5 节：亮色采用 Solarized Light，暗色采用冷峻控制台配色。 */
+
+:root {
+  /* 几何：终端风小圆角与紧凑间距 */
+  --mg-radius-sm: 2px;
+  --mg-radius-md: 4px;
+  --mg-radius-lg: 6px;
+  --mg-radius-full: 999px;
+  --mg-space-1: 0.2rem;
+  --mg-space-2: 0.4rem;
+  --mg-space-3: 0.6rem;
+  --mg-space-4: 0.8rem;
+  --mg-space-5: 1rem;
+  --mg-space-6: 1.25rem;
+  /* 字体与排版：全等宽、高密度 */
+  --mg-font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --mg-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --mg-font-size-sm: 0.7rem;
+  --mg-font-size-base: 0.8rem;
+  --mg-font-size-lg: 0.95rem;
+  --mg-line-height: 1.45;
+  /* 布局与层级 */
+  --mg-nav-width: 232px;
+  --mg-toolbar-height: 44px;
+  --mg-z-header: 30;
+  --mg-z-modal: 120;
+  --mg-z-toast: 90;
+  /* 动效：终端式快速反馈 */
+  --mg-transition-fast: 80ms linear;
+  --mg-transition-normal: 140ms ease;
+}
+
+[data-color-mode="light"] {
+  color-scheme: light;
+  --mg-bg: #fdf6e3;
+  --mg-bg-subtle: #eee8d5;
+  --mg-surface: #fffdf7;
+  --mg-surface-elevated: #ffffff;
+  --mg-surface-hover: #f4eedb;
+  --mg-border: #d9d2bd;
+  --mg-border-subtle: #e7e1ce;
+  --mg-border-strong: #b9b29b;
+  --mg-text: #073642;
+  --mg-text-secondary: #586e75;
+  --mg-text-muted: #6f8388;
+  --mg-text-inverse: #fdf6e3;
+  --mg-accent: #268bd2;
+  --mg-accent-bright: #2f9be6;
+  --mg-accent-hover: #1c73b5;
+  --mg-accent-soft: #e3eff8;
+  --mg-accent-strong: #155a8f;
+  --mg-on-accent: #ffffff;
+  --mg-focus-ring: rgba(38, 139, 210, 0.25);
+  --mg-ok: #4e7900;
+  --mg-ok-soft: #eaf2d4;
+  --mg-warn: #9a6b00;
+  --mg-warn-soft: #fbf0cf;
+  --mg-danger: #c42b28;
+  --mg-danger-soft: #fbe4e2;
+  --mg-info: #0f74b8;
+  --mg-info-soft: #e3eff8;
+  --mg-violet: #5b56c7;
+  --mg-violet-soft: #ecebfa;
+  --mg-on-warn: #ffffff;
+  --mg-input-bg: #fffdf7;
+  --mg-inset: #f4eedb;
+  --mg-code-bg: #f1ebd8;
+  --mg-overlay: rgba(7, 54, 66, 0.42);
+  --mg-overlay-soft: rgba(7, 54, 66, 0.28);
+  --mg-qr-bg: #ffffff;
+  --mg-terminal-bg: #073642;
+  --mg-terminal-text: #93a1a1;
+  --mg-shadow-sm: 0 1px 0 rgba(7, 54, 66, 0.06);
+  --mg-shadow-md: 0 4px 14px rgba(7, 54, 66, 0.10);
+  --mg-shadow-lg: 0 12px 30px rgba(7, 54, 66, 0.14);
+}
+
+[data-color-mode="dark"] {
+  color-scheme: dark;
+  --mg-bg: #0a0f14;
+  --mg-bg-subtle: #0f151c;
+  --mg-surface: #131a22;
+  --mg-surface-elevated: #18212b;
+  --mg-surface-hover: #1c2733;
+  --mg-border: #243140;
+  --mg-border-subtle: #1a242f;
+  --mg-border-strong: #33475c;
+  --mg-text: #dbe7f0;
+  --mg-text-secondary: #a9bac8;
+  --mg-text-muted: #7b8d9c;
+  --mg-text-inverse: #0a0f14;
+  --mg-accent: #5fd7ff;
+  --mg-accent-bright: #7de2ff;
+  --mg-accent-hover: #86e6ff;
+  --mg-accent-soft: #0f2c3a;
+  --mg-accent-strong: #a6ecff;
+  --mg-on-accent: #04222e;
+  --mg-focus-ring: rgba(95, 215, 255, 0.3);
+  --mg-ok: #5ce0a4;
+  --mg-ok-soft: #102c22;
+  --mg-warn: #f0c261;
+  --mg-warn-soft: #332a16;
+  --mg-danger: #ff7b7b;
+  --mg-danger-soft: #341c1e;
+  --mg-info: #6ec1ff;
+  --mg-info-soft: #10293a;
+  --mg-violet: #b39cff;
+  --mg-violet-soft: #241e3a;
+  --mg-on-warn: #1c1404;
+  --mg-input-bg: #0d1319;
+  --mg-inset: #080c10;
+  --mg-code-bg: #101720;
+  --mg-overlay: rgba(2, 5, 8, 0.72);
+  --mg-overlay-soft: rgba(2, 5, 8, 0.55);
+  --mg-qr-bg: #ffffff;
+  --mg-terminal-bg: #05080b;
+  --mg-terminal-text: #5fd7ff;
+  --mg-shadow-sm: 0 1px 0 rgba(0, 0, 0, 0.4);
+  --mg-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
+  --mg-shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
