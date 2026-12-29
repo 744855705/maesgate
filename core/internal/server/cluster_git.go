@@ -699,11 +699,8 @@ func (s *Server) collectGroupMergeBranches(ctx context.Context, groupID, repoID 
 	return out
 }
 
-// launchMergeTask 通过既有 launcher 通道向目标执行器派发 launch_session，拉起合并智能体会话。
-func (s *Server) launchMergeTask(ctx context.Context, group *model.Group, sourceTask *model.Task, mergeTask db.MergeTask, branches []mergeSourceBranch) {
-	if s.launcher == nil || strings.TrimSpace(mergeTask.ExecutorID) == "" {
-		return
-	}
+// mergeLaunchPayload 构造合并任务的 launch_session 载荷与虚拟任务路由信息。
+func (s *Server) mergeLaunchPayload(ctx context.Context, group *model.Group, sourceTask *model.Task, mergeTask db.MergeTask, branches []mergeSourceBranch) (*model.Task, []byte, error) {
 	shortBase := strings.TrimPrefix(strings.TrimSpace(mergeTask.TargetBaseBranch), "refs/heads/")
 	if shortBase == "" {
 		shortBase = "main"
@@ -711,6 +708,11 @@ func (s *Server) launchMergeTask(ctx context.Context, group *model.Group, source
 	repoName := filepath.Base(strings.TrimRight(strings.TrimSpace(group.RepoPath), "/\\"))
 	if repoName == "" || repoName == "." {
 		repoName = group.GroupID
+	}
+	if sourceTask == nil && strings.TrimSpace(mergeTask.SourceTaskID) != "" {
+		if t, err := s.engine.GetTask(ctx, mergeTask.SourceTaskID); err == nil {
+			sourceTask = t
+		}
 	}
 	targetModel := ""
 	targetProvider := ""
@@ -754,6 +756,18 @@ func (s *Server) launchMergeTask(ctx context.Context, group *model.Group, source
 		payload["git_user_email"] = ov.Email
 	}
 	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, nil, err
+	}
+	return synthTask, raw, nil
+}
+
+// launchMergeTask 通过既有 launcher 通道向目标执行器派发 launch_session，拉起合并智能体会话。
+func (s *Server) launchMergeTask(ctx context.Context, group *model.Group, sourceTask *model.Task, mergeTask db.MergeTask, branches []mergeSourceBranch) {
+	if s.launcher == nil || strings.TrimSpace(mergeTask.ExecutorID) == "" {
+		return
+	}
+	synthTask, raw, err := s.mergeLaunchPayload(ctx, group, sourceTask, mergeTask, branches)
 	if err != nil {
 		s.logger.Printf("encode merge launch_session for %s: %v", mergeTask.MergeTaskID, err)
 		return

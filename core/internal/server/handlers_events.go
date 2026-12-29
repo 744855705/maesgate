@@ -170,10 +170,57 @@ func (s *Server) replayPendingLaunches(ctx context.Context, w http.ResponseWrite
 			}
 		}
 	}
+	// 补推仍处于 queued 状态的组级/任务级合并任务，防止服务端刚重启或执行器短暂重连时丢失合并开窗指令。
+	if err := s.replayQueuedMergeTasks(ctx, w, executorID); err != nil {
+		return 0, err
+	}
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
 	}
 	return 0, nil
+}
+
+// replayQueuedMergeTasks 在执行器建立/重连 launcher SSE 时，补推归属该执行器的 queued 合并任务。
+func (s *Server) replayQueuedMergeTasks(ctx context.Context, w http.ResponseWriter, executorID string) error {
+	if s.store == nil {
+		return nil
+	}
+	for _, status := range []model.GroupStatus{model.GroupPendingMerge, model.GroupRunning} {
+		groups, err := s.engine.ListGroups(ctx, string(status))
+		if err != nil {
+			return err
+		}
+		for i := range groups {
+			group := groups[i]
+			mergeTasks, err := s.store.ListMergeTasksByGroup(ctx, group.GroupID)
+			if err != nil {
+				continue
+			}
+			for _, mt := range mergeTasks {
+				if mt.Status != "queued" {
+					continue
+				}
+				target := strings.TrimSpace(mt.ExecutorID)
+				if executorID == "" {
+					if target != "" {
+						continue
+					}
+				} else if target != "" && target != executorID {
+					continue
+				}
+				repoID := managedRepoID(mt.ProjectID, mt.GroupID)
+				branches := s.collectGroupMergeBranches(ctx, group.GroupID, repoID, nil)
+				_, raw, err := s.mergeLaunchPayload(ctx, &group, nil, mt, branches)
+				if err != nil {
+					continue
+				}
+				if err := writeFrame(w, frame{name: "launch_session", data: raw}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // handleEventHistory 以 JSON 返回历史事件，供 CLI watch 的反竞态预检使用。
