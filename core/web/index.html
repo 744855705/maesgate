@@ -3,9 +3,37 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
   <link rel="icon" href="data:,">
   <title>MaesGate 控制台</title>
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var storage = null;
+      try { storage = window.localStorage; } catch (err) { storage = null; }
+      var theme = "maesgate-studio";
+      var mode = "system";
+      if (storage) {
+        try {
+          var savedTheme = String(storage.getItem("mg-theme") || "");
+          if (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(savedTheme)) { theme = savedTheme; }
+          var savedMode = String(storage.getItem("mg-color-mode") || "");
+          if (savedMode === "light" || savedMode === "dark" || savedMode === "system") { mode = savedMode; }
+        } catch (err) { /* 隐私模式下退回默认值 */ }
+      }
+      var resolved = mode;
+      if (mode === "system") {
+        var prefersDark = false;
+        try {
+          prefersDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        } catch (err) { prefersDark = false; }
+        resolved = prefersDark ? "dark" : "light";
+      }
+      root.setAttribute("data-theme", theme);
+      root.setAttribute("data-color-mode", resolved);
+      if (root.style) { root.style.colorScheme = resolved; }
+    })();
+  </script>
   <link rel="stylesheet" href="/app.css">
   <script src="/modules/dag_graph.js" defer></script>
   <script src="/modules/diff_viewer.js" defer></script>

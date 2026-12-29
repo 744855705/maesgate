@@ -450,3 +450,155 @@ func TestEmbeddedSDKAndThemeManagerContract(t *testing.T) {
 		t.Fatalf("SDK scripts must load before app.js (core=%d theme=%d app=%d)", coreIndex, themeIndex, appIndex)
 	}
 }
+
+// requiredSemanticColorTokens 是 THEME_SPEC 第 5.2 节规定所有主题必须提供的颜色类语义 Token。
+var requiredSemanticColorTokens = []string{
+	"--mg-bg:", "--mg-bg-subtle:", "--mg-surface:", "--mg-surface-elevated:",
+	"--mg-border:", "--mg-border-subtle:",
+	"--mg-text:", "--mg-text-secondary:", "--mg-text-muted:",
+	"--mg-accent:", "--mg-accent-soft:",
+	"--mg-ok:", "--mg-ok-soft:",
+	"--mg-warn:", "--mg-warn-soft:",
+	"--mg-danger:", "--mg-danger-soft:",
+}
+
+// requiredSemanticBaseTokens 是几何、阴影与字体类语义 Token。
+var requiredSemanticBaseTokens = []string{
+	"--mg-radius-sm:", "--mg-radius-md:", "--mg-radius-lg:",
+	"--mg-shadow-sm:", "--mg-shadow-md:",
+	"--mg-font-sans:", "--mg-font-mono:",
+}
+
+// extractColorModeBlock 从主题 CSS 中提取指定颜色模式的声明块内容。
+func extractColorModeBlock(t *testing.T, css, mode string) string {
+	t.Helper()
+	marker := `[data-color-mode="` + mode + `"]`
+	start := strings.Index(css, marker)
+	if start < 0 {
+		t.Fatalf("missing color mode selector %s", marker)
+	}
+	open := strings.Index(css[start:], "{")
+	if open < 0 {
+		t.Fatalf("missing opening brace after selector %s", marker)
+	}
+	open += start
+	end := strings.Index(css[open:], "}")
+	if end < 0 {
+		t.Fatalf("missing closing brace for selector %s", marker)
+	}
+	return css[open : open+end]
+}
+
+// TestThemeSemanticTokensCompleteInLightAndDark 验证 base.css 与 maesgate-studio/tokens.css
+// 都提供完整语义变量，且亮/暗两套模式各自完整定义颜色 Token。
+func TestThemeSemanticTokensCompleteInLightAndDark(t *testing.T) {
+	for _, name := range []string{"themes/base.css", "themes/maesgate-studio/tokens.css"} {
+		data, err := FS.ReadFile(name)
+		if err != nil {
+			t.Fatalf("embedded %s missing: %v", name, err)
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			t.Fatalf("embedded %s is empty", name)
+		}
+		css := string(data)
+		lower := strings.ToLower(css)
+		if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") {
+			t.Fatalf("%s must not contain external HTTP reference", name)
+		}
+		if strings.Contains(css, "console.") {
+			t.Fatalf("%s must not contain console.*", name)
+		}
+		for _, token := range requiredSemanticBaseTokens {
+			if !strings.Contains(css, token) {
+				t.Fatalf("%s missing base token %s", name, token)
+			}
+		}
+		for _, mode := range []string{"light", "dark"} {
+			block := extractColorModeBlock(t, css, mode)
+			for _, token := range requiredSemanticColorTokens {
+				if !strings.Contains(block, token) {
+					t.Fatalf("%s %s mode block missing token %s", name, mode, token)
+				}
+			}
+		}
+	}
+}
+
+// TestAppCSSUsesSemanticTokensOnly 验证 app.css 顶部引入默认主题 Token，且不再包含任何
+// 硬编码色值或旧版 --bg/--panel 等非语义变量。
+func TestAppCSSUsesSemanticTokensOnly(t *testing.T) {
+	data, err := FS.ReadFile("app.css")
+	if err != nil {
+		t.Fatalf("read app.css: %v", err)
+	}
+	css := string(data)
+	if !strings.Contains(css, `@import url("/themes/maesgate-studio/tokens.css");`) {
+		t.Fatalf("app.css must import default theme tokens")
+	}
+	lower := strings.ToLower(css)
+	if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") {
+		t.Fatalf("app.css must not contain external HTTP reference")
+	}
+	hexColor := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
+	if hexColor.MatchString(css) {
+		t.Fatalf("app.css must not contain hardcoded hex colors: %v", hexColor.FindString(css))
+	}
+	funcColor := regexp.MustCompile(`\b(?:rgb|rgba|hsl|hsla)\(`)
+	if funcColor.MatchString(css) {
+		t.Fatalf("app.css must not contain hardcoded color functions: %v", funcColor.FindString(css))
+	}
+	if strings.Contains(css, "color-scheme: dark") {
+		t.Fatalf("app.css must not pin color-scheme to dark")
+	}
+	varPattern := regexp.MustCompile(`var\(--([A-Za-z0-9-]+)`)
+	matches := varPattern.FindAllStringSubmatch(css, -1)
+	if len(matches) == 0 {
+		t.Fatalf("app.css should reference semantic CSS variables")
+	}
+	for _, match := range matches {
+		if !strings.HasPrefix(match[1], "mg-") {
+			t.Fatalf("app.css uses non-semantic variable --%s", match[1])
+		}
+	}
+}
+
+// TestIndexAntiFlashColorModeScript 验证 index.html <head> 在样式表之前内联首帧防闪烁脚本，
+// 按 localStorage 与 prefers-color-scheme 写入 data-theme 与 data-color-mode。
+func TestIndexAntiFlashColorModeScript(t *testing.T) {
+	data, err := FS.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	page := string(data)
+	headEnd := strings.Index(page, "</head>")
+	if headEnd < 0 {
+		t.Fatalf("index.html missing </head>")
+	}
+	if !strings.Contains(page, `<meta name="color-scheme" content="light dark">`) {
+		t.Fatalf("index.html meta color-scheme must be light dark")
+	}
+	appCSSIndex := strings.Index(page, `href="/app.css"`)
+	if appCSSIndex < 0 || appCSSIndex > headEnd {
+		t.Fatalf("index.html app.css link missing in head (index=%d headEnd=%d)", appCSSIndex, headEnd)
+	}
+	for _, marker := range []string{"localStorage", "mg-theme", "mg-color-mode", "prefers-color-scheme", "data-theme", "data-color-mode", "matchMedia", "setAttribute"} {
+		index := strings.Index(page, marker)
+		if index < 0 {
+			t.Fatalf("index.html missing anti-flash marker %q", marker)
+		}
+		if index > headEnd {
+			t.Fatalf("anti-flash marker %q must live inside head", marker)
+		}
+	}
+	flashIndex := strings.Index(page, "mg-color-mode")
+	if flashIndex > appCSSIndex {
+		t.Fatalf("anti-flash script must run before stylesheet link (script=%d css=%d)", flashIndex, appCSSIndex)
+	}
+	if strings.Contains(page, "console.") {
+		t.Fatalf("index.html must not contain console.*")
+	}
+	lower := strings.ToLower(page)
+	if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") {
+		t.Fatalf("index.html must not contain external HTTP reference")
+	}
+}
