@@ -224,6 +224,16 @@ func (s *Store) TouchAuthSession(ctx context.Context, sessionID, ts string) erro
 	return err
 }
 
+func (s *Store) RenewAuthSession(ctx context.Context, sessionID, lastSeenAt, expiresAt string) error {
+	if lastSeenAt == "" {
+		lastSeenAt = nowRFC3339()
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE auth_sessions SET last_seen_at = ?, expires_at = ? WHERE session_id = ? AND revoked_at = ''`,
+		lastSeenAt, expiresAt, sessionID)
+	return err
+}
+
 func (s *Store) ListActiveAuthSessions(ctx context.Context, now string) ([]AuthSession, error) {
 	if now == "" {
 		now = nowRFC3339()

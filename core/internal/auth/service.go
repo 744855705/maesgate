@@ -24,7 +24,7 @@ import (
 
 const (
 	DefaultAdminID     = "admin"
-	DefaultSessionTTL  = 24 * time.Hour
+	DefaultSessionTTL  = 30 * 24 * time.Hour
 	DefaultPairingTTL  = 10 * time.Minute
 	hashIterations     = 60000
 	nodeTokenPrefix    = "mgn_"
@@ -261,11 +261,34 @@ func (s *Service) ValidateSession(ctx context.Context, sessionID string) (db.Aut
 	if sess.RevokedAt != "" {
 		return db.AuthSession{}, ErrSessionExpired
 	}
+	now := s.now()
 	exp, err := time.Parse(time.RFC3339Nano, sess.ExpiresAt)
-	if err != nil || !exp.After(s.now()) {
+	if err != nil || !exp.After(now) {
 		return db.AuthSession{}, ErrSessionExpired
 	}
-	_ = s.store.TouchAuthSession(ctx, sessionID, s.now().Format(time.RFC3339Nano))
+	nowStr := now.Format(time.RFC3339Nano)
+	// 滑动续期：对于正常长会话（TTL >= 1h），当剩余有效期不足一半时自动向后续期一个完整周期。
+	renewed := false
+	if created, cErr := time.Parse(time.RFC3339Nano, sess.CreatedAt); cErr == nil {
+		origTTL := exp.Sub(created)
+		if origTTL < DefaultSessionTTL && origTTL >= time.Hour {
+			// 保留显式自定义的长周期；若已被续过则按 DefaultSessionTTL 续期。
+		} else if origTTL >= DefaultSessionTTL {
+			origTTL = DefaultSessionTTL
+		}
+		if origTTL >= time.Hour && exp.Sub(now) < origTTL/2 {
+			newExp := now.Add(origTTL).Format(time.RFC3339Nano)
+			if rErr := s.store.RenewAuthSession(ctx, sessionID, nowStr, newExp); rErr == nil {
+				sess.ExpiresAt = newExp
+				sess.LastSeenAt = nowStr
+				renewed = true
+			}
+		}
+	}
+	if !renewed {
+		_ = s.store.TouchAuthSession(ctx, sessionID, nowStr)
+		sess.LastSeenAt = nowStr
+	}
 	return sess, nil
 }
 

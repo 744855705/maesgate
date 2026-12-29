@@ -231,6 +231,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"username":      clusterauth.DefaultAdminID,
 	}
 	if sess, ok := s.adminSession(r); ok {
+		setAdminSessionCookie(w, sess)
 		resp["authenticated"] = true
 		resp["admin_id"] = sess.AdminID
 		resp["csrf_token"] = sess.CSRFToken
@@ -289,13 +290,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		s.writeClusterErr(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     adminSessionCookie,
-		Value:    sess.SessionID,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setAdminSessionCookie(w, sess)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"username":   clusterauth.DefaultAdminID,
@@ -304,6 +299,28 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		"csrf_token": sess.CSRFToken,
 		"expires_at": sess.ExpiresAt,
 		"created_at": sess.CreatedAt,
+	})
+}
+
+// setAdminSessionCookie 写入持久化 Admin Session Cookie（带 Expires + Max-Age，关闭浏览器或刷新页面不丢失登录态，
+// 并在会话活跃时随服务端滑动续期同步刷新浏览器过期时间）。
+func setAdminSessionCookie(w http.ResponseWriter, sess db.AuthSession) {
+	exp, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(sess.ExpiresAt))
+	if err != nil || !exp.After(time.Now().UTC()) {
+		exp = time.Now().UTC().Add(clusterauth.DefaultSessionTTL)
+	}
+	maxAge := int(time.Until(exp).Seconds())
+	if maxAge < 60 {
+		maxAge = int(clusterauth.DefaultSessionTTL.Seconds())
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     adminSessionCookie,
+		Value:    sess.SessionID,
+		Path:     "/",
+		Expires:  exp,
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
 	})
 }
 
@@ -338,13 +355,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		s.writeClusterErr(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     adminSessionCookie,
-		Value:    sess.SessionID,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setAdminSessionCookie(w, sess)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"username":   clusterauth.DefaultAdminID,
@@ -389,6 +400,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid admin session")
 		return
 	}
+	setAdminSessionCookie(w, sess)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"authenticated": true,
