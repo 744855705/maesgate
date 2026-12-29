@@ -184,6 +184,7 @@
     if (!runtime) { return "unknown"; }
     var status = String(runtime.runtime_status || "unknown");
     if (status === "disconnected") { return "disconnected"; }
+    if (status === "running") { return "running"; }
     if (runtime.stalled_emitted && status !== "waiting_question") { return "stalled"; }
     return RUNTIME_LABELS[status] ? status : "unknown";
   }

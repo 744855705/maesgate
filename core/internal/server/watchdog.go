@@ -221,13 +221,10 @@ func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntim
 		}
 	}
 
-	// 运行中死锁检测：心跳仍在但长时间无任何新回复或 task_progress 进展 → 触发一次 session_stalled 告警，
-	// 交由架构师核查并决定是否用 --interrupt 强制打断，不盲目自动杀正常长编译。
-	if state.RuntimeStatus == model.RuntimeRunning && !state.StalledEmitted &&
-		elapsedAtLeastSince(now, state.UpdatedAt, s.started, cfg.runningStallTimeout) {
-		reason := fmt.Sprintf("会话持续 running 超过 %s 无任何新输出或进度汇报（updated_at=%s），疑似工具调用死锁/挂起；请架构师核查并酌情使用 --interrupt 强制打断",
-			cfg.runningStallTimeout, state.UpdatedAt)
-		s.stallSession(ctx, task, reason, false)
+	// 运行中长耗时会话：只要桥接心跳仍存活且 runtime_status == running，即说明执行器进程/工具调用仍在进行中
+	// （如全量竞态测试、长编译或长推理），绝不误判为 session_stalled（停摆需介入）；
+	// 若桥接真实失联会由上方 bridgeSilenceTimeout 捕获，若回合结束停在 idle/error 会由下方 2 次自动轻推后熔断。
+	if state.RuntimeStatus == model.RuntimeRunning {
 		return
 	}
 
