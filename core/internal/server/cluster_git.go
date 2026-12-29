@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	clusterauth "github.com/744855705/maesgate/core/internal/auth"
 	"github.com/744855705/maesgate/core/internal/db"
@@ -484,6 +485,31 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range existing {
+		if existing[i].Status == "queued" {
+			// 若已等待超过 10s 仍未被执行器认领建会话，允许直接重投 launch_session 补偿；
+			// 10s 内的连续双击仍返回 409 防抖。
+			if createdAt, parseErr := time.Parse(model.TimeFormat, strings.TrimSpace(existing[i].CreatedAt)); parseErr == nil &&
+				time.Since(createdAt) >= mergeQueuedRedispatchAfter {
+				repoID := managedRepoID(existing[i].ProjectID, groupID)
+				branches := s.collectGroupMergeBranches(ctx, groupID, repoID, task)
+				if s.leases != nil {
+					s.leases.release(existing[i].MergeTaskID)
+				}
+				s.launchMergeTask(ctx, group, task, existing[i], branches)
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"ok":             true,
+					"accepted":       true,
+					"retried":        true,
+					"merge_task_id":  existing[i].MergeTaskID,
+					"group_id":       groupID,
+					"source_task_id": existing[i].SourceTaskID,
+					"source_tasks":   branches,
+					"status":         existing[i].Status,
+					"merge_task":     existing[i],
+				})
+				return
+			}
+		}
 		if mergeTaskActive(existing[i].Status) {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"ok":            false,

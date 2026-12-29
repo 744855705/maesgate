@@ -148,8 +148,10 @@ func (s *Server) restartWatchdog() {
 	s.startWatchdogLocked()
 }
 
-// runWatchdogSweep 巡检一轮活跃任务运行态。
+// runWatchdogSweep 巡检一轮活跃任务运行态与待派发合并任务。
 func (s *Server) runWatchdogSweep(ctx context.Context) {
+	now := time.Now().UTC()
+	s.reconcileQueuedMergeTasks(ctx, now)
 	states, err := s.store.ListActiveRuntimeStates(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -157,12 +159,81 @@ func (s *Server) runWatchdogSweep(ctx context.Context) {
 		}
 		return
 	}
-	now := time.Now().UTC()
 	for i := range states {
 		if ctx.Err() != nil {
 			return
 		}
 		s.checkWatchdogState(ctx, &states[i], now)
+	}
+}
+
+const (
+	mergeQueuedRedispatchAfter = 10 * time.Second
+	mergeQueuedTimeout         = 2 * time.Minute
+)
+
+// reconcileQueuedMergeTasks 巡检仍停留在 queued（未被执行器认领建会话）的合并任务：
+// 超过 10s 自动重投 launch_session 补偿；超过 2m 仍无执行器接单则自动置为 failed 并发出 merge_task_failed，
+// 绝不允许合并任务永久卡在中间态。
+func (s *Server) reconcileQueuedMergeTasks(ctx context.Context, now time.Time) {
+	if s.store == nil || s.engine == nil {
+		return
+	}
+	for _, status := range []model.GroupStatus{model.GroupPendingMerge, model.GroupRunning} {
+		groups, err := s.engine.ListGroups(ctx, string(status))
+		if err != nil {
+			continue
+		}
+		for i := range groups {
+			if ctx.Err() != nil {
+				return
+			}
+			group := groups[i]
+			mergeTasks, err := s.store.ListMergeTasksByGroup(ctx, group.GroupID)
+			if err != nil {
+				continue
+			}
+			for _, mt := range mergeTasks {
+				if mt.Status != "queued" {
+					continue
+				}
+				createdAt, err := time.Parse(model.TimeFormat, strings.TrimSpace(mt.CreatedAt))
+				if err != nil {
+					if t2, err2 := time.Parse(time.RFC3339, strings.TrimSpace(mt.CreatedAt)); err2 == nil {
+						createdAt = t2
+					} else {
+						continue
+					}
+				}
+				age := now.Sub(createdAt)
+				if age < mergeQueuedRedispatchAfter {
+					continue
+				}
+				if age >= mergeQueuedTimeout {
+					reason := fmt.Sprintf("合并任务 %s 超过 %s 未被执行器 %s 认领，已自动退出等待（可重新点击合并）",
+						mt.MergeTaskID, mergeQueuedTimeout, firstNonEmpty(mt.ExecutorID, "(未指定)"))
+					if s.leases != nil {
+						s.leases.release(mt.MergeTaskID)
+					}
+					if err := s.store.UpdateMergeTaskResult(ctx, mt.MergeTaskID, "failed", "", "[]", reason); err == nil {
+						_ = s.appendClusterEvent(ctx, mt.GroupID, mt.SourceTaskID, "merge_task_failed", map[string]any{
+							"merge_task_id": mt.MergeTaskID,
+							"executor_id":   mt.ExecutorID,
+							"error":         reason,
+						}, "system")
+						s.publishNewEvents(ctx)
+					}
+					continue
+				}
+				// 10s ~ 2m 窗口内：清理未绑定租约并定时补投 launch_session。
+				if s.leases != nil {
+					s.leases.release(mt.MergeTaskID)
+				}
+				repoID := managedRepoID(mt.ProjectID, mt.GroupID)
+				branches := s.collectGroupMergeBranches(ctx, group.GroupID, repoID, nil)
+				s.launchMergeTask(ctx, &group, nil, mt, branches)
+			}
+		}
 	}
 }
 
