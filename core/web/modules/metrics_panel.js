@@ -78,9 +78,9 @@
         "已完成 " + (Number(metrics.done_tasks) || 0) + " / " + (Number(metrics.total_tasks) || 0)) +
       metricCard("一次通过率", formatPercent(metrics.first_pass_rate),
         "一次通过 " + (Number(metrics.first_pass_tasks) || 0) + " 个任务") +
-      metricCard("返工 / 打回 / 抽动",
+      metricCard("返工 / 打回 / 轻推",
         (Number(metrics.total_reworks) || 0) + " / " + (Number(metrics.total_rejects) || 0) + " / " + (Number(metrics.total_nudges) || 0),
-        "总返工 / 打回 / 抽动次数") +
+        "总返工 / 打回 / 轻推次数") +
       metricCard("总耗时 / 平均任务耗时",
         formatDuration(metrics.total_duration_sec) + " / " + formatDuration(metrics.avg_task_sec),
         "total_duration_sec / avg_task_sec") +
@@ -116,7 +116,7 @@
         '<div class="metrics-task-meta">总耗时 ' + escapeHtml(formatDuration(stages.total_sec)) +
         ' · 打回 ' + escapeHtml(Number(task.reject_count) || 0) +
         ' · 返工 ' + escapeHtml(Number(task.rework_count) || 0) +
-        ' · 抽动 ' + escapeHtml(Number(task.nudge_count) || 0) +
+        ' · 轻推 ' + escapeHtml(Number(task.nudge_count) || 0) +
         ' · Token 输入 ' + escapeHtml(formatNumber((task.usage || {}).input_tokens)) +
         ' / 输出 ' + escapeHtml(formatNumber((task.usage || {}).output_tokens)) +
         ' / 缓存 ' + escapeHtml(formatNumber((task.usage || {}).cached_input_tokens)) +

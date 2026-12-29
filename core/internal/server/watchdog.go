@@ -274,7 +274,7 @@ func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntim
 		}
 	}
 	if !state.StalledEmitted {
-		reason := fmt.Sprintf("自动抽动已达上限 %d 次仍处于 %s（末条摘要：%s）",
+		reason := fmt.Sprintf("自动轻推已达上限 %d 次仍处于 %s（末条摘要：%s）",
 			state.NudgeCount, state.RuntimeStatus, firstNonEmptyText(state.LastAssistantExcerpt, "-"))
 		s.stallSession(ctx, task, reason, false)
 	}

@@ -624,13 +624,24 @@ func (s *Server) handleLaunchLease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "instance_id is required")
 		return
 	}
+	targetExecutor := ""
 	task, err := s.engine.GetTask(r.Context(), taskID)
 	if err != nil {
-		s.writeErr(w, err)
-		return
+		if errors.Is(err, model.ErrNotFound) && strings.HasPrefix(taskID, "mt_") && s.store != nil {
+			mergeTask, mErr := s.store.GetMergeTask(r.Context(), taskID)
+			if mErr != nil {
+				s.writeErr(w, err)
+				return
+			}
+			targetExecutor = strings.TrimSpace(mergeTask.ExecutorID)
+		} else {
+			s.writeErr(w, err)
+			return
+		}
+	} else {
+		targetExecutor = strings.TrimSpace(task.TargetExecutor)
 	}
 	requestExecutor := strings.TrimSpace(req.ExecutorID)
-	targetExecutor := strings.TrimSpace(task.TargetExecutor)
 	if requestExecutor != "" && targetExecutor != "" && requestExecutor != targetExecutor {
 		writeExecutorMismatch(w, taskID)
 		return
@@ -667,6 +678,25 @@ func (s *Server) handleSessionBound(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	if err := s.engine.BindSession(ctx, taskID, strings.TrimSpace(req.SessionID)); err != nil {
+		if errors.Is(err, model.ErrNotFound) && strings.HasPrefix(taskID, "mt_") && s.store != nil {
+			if mergeTask, mErr := s.store.GetMergeTask(ctx, taskID); mErr == nil && mergeTask.MergeTaskID != "" {
+				if mergeTask.Status == "queued" {
+					_ = s.updateMergeTaskStatus(ctx, taskID, "dispatched", "")
+					_ = s.appendClusterEvent(ctx, mergeTask.GroupID, mergeTask.SourceTaskID, "merge_task_dispatched", map[string]any{
+						"merge_task_id": taskID,
+						"session_id":    strings.TrimSpace(req.SessionID),
+						"status":        "dispatched",
+					}, "executor")
+					s.publishNewEvents(ctx)
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":         true,
+					"task_id":    taskID,
+					"session_id": strings.TrimSpace(req.SessionID),
+				})
+				return
+			}
+		}
 		s.writeErr(w, err)
 		return
 	}

@@ -82,7 +82,7 @@ const usage = `maesgate — 本地多智能体任务分发控制面
   answer <task_id> <question_id> (--answer <text> | --answers-json <json>) [--selected <csv>]
                                         架构师答复托管提问（architect.token）
   nudge <task_id> [--message <text>] [--interrupt]
-                                        手动抽一下（architect.token；--interrupt 先强停死锁回合再抽动）
+                                        手动轻推（--interrupt 先强停死锁回合再轻推）
   interrupt <task_id> [--reason <text>] 纯强制急停（只停执行端当前卡死回合，不发新消息、不取消任务）
   intervene <task_id> --action <resume|reset|reassign|hard_block|cancel> [--reason <text>]
                                        5 档统一分级介入：resume/reset/reassign/hard_block/cancel
@@ -91,7 +91,7 @@ const usage = `maesgate — 本地多智能体任务分发控制面
   reset-session <task_id> [--reason <text>] [--no-dispatch]
                                        intervene --action reset 的快捷别名（全新上下文重跑）
   session-state <task_id> [--role architect|executor]
-                                        查询任务实时运行态（运行态/末条摘要/抽动计数）
+                                        查询任务实时运行态（运行态/末条摘要/轻推计数）
   notify-test                           发送一条纯单向测试推送
   list-executors [--online]             列出已注册执行器（可只看在线；供选型查询）
   register-executor --id <id> [--name <name>] [--kind <kind>] [--capabilities <csv>]

@@ -15,7 +15,7 @@ import (
 func (s *Server) getSessionStateTool() tool {
 	return tool{
 		Name:        "get_session_state",
-		Description: "读取任务实时运行态（runtime_status、末条回复摘要、错误、抽动计数；未上报返回 unknown）。",
+		Description: "读取任务实时运行态（runtime_status、末条回复摘要、错误、轻推计数；未上报返回 unknown）。",
 		InputSchema: jsonObject(map[string]any{
 			"task_id": strProp("任务 ID"),
 		}, "task_id"),
@@ -38,7 +38,7 @@ func (s *Server) nudgeTaskTool() tool {
 			"message": strProp("可选：自定义催动语"),
 			"interrupt": map[string]any{
 				"type":        "boolean",
-				"description": "可选：默认 false（普通抽动）；当执行端在工具调用中死锁/无限等待时设为 true，先取消当前回合再发送。",
+				"description": "可选：默认 false（普通轻推）；当执行端在工具调用中死锁/无限等待时设为 true，先取消当前回合再发送。",
 			},
 		}, "task_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {

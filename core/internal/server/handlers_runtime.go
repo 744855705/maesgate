@@ -45,6 +45,19 @@ func (s *Server) handlePostSessionState(w http.ResponseWriter, r *http.Request) 
 	state, err := s.engine.UpdateRuntimeState(ctx, taskID, req.SessionID, status,
 		req.PendingInput, req.LastAssistantExcerpt, req.LastError)
 	if err != nil {
+		if errors.Is(err, model.ErrNotFound) && strings.HasPrefix(taskID, "mt_") && s.store != nil {
+			if mergeTask, mErr := s.store.GetMergeTask(ctx, taskID); mErr == nil && mergeTask.MergeTaskID != "" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok": true,
+					"state": map[string]any{
+						"task_id":        taskID,
+						"session_id":     req.SessionID,
+						"runtime_status": status,
+					},
+				})
+				return
+			}
+		}
 		s.writeErr(w, err)
 		return
 	}

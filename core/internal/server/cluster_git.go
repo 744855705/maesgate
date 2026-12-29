@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -590,25 +592,218 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 		s.writeClusterErr(w, err)
 		return
 	}
+	sourceBranches := s.collectGroupMergeBranches(ctx, groupID, repoID, task)
 	_ = s.appendClusterEvent(ctx, groupID, taskID, "merge_task_created", map[string]any{
 		"merge_task_id":      mergeTaskID,
 		"source_task_id":     taskID,
 		"source_task_branch": taskBranchRef,
 		"target_base_branch": baseBranchRef,
 		"executor_id":        executorID,
+		"branch_count":       len(sourceBranches),
 	}, "architect")
 	s.publishNewEvents(ctx)
+	s.launchMergeTask(ctx, group, task, mergeTask, sourceBranches)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok":             true,
 		"accepted":       true,
 		"merge_task_id":  mergeTaskID,
 		"group_id":       groupID,
 		"source_task_id": taskID,
+		"source_tasks":   sourceBranches,
 		"status":         "queued",
 		"merge_task":     mergeTask,
 		"merge_grant":    grant,
 		"expires_hint":   "merge_grant is one-time scoped; re-fetch context to refresh before pushing",
 	})
+}
+
+// mergeSourceBranch 描述组级合并中单个已完成子任务的分支信息。
+type mergeSourceBranch struct {
+	TaskID     string `json:"task_id"`
+	Title      string `json:"title"`
+	BranchRef  string `json:"branch_ref"`
+	HeadCommit string `json:"head_commit"`
+}
+
+// collectGroupMergeBranches 按依赖拓扑顺序收集任务组内所有已完成子任务的 Managed Git 分支。
+func (s *Server) collectGroupMergeBranches(ctx context.Context, groupID, repoID string, fallback *model.Task) []mergeSourceBranch {
+	tasks, err := s.engine.ListTasks(ctx, groupID, "")
+	if err != nil || len(tasks) == 0 {
+		if fallback == nil {
+			return nil
+		}
+		ref := normalizeBranchRef(mgit.TaskBranchRef(groupID, fallback.TaskID))
+		head := strings.TrimSpace(fallback.MergeCommit)
+		if tip, tipErr := s.mgitStore.BranchTip(ctx, repoID, ref); tipErr == nil && strings.TrimSpace(tip) != "" {
+			head = tip
+		}
+		return []mergeSourceBranch{{
+			TaskID:     fallback.TaskID,
+			Title:      fallback.Title,
+			BranchRef:  ref,
+			HeadCommit: head,
+		}}
+	}
+	doneByID := make(map[string]*model.Task, len(tasks))
+	for i := range tasks {
+		t := &tasks[i]
+		if t.Status == model.StatusDone {
+			doneByID[t.TaskID] = t
+		}
+	}
+	if len(doneByID) == 0 && fallback != nil {
+		doneByID[fallback.TaskID] = fallback
+	}
+	// 简单依赖拓扑排序：依赖先合、同层按 task_id 升序，保证合并顺序稳定。
+	visited := make(map[string]bool, len(doneByID))
+	ordered := make([]*model.Task, 0, len(doneByID))
+	var visit func(id string)
+	visit = func(id string) {
+		if visited[id] {
+			return
+		}
+		visited[id] = true
+		t, ok := doneByID[id]
+		if !ok {
+			return
+		}
+		for _, dep := range t.DependsOn {
+			if _, exists := doneByID[dep]; exists {
+				visit(dep)
+			}
+		}
+		ordered = append(ordered, t)
+	}
+	ids := make([]string, 0, len(doneByID))
+	for id := range doneByID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		visit(id)
+	}
+	out := make([]mergeSourceBranch, 0, len(ordered))
+	for _, t := range ordered {
+		ref := normalizeBranchRef(mgit.TaskBranchRef(groupID, t.TaskID))
+		head := strings.TrimSpace(t.MergeCommit)
+		if tip, tipErr := s.mgitStore.BranchTip(ctx, repoID, ref); tipErr == nil && strings.TrimSpace(tip) != "" {
+			head = tip
+		}
+		out = append(out, mergeSourceBranch{
+			TaskID:     t.TaskID,
+			Title:      t.Title,
+			BranchRef:  ref,
+			HeadCommit: head,
+		})
+	}
+	return out
+}
+
+// launchMergeTask 通过既有 launcher 通道向目标执行器派发 launch_session，拉起合并智能体会话。
+func (s *Server) launchMergeTask(ctx context.Context, group *model.Group, sourceTask *model.Task, mergeTask db.MergeTask, branches []mergeSourceBranch) {
+	if s.launcher == nil || strings.TrimSpace(mergeTask.ExecutorID) == "" {
+		return
+	}
+	shortBase := strings.TrimPrefix(strings.TrimSpace(mergeTask.TargetBaseBranch), "refs/heads/")
+	if shortBase == "" {
+		shortBase = "main"
+	}
+	repoName := filepath.Base(strings.TrimRight(strings.TrimSpace(group.RepoPath), "/\\"))
+	if repoName == "" || repoName == "." {
+		repoName = group.GroupID
+	}
+	targetModel := ""
+	targetProvider := ""
+	targetReasoning := ""
+	if sourceTask != nil {
+		targetModel = strings.TrimSpace(sourceTask.TargetModel)
+		targetProvider = strings.TrimSpace(sourceTask.TargetModelProvider)
+		targetReasoning = strings.TrimSpace(sourceTask.TargetReasoningEffort)
+	}
+	synthTask := &model.Task{
+		TaskID:                mergeTask.MergeTaskID,
+		GroupID:               group.GroupID,
+		Title:                 fmt.Sprintf("合并任务组 %s → %s", group.GroupID, shortBase),
+		WorktreePath:          group.RepoPath,
+		BranchName:            shortBase,
+		TargetExecutor:        mergeTask.ExecutorID,
+		TargetModel:           targetModel,
+		TargetModelProvider:   targetProvider,
+		TargetReasoningEffort: targetReasoning,
+	}
+	payload := map[string]any{
+		"task_id":                 mergeTask.MergeTaskID,
+		"merge_task_id":           mergeTask.MergeTaskID,
+		"is_merge_task":           true,
+		"group_id":                group.GroupID,
+		"title":                   synthTask.Title,
+		"repo_name":               repoName,
+		"repo_path":               group.RepoPath,
+		"worktree_path":           group.RepoPath,
+		"branch_name":             shortBase,
+		"owner_architect":         group.OwnerArchitect,
+		"target_executor":         mergeTask.ExecutorID,
+		"target_model":            targetModel,
+		"target_model_provider":   targetProvider,
+		"target_reasoning_effort": targetReasoning,
+		"effective_base_commit":   mergeTask.TaskBaseCommit,
+		"prompt":                  s.mergeLaunchPrompt(group, mergeTask, branches, shortBase),
+	}
+	if ov := s.groupGitOverride(group.GroupID); ov.Valid() {
+		payload["git_user_name"] = ov.Name
+		payload["git_user_email"] = ov.Email
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		s.logger.Printf("encode merge launch_session for %s: %v", mergeTask.MergeTaskID, err)
+		return
+	}
+	s.launcher.RouteLaunch(ctx, synthTask, raw)
+}
+
+// mergeLaunchPrompt 构造发给合并执行器智能体的自包含合并指令。
+func (s *Server) mergeLaunchPrompt(group *model.Group, mergeTask db.MergeTask, branches []mergeSourceBranch, shortBase string) string {
+	var branchLines []string
+	for i, b := range branches {
+		line := fmt.Sprintf("  %d. %s（%s）— 分支 `%s`", i+1, b.TaskID, firstNonEmpty(b.Title, b.TaskID), b.BranchRef)
+		if b.HeadCommit != "" {
+			line += fmt.Sprintf(" @ `%s`", b.HeadCommit)
+		}
+		branchLines = append(branchLines, line)
+	}
+	if len(branchLines) == 0 {
+		branchLines = append(branchLines, fmt.Sprintf("  1. %s — 分支 `%s`", mergeTask.SourceTaskID, mergeTask.SourceTaskBranch))
+	}
+	return fmt.Sprintf(
+		"你是 MaesGate 2.0 托管的合并执行器会话，负责将任务组 %s（%s）的全部已完成子任务合入目标分支 `%s`。\n\n"+
+			"【合并上下文】\n"+
+			"- Merge Task ID: `%s`\n"+
+			"- 工作区路径: `%s`\n"+
+			"- 目标分支: `%s`（ref: `%s`，任务组起始基线: `%s`）\n"+
+			"- Managed Git 仓库: `/git/%s.git`\n"+
+			"- 待合入子任务分支（按依赖顺序，共 %d 条）：\n%s\n\n"+
+			"【执行步骤】\n"+
+			"1. 获取合并上下文与一次性 `merge_grant`：\n"+
+			"   运行 `maesgate-agent git merge-context --hub local --merge-task %s`（读取返回的 `merge_grant`、`git_url_path`、`push_headers` 与 `source_tasks`）。\n"+
+			"2. 从 Managed Git 拉取上述全部任务分支，在工作区内新建临时隔离 worktree（例如 `.worktrees/%s` 基于 `%s`），按顺序逐一 `git merge --no-ff` 合入全部子任务分支；如遇冲突请结合各任务意图智能消解，确保不丢失任何子任务改动。\n"+
+			"3. 合入完成后运行项目测试（如 `cd core && go test -race -count=1 ./...`）验证合并后整体编译与测试全部通过。\n"+
+			"4. 推送合并结果：\n"+
+			"   - 使用 `merge_grant` 请求头（`X-Maesgate-Merge-Grant` 与 `X-Maesgate-Merge-Task-Id: %s`）将合并后的 `%s` 推送至 Managed Git `/git/%s.git` 的 `%s`；\n"+
+			"   - 将工作区本地 `%s` 分支快进到该合并提交，并清理临时 worktree（`git worktree remove` + 清理 `.worktrees/%s`）。\n"+
+			"5. 上报合并结果：\n"+
+			"   运行 `maesgate-agent git merge-report --hub local --merge-task %s --status merged --commit <MERGE_COMMIT_SHA>`（若无法消解冲突上报 `--status conflict`，失败上报 `--status failed`）。\n",
+		group.GroupID, firstNonEmpty(group.Title, group.GroupID), shortBase,
+		mergeTask.MergeTaskID,
+		group.RepoPath,
+		shortBase, mergeTask.TargetBaseBranch, mergeTask.TaskBaseCommit,
+		managedRepoID(mergeTask.ProjectID, mergeTask.GroupID),
+		len(branchLines), strings.Join(branchLines, "\n"),
+		mergeTask.MergeTaskID,
+		mergeTask.MergeTaskID, shortBase,
+		mergeTask.MergeTaskID, shortBase, managedRepoID(mergeTask.ProjectID, mergeTask.GroupID), mergeTask.TargetBaseBranch,
+		shortBase, mergeTask.MergeTaskID,
+		mergeTask.MergeTaskID,
+	)
 }
 
 // handleMergeTaskContext 返回执行器智能体所需的完整合并上下文与一次性 merge_grant。
@@ -657,12 +852,14 @@ func (s *Server) handleMergeTaskContext(w http.ResponseWriter, r *http.Request) 
 		s.publishNewEvents(ctx)
 	}
 	gitURLPath := "/git/" + repoID + ".git"
+	sourceTasks := s.collectGroupMergeBranches(ctx, mergeTask.GroupID, repoID, nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                  true,
 		"merge_task":          mergeTask,
 		"merge_task_id":       mergeTaskID,
 		"group_id":            mergeTask.GroupID,
 		"source_task_id":      mergeTask.SourceTaskID,
+		"source_tasks":        sourceTasks,
 		"repo_id":             repoID,
 		"folder_name":         mergeTask.FolderName,
 		"workspace_id":        mergeTask.WorkspaceID,
