@@ -178,18 +178,29 @@ func ValidateRefUpdate(in RefUpdateInput) error {
 		return nil
 	}
 
-	return fmt.Errorf("%w: only refs/heads/maesgate/<group>/task/<task> (or base with a merge grant) may be written: %q", ErrRefNotAllowed, in.Ref)
+	// Stage 2 组级最终合入：携带有效一次性 merge_grant 且推送 ref 严格等于授权目标分支（如 refs/heads/main）时放行，
+	// 仍强制 fast-forward、禁止强推与删分支。
+	if in.MergeGrantValid && in.MergeGrantRef != "" && in.Ref == in.MergeGrantRef && strings.HasPrefix(in.Ref, "refs/heads/") {
+		if in.NonFastForward {
+			return fmt.Errorf("%w: %s", ErrForcePushRejected, in.Ref)
+		}
+		return nil
+	}
+
+	return fmt.Errorf("%w: only refs/heads/maesgate/<group>/task/<task> (or target base branch with a merge grant) may be written: %q", ErrRefNotAllowed, in.Ref)
 }
 
-// EvaluateRefUpdate validates one ref update and, for base refs with both tips
+// EvaluateRefUpdate validates one ref update and, for protected base/target refs with both tips
 // present, verifies fast-forward ancestry against the bare repository before
 // running ValidateRefUpdate. Use it from the pre-receive hook so force-pushes
-// to base are rejected even with a merge grant.
+// to base/target branches are rejected even with a merge grant.
 func (s *Store) EvaluateRefUpdate(ctx context.Context, repoID string, in RefUpdateInput) error {
 	if err := ValidateRefUpdate(in); err != nil {
 		return err
 	}
-	if _, ok := ParseBaseRef(in.Ref); !ok {
+	_, isBase := ParseBaseRef(in.Ref)
+	isGrantedTarget := in.MergeGrantValid && in.MergeGrantRef != "" && in.Ref == in.MergeGrantRef
+	if !isBase && !isGrantedTarget {
 		return nil
 	}
 	if in.OldSHA == "" || IsZeroSHA(in.OldSHA) || in.NewSHA == "" || IsZeroSHA(in.NewSHA) {

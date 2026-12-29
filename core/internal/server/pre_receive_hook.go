@@ -93,11 +93,14 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 			TaskID:  taskID,
 			Role:    role,
 		}
-		if _, isBase := mgit.ParseBaseRef(ref); isBase {
-			if repoID == "" {
+		if _, _, isTask := mgit.ParseTaskRef(ref); !isTask {
+			if _, isBase := mgit.ParseBaseRef(ref); isBase && repoID == "" {
 				return fmt.Errorf("missing repository id for protected base ref %s", ref)
 			}
 			if grant != "" && mergeTaskID != "" {
+				if repoID == "" {
+					return fmt.Errorf("missing repository id for merge grant ref %s", ref)
+				}
 				mergeTask, err := dbStore.GetMergeTask(ctx, mergeTaskID)
 				if err != nil {
 					return fmt.Errorf("merge grant task %s: %w", mergeTaskID, err)

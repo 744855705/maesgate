@@ -207,12 +207,26 @@ func (s *Server) validateGitIdentityForExecution(ctx context.Context, group *mod
 	return gitwt.GitIdentity{}, nil
 }
 
+// groupIntegrationTip 返回任务组集成分支 refs/heads/maesgate/<groupID>/base 的最新提交；尚未建立时返回空。
+func (s *Server) groupIntegrationTip(ctx context.Context, group *model.Group) string {
+	if s.mgitStore == nil || group == nil {
+		return ""
+	}
+	repoID := managedRepoID("", group.GroupID)
+	if tip, err := s.mgitStore.BranchTip(ctx, repoID, normalizeBranchRef(mgit.GroupBaseRef(group.GroupID))); err == nil {
+		return strings.TrimSpace(tip)
+	}
+	return ""
+}
+
 // launchPayload 生成 launch_session 的纯 API 载荷（不依赖共享 .tasks/ 文件路径）。
 func (s *Server) launchPayload(group *model.Group, task *model.Task) ([]byte, error) {
 	repoName := ""
 	if strings.TrimSpace(group.RepoPath) != "" {
 		repoName = filepath.Base(strings.TrimRight(group.RepoPath, "/\\"))
 	}
+	integrationTip := s.groupIntegrationTip(context.Background(), group)
+	effBase := firstNonEmpty(integrationTip, effectiveBaseCommit(group, task))
 	payload := map[string]any{
 		"task_id":                 task.TaskID,
 		"group_id":                task.GroupID,
@@ -227,8 +241,9 @@ func (s *Server) launchPayload(group *model.Group, task *model.Task) ([]byte, er
 		"target_model_provider":   task.TargetModelProvider,
 		"target_reasoning_effort": task.TargetReasoningEffort,
 		"seq":                     task.LastSeq,
-		"effective_base_commit":   effectiveBaseCommit(group, task),
-		"prompt":                  s.launchPrompt(task, group),
+		"effective_base_commit":   effBase,
+		"group_integration_ref":   mgit.GroupBaseRef(group.GroupID),
+		"prompt":                  s.launchPromptWithBase(task, group, effBase, integrationTip != ""),
 	}
 	if ov := s.groupGitOverride(group.GroupID); ov.Valid() {
 		payload["git_user_name"] = ov.Name
@@ -249,6 +264,10 @@ func (s *Server) launchTask(ctx context.Context, group *model.Group, task *model
 
 // launchPrompt 是托管会话的纯 API + Managed Git 开场指令（彻底移除旧版 .tasks/ 文件交互）。
 func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
+	return s.launchPromptWithBase(task, group, effectiveBaseCommit(group, task), false)
+}
+
+func (s *Server) launchPromptWithBase(task *model.Task, group *model.Group, effBase string, hasIntegrationBranch bool) string {
 	repoName := filepath.Base(strings.TrimRight(strings.TrimSpace(group.RepoPath), "/\\"))
 	if repoName == "" || repoName == "." {
 		repoName = group.GroupID
@@ -257,11 +276,17 @@ func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
 	if ov := s.groupGitOverride(group.GroupID); ov.Valid() {
 		gitHint = fmt.Sprintf("Git 提交身份约定（本次临时指定）：请在隔离 worktree 中使用 `git -c user.name=%q -c user.email=%q commit ...` 提交代码（不修改全局 git 配置）。", ov.Name, ov.Email)
 	}
+	integrationHint := ""
+	if hasIntegrationBranch {
+		integrationHint = fmt.Sprintf("- 任务组集成分支（已包含前置子任务改动）：`%s` @ `%s`（开 `.worktrees/%s` 前请先从 Managed Git `/git/%s.git` 拉取该集成分支并基于其最新提交开树）\n",
+			mgit.GroupBaseRef(group.GroupID), effBase, task.TaskID, managedRepoID("", group.GroupID))
+	}
 	return fmt.Sprintf("你是 MaesGate 2.0 托管的执行器会话，负责任务 %s（组 %s｜%s）。\n\n"+
 		"任务上下文（纯 API + Managed Git，无共享 .tasks/ 文件）：\n"+
 		"- 匹配项目目录名 repo_name: %s\n"+
 		"- 目标逻辑分支 branch_name: %s\n"+
 		"- Effective Base Commit: %s\n"+
+		"%s"+
 		"- 推荐本地隔离目录: .worktrees/%s（完成后随合并销毁，严禁直接污染主分支）\n\n"+
 		"请先加载 maesgate skill，然后通过 `maesgate-agent` 依次执行：\n"+
 		"1. `maesgate-agent status %s` 读取完整任务目标、目的与影响面\n"+
@@ -275,7 +300,8 @@ func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
 		task.TaskID, group.GroupID, firstNonEmpty(group.Title, "-"),
 		repoName,
 		firstNonEmpty(task.BranchName, mgit.TaskBranchRef(group.GroupID, task.TaskID)),
-		effectiveBaseCommit(group, task),
+		effBase,
+		integrationHint,
 		task.TaskID,
 		task.TaskID, task.TaskID, task.TaskID, task.TaskID,
 		mgit.TaskBranchRef(group.GroupID, task.TaskID),
@@ -307,6 +333,8 @@ type deliveryResult struct {
 	TaskID           string   `json:"task_id"`
 	Status           string   `json:"status"`
 	Commit           string   `json:"commit,omitempty"`
+	MergeTaskID      string   `json:"merge_task_id,omitempty"`
+	TargetBranch     string   `json:"target_branch,omitempty"`
 	Conflict         bool     `json:"conflict"`
 	ConflictFiles    []string `json:"conflict_files,omitempty"`
 	PatchPath        string   `json:"patch_path,omitempty"`
@@ -318,12 +346,15 @@ type deliveryResult struct {
 	Seq              int64    `json:"seq"`
 }
 
-// approveDelivery 编排终验通过：纯控制面状态推进，绝不直接操作节点磁盘 Git（合入目标分支由 POST /api/v1/groups/{id}/git/merge 下发给执行器智能体完成）。
+// approveDelivery 编排终验通过：两段式合并 Stage 1（若子任务已推送 Managed Git 分支，则自动派发执行器智能体
+// 将该子任务渐进合入任务组集成分支 refs/heads/maesgate/<groupID>/base；合入回报后自动置 done 并解锁下游）。
 func (s *Server) approveDelivery(ctx context.Context, taskID, summary string) (*deliveryResult, error) {
 	return s.approveDeliveryWithIdentity(ctx, taskID, summary, gitwt.GitIdentity{})
 }
 
-// approveDeliveryWithIdentity 在控制面完成终验并推进任务至 done，同时按需解锁下游任务。
+// approveDeliveryWithIdentity 在控制面完成终验：
+//   - 若子任务已推送任务分支到 Managed Git 且具备目标执行器：保持 status=merging，派发 Stage 1 合并任务合入任务组集成分支；
+//   - 否则（无 Managed Git 分支的纯控制面单测场景）：直接推进为 done 并按需解锁下游任务。
 func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summary string, _ gitwt.GitIdentity) (*deliveryResult, error) {
 	task, err := s.engine.GetTask(ctx, taskID)
 	if err != nil {
@@ -333,17 +364,38 @@ func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summar
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := s.engine.BeginMerge(ctx, taskID); err != nil {
+	_, mergeSeq, err := s.engine.BeginMerge(ctx, taskID)
+	if err != nil {
 		return nil, err
 	}
 	s.publishNewEvents(ctx)
 
+	repoID := managedRepoID("", group.GroupID)
+	taskBranchRef := normalizeBranchRef(mgit.TaskBranchRef(group.GroupID, taskID))
 	commitSHA := strings.TrimSpace(firstNonEmpty(task.MergeCommit, effectiveBaseCommit(group, task)))
+	taskBranchHead := ""
 	if s.mgitStore != nil {
-		repoID := managedRepoID("", group.GroupID)
-		if sha, revErr := s.mgitStore.ResolveRef(ctx, repoID, mgit.TaskBranchRef(group.GroupID, taskID)); revErr == nil && strings.TrimSpace(sha) != "" {
-			commitSHA = strings.TrimSpace(sha)
+		if sha, revErr := s.mgitStore.BranchTip(ctx, repoID, taskBranchRef); revErr == nil && strings.TrimSpace(sha) != "" {
+			taskBranchHead = strings.TrimSpace(sha)
+			commitSHA = taskBranchHead
 		}
+	}
+
+	// Stage 1：真实 Managed Git 任务分支存在且能定位执行器 → 派发执行器智能体渐进合入任务组集成分支。
+	executorID := firstNonEmpty(strings.TrimSpace(task.Executor), strings.TrimSpace(task.TargetExecutor), strings.TrimSpace(group.DefaultExecutor))
+	if taskBranchHead != "" && executorID != "" && s.authSvc != nil && s.store != nil {
+		mt, dispErr := s.dispatchTaskIntegrationMerge(ctx, group, task, repoID, taskBranchRef, taskBranchHead, executorID, summary)
+		if dispErr != nil {
+			return nil, dispErr
+		}
+		return &deliveryResult{
+			TaskID:       taskID,
+			Status:       string(model.StatusMerging),
+			Commit:       taskBranchHead,
+			MergeTaskID:  mt.MergeTaskID,
+			TargetBranch: mt.TargetBaseBranch,
+			Seq:          mergeSeq,
+		}, nil
 	}
 
 	completed, unlocked, groupDone, seq, completeErr := s.engine.CompleteTask(ctx, taskID, commitSHA)

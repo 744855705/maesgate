@@ -94,6 +94,21 @@ func TestValidateRefUpdate(t *testing.T) {
 			wantErr: ErrRoleNotAllowed,
 		},
 		{
+			name:    "target branch main allowed with matching one-time merge grant",
+			in:      RefUpdateInput{Ref: "refs/heads/main", NewSHA: sha, Role: "executor", MergeGrantValid: true, MergeGrantGroup: "G1", MergeGrantRef: "refs/heads/main"},
+			wantErr: nil,
+		},
+		{
+			name:    "target branch main rejected on non-fast-forward even with merge grant",
+			in:      RefUpdateInput{Ref: "refs/heads/main", OldSHA: sha, NewSHA: sha, Role: "executor", MergeGrantValid: true, MergeGrantGroup: "G1", MergeGrantRef: "refs/heads/main", NonFastForward: true},
+			wantErr: ErrForcePushRejected,
+		},
+		{
+			name:    "target branch main rejected when grant targets different ref",
+			in:      RefUpdateInput{Ref: "refs/heads/main", NewSHA: sha, Role: "executor", MergeGrantValid: true, MergeGrantGroup: "G1", MergeGrantRef: baseRef},
+			wantErr: ErrRefNotAllowed,
+		},
+		{
 			name:    "malformed task ref with extra segment",
 			in:      RefUpdateInput{Ref: "refs/heads/maesgate/G1/task/T1/extra", NewSHA: sha, GroupID: "G1", TaskID: "T1"},
 			wantErr: ErrRefNotAllowed,

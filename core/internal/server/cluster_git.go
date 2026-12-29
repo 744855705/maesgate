@@ -601,9 +601,22 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskBranchRef := normalizeBranchRef(mgit.TaskBranchRef(groupID, taskID))
+	isGroupLevelMerge := strings.TrimSpace(req.TaskID) == "" && strings.TrimSpace(req.SourceTaskID) == ""
 	baseBranchRef := normalizeBranchRef(req.BaseBranch)
 	if baseBranchRef == "" {
-		baseBranchRef = normalizeBranchRef(mgit.GroupBaseRef(groupID))
+		if isGroupLevelMerge {
+			baseBranchRef = "refs/heads/main"
+		} else {
+			baseBranchRef = normalizeBranchRef(mgit.GroupBaseRef(groupID))
+		}
+	}
+	// Stage 2（组级最终合入目标分支）：若任务组集成分支 refs/heads/maesgate/<groupID>/base 已存在，
+	// 则整组合并只需将这一条唯一集成分支合入目标分支（如 refs/heads/main），不再逐一合入零散子任务分支。
+	groupIntegrationRef := normalizeBranchRef(mgit.GroupBaseRef(groupID))
+	if isGroupLevelMerge && baseBranchRef != groupIntegrationRef {
+		if tip, tipErr := s.mgitStore.BranchTip(ctx, repoID, groupIntegrationRef); tipErr == nil && strings.TrimSpace(tip) != "" {
+			taskBranchRef = groupIntegrationRef
+		}
 	}
 	taskBaseCommit := strings.TrimSpace(task.EffectiveBaseCommit)
 	if taskBaseCommit == "" {
@@ -720,6 +733,87 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 		"merge_grant":    grant,
 		"expires_hint":   "merge_grant is one-time scoped; re-fetch context to refresh before pushing",
 	})
+}
+
+// dispatchTaskIntegrationMerge 是两段式合并的 Stage 1：子任务终验通过后，自动派发执行器智能体
+// 将子任务分支渐进合入任务组集成分支 refs/heads/maesgate/<groupID>/base 并推送到 Managed Git。
+func (s *Server) dispatchTaskIntegrationMerge(
+	ctx context.Context,
+	group *model.Group,
+	task *model.Task,
+	repoID, taskBranchRef, headCommit, executorID, summary string,
+) (db.MergeTask, error) {
+	lock := s.groupMergeLock(group.GroupID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	targetBaseRef := normalizeBranchRef(mgit.GroupBaseRef(group.GroupID))
+	taskBaseCommit := strings.TrimSpace(task.EffectiveBaseCommit)
+	if taskBaseCommit == "" {
+		taskBaseCommit = strings.TrimSpace(group.BaseCommit)
+	}
+	expectedBaseTip := taskBaseCommit
+	if tip, tipErr := s.mgitStore.BranchTip(ctx, repoID, targetBaseRef); tipErr == nil && strings.TrimSpace(tip) != "" {
+		expectedBaseTip = strings.TrimSpace(tip)
+	}
+	mergeTaskID, err := randomID("mt_")
+	if err != nil {
+		return db.MergeTask{}, err
+	}
+	requirementParts := make([]string, 0, 5)
+	for _, part := range []string{group.Title, task.Title, task.Purpose, task.Goal, summary} {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			requirementParts = append(requirementParts, trimmed)
+		}
+	}
+	changeSummary := strings.TrimSpace(task.Notes)
+	if stat, statErr := s.mgitStore.DiffStat(ctx, repoID, targetBaseRef, taskBranchRef); statErr == nil && strings.TrimSpace(stat) != "" {
+		changeSummary = stat
+	}
+	now := model.Now()
+	mergeTask := db.MergeTask{
+		MergeTaskID:        mergeTaskID,
+		SourceTaskID:       task.TaskID,
+		GroupID:            group.GroupID,
+		ProjectID:          repoID,
+		FolderName:         filepath.Base(strings.TrimSpace(group.RepoPath)),
+		SourceTaskBranch:   taskBranchRef,
+		TargetBaseBranch:   targetBaseRef,
+		TaskBaseCommit:     taskBaseCommit,
+		ExpectedBaseTip:    expectedBaseTip,
+		HeadCommit:         headCommit,
+		RequirementSummary: strings.Join(requirementParts, "\n"),
+		ChangeSummary:      changeSummary,
+		ExecutorID:         executorID,
+		Status:             "queued",
+		ConflictFilesJSON:  "[]",
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}
+	if err := s.store.CreateMergeTask(ctx, mergeTask); err != nil {
+		return db.MergeTask{}, err
+	}
+	if _, err := s.authSvc.IssueMergeGrant(ctx, mergeTaskID); err != nil {
+		_ = s.updateMergeTaskStatus(ctx, mergeTaskID, "failed", "issue merge grant: "+err.Error())
+		return db.MergeTask{}, err
+	}
+	branches := []mergeSourceBranch{{
+		TaskID:     task.TaskID,
+		Title:      task.Title,
+		BranchRef:  taskBranchRef,
+		HeadCommit: headCommit,
+	}}
+	_ = s.appendClusterEvent(ctx, group.GroupID, task.TaskID, "merge_task_created", map[string]any{
+		"merge_task_id":      mergeTaskID,
+		"merge_stage":        "task_to_group",
+		"source_task_id":     task.TaskID,
+		"source_task_branch": taskBranchRef,
+		"target_base_branch": targetBaseRef,
+		"executor_id":        executorID,
+	}, "architect")
+	s.publishNewEvents(ctx)
+	s.launchMergeTask(ctx, group, task, mergeTask, branches)
+	return mergeTask, nil
 }
 
 // mergeSourceBranch 描述组级合并中单个已完成子任务的分支信息。
@@ -880,8 +974,78 @@ func (s *Server) launchMergeTask(ctx context.Context, group *model.Group, source
 	s.launcher.RouteLaunch(ctx, synthTask, raw)
 }
 
-// mergeLaunchPrompt 构造发给合并执行器智能体的自包含合并指令。
+// mergeLaunchPrompt 构造发给合并执行器智能体的自包含合并指令（自动区分 Stage 1 子任务合入组集成分支 / Stage 2 组集成分支合入目标分支）。
 func (s *Server) mergeLaunchPrompt(group *model.Group, mergeTask db.MergeTask, branches []mergeSourceBranch, shortBase string) string {
+	repoID := managedRepoID(mergeTask.ProjectID, mergeTask.GroupID)
+	groupBaseRef := normalizeBranchRef(mgit.GroupBaseRef(group.GroupID))
+	targetRef := normalizeBranchRef(mergeTask.TargetBaseBranch)
+
+	// Stage 1：子任务分支 → 任务组集成分支（refs/heads/maesgate/<groupID>/base）
+	if targetRef == groupBaseRef {
+		return fmt.Sprintf(
+			"你是 MaesGate 2.0 托管的合并执行器会话（Stage 1 渐进集成），负责将已终验子任务 `%s` 合入任务组 `%s` 的集成分支 `%s`。\n\n"+
+				"【合并上下文】\n"+
+				"- Merge Task ID: `%s`\n"+
+				"- 工作区路径: `%s`\n"+
+				"- 源子任务分支: `%s` @ `%s`\n"+
+				"- 目标任务组集成分支: `%s`（当前期望基线: `%s`）\n"+
+				"- Managed Git 仓库: `/git/%s.git`\n\n"+
+				"【执行步骤】\n"+
+				"1. 获取合并上下文与一次性 `merge_grant`：\n"+
+				"   运行 `maesgate-agent git merge-context --hub local --merge-task %s`。\n"+
+				"2. 从 Managed Git `/git/%s.git` 拉取源分支 `%s`，并尝试拉取目标集成分支 `%s`（若集成分支尚未创建，则基于 `%s` 创建）；在工作区内新建临时隔离 worktree（`.worktrees/%s`），将源子任务分支合入集成分支（`git merge --no-ff`；如遇冲突请结合任务意图智能消解，绝不丢失前置子任务改动）。\n"+
+				"3. 运行相关测试确认合入后编译与测试通过。\n"+
+				"4. 使用 `merge_grant` 请求头（`X-Maesgate-Merge-Grant` 与 `X-Maesgate-Merge-Task-Id: %s`）将合入结果推送到 Managed Git `/git/%s.git` 的 `%s`；推送后清理 `.worktrees/%s` 及子任务残留 `.worktrees/%s`（严禁修改工作区主分支）。\n"+
+				"5. 上报合并结果：\n"+
+				"   运行 `maesgate-agent git merge-report --hub local --merge-task %s --status merged --commit <MERGE_COMMIT_SHA>`（冲突报 `--status conflict`，失败报 `--status failed`）。\n",
+			mergeTask.SourceTaskID, group.GroupID, groupBaseRef,
+			mergeTask.MergeTaskID,
+			group.RepoPath,
+			mergeTask.SourceTaskBranch, mergeTask.HeadCommit,
+			groupBaseRef, mergeTask.ExpectedBaseTip,
+			repoID,
+			mergeTask.MergeTaskID,
+			repoID, mergeTask.SourceTaskBranch, groupBaseRef, mergeTask.ExpectedBaseTip, mergeTask.MergeTaskID,
+			mergeTask.MergeTaskID, repoID, groupBaseRef, mergeTask.MergeTaskID, mergeTask.SourceTaskID,
+			mergeTask.MergeTaskID,
+		)
+	}
+
+	// Stage 2：唯一任务组集成分支（refs/heads/maesgate/<groupID>/base）→ 最终目标分支（如 main）
+	if normalizeBranchRef(mergeTask.SourceTaskBranch) == groupBaseRef {
+		return fmt.Sprintf(
+			"你是 MaesGate 2.0 托管的合并执行器会话（Stage 2 整组合入），负责将任务组 `%s`（%s）的唯一集成分支 `%s` 一次性合入目标分支 `%s`。\n\n"+
+				"【合并上下文】\n"+
+				"- Merge Task ID: `%s`\n"+
+				"- 工作区路径: `%s`\n"+
+				"- 源任务组集成分支: `%s` @ `%s`（已包含组内全部已完成子任务的渐进合入成果）\n"+
+				"- 目标分支: `%s`（ref: `%s`，任务组起始基线: `%s`）\n"+
+				"- Managed Git 仓库: `/git/%s.git`\n\n"+
+				"【执行步骤】\n"+
+				"1. 获取合并上下文与一次性 `merge_grant`：\n"+
+				"   运行 `maesgate-agent git merge-context --hub local --merge-task %s`。\n"+
+				"2. 从 Managed Git `/git/%s.git` 拉取唯一集成分支 `%s`，在工作区基于最新 `%s` 创建临时 worktree（`.worktrees/%s`），执行 `git merge --no-ff` 合入集成分支（若基线有前进导致冲突，请智能消解并保留全部改动）。\n"+
+				"3. 运行完整项目测试（如 `cd core && go vet ./... && go test -race -count=1 ./...`）确认合并后零回归。\n"+
+				"4. 推送与清理：\n"+
+				"   - 使用 `merge_grant` 请求头（`X-Maesgate-Merge-Grant` 与 `X-Maesgate-Merge-Task-Id: %s`）将合并后的 `%s` 推送至 Managed Git `/git/%s.git` 的 `%s`；\n"+
+				"   - 将工作区本地 `%s` 分支快进至该合并提交，并彻底清理临时 worktree（`.worktrees/%s`）。\n"+
+				"5. 上报合并结果：\n"+
+				"   运行 `maesgate-agent git merge-report --hub local --merge-task %s --status merged --commit <MERGE_COMMIT_SHA>`（冲突报 `--status conflict`，失败报 `--status failed`）。\n",
+			group.GroupID, firstNonEmpty(group.Title, group.GroupID), groupBaseRef, shortBase,
+			mergeTask.MergeTaskID,
+			group.RepoPath,
+			groupBaseRef, mergeTask.HeadCommit,
+			shortBase, mergeTask.TargetBaseBranch, mergeTask.TaskBaseCommit,
+			repoID,
+			mergeTask.MergeTaskID,
+			repoID, groupBaseRef, shortBase, mergeTask.MergeTaskID,
+			mergeTask.MergeTaskID, shortBase, repoID, mergeTask.TargetBaseBranch,
+			shortBase, mergeTask.MergeTaskID,
+			mergeTask.MergeTaskID,
+		)
+	}
+
+	// 兜底兼容：历史未建立集成分支的任务组按多分支顺序合入
 	var branchLines []string
 	for i, b := range branches {
 		line := fmt.Sprintf("  %d. %s（%s）— 分支 `%s`", i+1, b.TaskID, firstNonEmpty(b.Title, b.TaskID), b.BranchRef)
@@ -915,11 +1079,11 @@ func (s *Server) mergeLaunchPrompt(group *model.Group, mergeTask db.MergeTask, b
 		mergeTask.MergeTaskID,
 		group.RepoPath,
 		shortBase, mergeTask.TargetBaseBranch, mergeTask.TaskBaseCommit,
-		managedRepoID(mergeTask.ProjectID, mergeTask.GroupID),
+		repoID,
 		len(branchLines), strings.Join(branchLines, "\n"),
 		mergeTask.MergeTaskID,
 		mergeTask.MergeTaskID, shortBase,
-		mergeTask.MergeTaskID, shortBase, managedRepoID(mergeTask.ProjectID, mergeTask.GroupID), mergeTask.TargetBaseBranch,
+		mergeTask.MergeTaskID, shortBase, repoID, mergeTask.TargetBaseBranch,
 		shortBase, mergeTask.MergeTaskID,
 		mergeTask.MergeTaskID,
 	)
@@ -1114,7 +1278,7 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			completed, _, _, _, completeErr := s.engine.CompleteTask(ctx, task.TaskID, mergeCommit)
+			completed, unlocked, _, _, completeErr := s.engine.CompleteTask(ctx, task.TaskID, mergeCommit)
 			if completeErr != nil {
 				_ = s.store.UpdateMergeTaskResult(ctx, mergeTaskID, "failed", "", "[]", completeErr.Error())
 				_ = s.appendClusterEvent(ctx, mergeTask.GroupID, mergeTask.SourceTaskID, "merge_task_failed", map[string]any{
@@ -1126,6 +1290,17 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			taskStatus = string(completed.Status)
+			// Stage 1 完成后：若任务组为 auto 派发模式，自动派发刚解锁的下游子任务（基于最新任务组集成分支）。
+			if grp, grpErr := s.engine.GetGroup(ctx, mergeTask.GroupID); grpErr == nil && grp != nil && grp.DispatchMode == model.DispatchAuto {
+				for _, downstream := range unlocked {
+					if s.groupRecoveryBlocked(ctx, grp.GroupID) != nil {
+						continue
+					}
+					if launched, _, dispErr := s.ensureDispatchedWorktree(ctx, grp, downstream.TaskID); dispErr == nil && launched != nil {
+						s.launchTask(ctx, grp, launched)
+					}
+				}
+			}
 		}
 		if err := s.store.UpdateMergeTaskResult(ctx, mergeTaskID, "merged", mergeCommit, "[]", ""); err != nil {
 			s.writeClusterErr(w, err)
