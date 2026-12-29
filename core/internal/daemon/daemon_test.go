@@ -61,6 +61,12 @@ func TestExpandHomeAndHomeDir(t *testing.T) {
 	if got := BaseURL(); got != "http://127.0.0.1:7500" {
 		t.Fatalf("BaseURL should trim the trailing slash, got %s", got)
 	}
+	if got := BaseURLForAddr("0.0.0.0:7420"); got != "http://127.0.0.1:7420" {
+		t.Fatalf("BaseURLForAddr(0.0.0.0:7420) = %q, want http://127.0.0.1:7420", got)
+	}
+	if got := BaseURLForAddr("[::]:7420"); got != "http://127.0.0.1:7420" {
+		t.Fatalf("BaseURLForAddr([::]:7420) = %q, want http://127.0.0.1:7420", got)
+	}
 }
 
 // TestVersionDrifted 覆盖版本漂移判定：空版本与同版本不漂移，不同版本漂移。

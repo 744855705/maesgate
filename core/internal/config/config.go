@@ -63,7 +63,7 @@ type Config struct {
 // Default 返回内置默认配置。
 func Default() Config {
 	return Config{
-		Addr:                      "127.0.0.1:7420",
+		Addr:                      "0.0.0.0:7420",
 		DefaultDispatchMode:       "gated",
 		ScopeEnforcement:          "warn",
 		MaxParallelTasks:          0,
@@ -238,10 +238,9 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(port) == "" {
 		return fmt.Errorf("config: addr %q has no port", c.Addr)
 	}
-	switch strings.Trim(strings.ToLower(host), "[]") {
-	case "127.0.0.1", "localhost", "::1":
-	default:
-		return fmt.Errorf("config: addr %q must bind loopback only", c.Addr)
+	normalizedHost := strings.Trim(strings.ToLower(host), "[]")
+	if normalizedHost == "" || (normalizedHost != "localhost" && net.ParseIP(normalizedHost) == nil) {
+		return fmt.Errorf("config: addr %q has invalid host", c.Addr)
 	}
 	switch c.DefaultDispatchMode {
 	case "gated", "auto":

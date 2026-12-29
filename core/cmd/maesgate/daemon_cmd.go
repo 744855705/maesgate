@@ -26,7 +26,7 @@ import (
 func cmdServe(args []string) int {
 	fs := newCommand("serve")
 	addr := fs.String("addr", "", "兼容旧参数：监听地址（仅回环），默认取 MAESGATE_ADDR")
-	listen := fs.String("listen", "", "显式监听地址（默认 127.0.0.1:7420；跨机可传 0.0.0.0:7420）")
+	listen := fs.String("listen", "", "显式监听地址（默认 0.0.0.0:7420）")
 	daemonMode := fs.Bool("daemon", false, "以守护进程方式运行（由 maesgate up/ui 自拉起时使用）")
 	if _, err := parseArgs(fs, args); err != nil {
 		return fail(err)

@@ -154,7 +154,7 @@ func (e *env) ensureServer(ctx context.Context) error {
 		return fmt.Errorf("maesgate server is not reachable at %s (autostart disabled)", e.baseURL)
 	}
 	// MAESGATE_URL 与 MAESGATE_ADDR 指向不同实例时绝不擅自拉起，避免把请求打到另一个进程。
-	if strings.TrimSuffix(e.baseURL, "/") != "http://"+e.addr {
+	if strings.TrimSuffix(e.baseURL, "/") != daemon.BaseURLForAddr(e.addr) {
 		return fmt.Errorf("maesgate server is not reachable at %s (MAESGATE_URL differs from MAESGATE_ADDR, refusing to autostart)", e.baseURL)
 	}
 	if err := daemon.EnsureDaemon(ctx, e.home, e.addr); err != nil {

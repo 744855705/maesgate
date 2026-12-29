@@ -20,7 +20,7 @@ const usage = `maesgate — 本地多智能体任务分发控制面
 用法: maesgate <command> [args]
 
 服务运维:
-  serve [--listen 127.0.0.1:7420] 前台启动 HTTP/SSE 服务（缺省回环；跨机显式传 0.0.0.0:7420）
+  serve [--listen 0.0.0.0:7420] 前台启动 HTTP/SSE 服务（默认 0.0.0.0:7420）
   install [--dir <dir>]           原生安装服务端二进制（默认 ~/.local/bin，幂等不降级）
   uninstall [--dir <dir>]         原生卸载服务端二进制（保留 ~/.maesgate 数据与令牌）
   version                         输出服务端版本号
@@ -125,7 +125,7 @@ Helper 打杂助手（架构师专属）:
   mcp --role architect|executor [--architect <id>]
                                         stdio JSON-RPC 2.0 MCP Server
 
-环境变量: MAESGATE_HOME (默认 ~/.maesgate) / MAESGATE_ADDR (默认 127.0.0.1:7420) /
+环境变量: MAESGATE_HOME (默认 ~/.maesgate) / MAESGATE_ADDR (默认 0.0.0.0:7420) /
           MAESGATE_URL (默认 http://<ADDR>) / MAESGATE_NO_AUTOSTART=1 禁止自动拉起 /
           MAESGATE_ARCHITECT_ID 架构师身份（可被任意子命令的 --architect 覆盖）
 全局选项: --format json|pretty|table（默认 json；table 对列表类输出对齐 ASCII 表格）

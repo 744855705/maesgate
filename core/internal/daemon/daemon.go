@@ -102,19 +102,24 @@ func Addr() string {
 	return DefaultAddr
 }
 
-// BaseURL 解析 MAESGATE_URL，缺省由 Addr() 推导（0.0.0.0 / :: 自动映射为 127.0.0.1 供本机探活）。
-func BaseURL() string {
-	if raw := strings.TrimSpace(os.Getenv("MAESGATE_URL")); raw != "" {
-		return strings.TrimSuffix(raw, "/")
-	}
-	addr := Addr()
-	if host, port, err := net.SplitHostPort(addr); err == nil {
+// BaseURLForAddr 把监听地址规范为本机可探活的 HTTP 根地址（0.0.0.0 / :: 自动映射为 127.0.0.1）。
+func BaseURLForAddr(addr string) string {
+	trimmed := strings.TrimSpace(addr)
+	if host, port, err := net.SplitHostPort(trimmed); err == nil {
 		h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
 		if h == "" || h == "0.0.0.0" || h == "::" {
 			return "http://" + net.JoinHostPort("127.0.0.1", port)
 		}
 	}
-	return "http://" + addr
+	return "http://" + trimmed
+}
+
+// BaseURL 解析 MAESGATE_URL，缺省由 Addr() 推导（0.0.0.0 / :: 自动映射为 127.0.0.1 供本机探活）。
+func BaseURL() string {
+	if raw := strings.TrimSpace(os.Getenv("MAESGATE_URL")); raw != "" {
+		return strings.TrimSuffix(raw, "/")
+	}
+	return BaseURLForAddr(Addr())
 }
 
 // AutoStartDisabled 判断是否禁止 CLI 自动拉起守护进程。
@@ -247,7 +252,7 @@ func EnsureDaemon(ctx context.Context, homeDir, addr string) error {
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return fmt.Errorf("daemon: create home %q: %w", dir, err)
 	}
-	baseURL := "http://" + normalized
+	baseURL := BaseURLForAddr(normalized)
 	if info, ok := ProbeHealthInfo(ctx, baseURL); ok {
 		if VersionDrifted(info.Version) && autoRestartEnabled(dir) {
 			if err := StopDaemon(ctx, dir); err != nil {
@@ -309,7 +314,7 @@ func RestartDaemon(ctx context.Context, homeDir, addr string) (prevVersion strin
 	if err != nil {
 		return "", Info{}, fmt.Errorf("daemon: resolve home %q: %w", homeDir, err)
 	}
-	baseURL := "http://" + normalized
+	baseURL := BaseURLForAddr(normalized)
 	if health, ok := ProbeHealthInfo(ctx, baseURL); ok {
 		prevVersion = health.Version
 	}
@@ -384,7 +389,7 @@ func spawnServe(homeDir, addr string) (Info, error) {
 	cmd.Env = append(os.Environ(),
 		"MAESGATE_HOME="+homeDir,
 		"MAESGATE_ADDR="+addr,
-		"MAESGATE_URL=http://"+addr,
+		"MAESGATE_URL="+BaseURLForAddr(addr),
 		"MAESGATE_DAEMON=1",
 	)
 	cmd.SysProcAttr = detachSysProcAttr()

@@ -36,7 +36,7 @@ func clearConfigEnv(t *testing.T) {
 
 func TestDefaultMatchesContract(t *testing.T) {
 	cfg := Default()
-	if cfg.Addr != "127.0.0.1:7420" {
+	if cfg.Addr != "0.0.0.0:7420" {
 		t.Fatalf("default addr = %q", cfg.Addr)
 	}
 	if cfg.DefaultDispatchMode != "gated" || cfg.ScopeEnforcement != "warn" {
@@ -194,9 +194,9 @@ func TestSaveRejectsInvalidConfig(t *testing.T) {
 		t.Fatal("Save must reject negative max_parallel_tasks")
 	}
 	cfg = Default()
-	cfg.Addr = "0.0.0.0:7420"
+	cfg.Addr = "bad host:7420"
 	if err := Save(home, cfg); err == nil {
-		t.Fatal("Save must reject non-loopback addr")
+		t.Fatal("Save must reject invalid addr host")
 	}
 }
 
@@ -229,7 +229,7 @@ func TestNormalizeFillsZeroValues(t *testing.T) {
 	}
 	partial := Config{Addr: "  ", DefaultDispatchMode: "AUTO", ScopeEnforcement: "STRICT"}
 	partial.Normalize()
-	if partial.Addr != "127.0.0.1:7420" || partial.DefaultDispatchMode != "auto" ||
+	if partial.Addr != "0.0.0.0:7420" || partial.DefaultDispatchMode != "auto" ||
 		partial.ScopeEnforcement != "strict" {
 		t.Fatalf("Normalize should trim/fill values: %+v", partial)
 	}
