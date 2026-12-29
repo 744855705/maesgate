@@ -52,8 +52,10 @@ maesgate status
 # 解压对应宿主插件包（antigravity / dsh / codex / claude-code）后执行：
 ./maesgate-agent install --plugin . --role <architect|executor>
 
-# 绑定中心服务端并等待管理员在 Web 控制台一键授权
-maesgate-agent connect --url http://<中心机IP>:7420 --role <architect|executor>
+# 登记中心服务 Hub，再用本机注册的 agent_id 建立连接并等待管理员在 Web 控制台一键授权
+maesgate-agent hub add http://<中心机IP>:7420 --name local
+maesgate-agent agents
+maesgate-agent connect --agent <agent-id> --hub local
 ```
 
 ---

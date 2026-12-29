@@ -299,7 +299,7 @@ func (w fileArtifactWriter) CleanupOldRuns(repoPath string, maxAge time.Duration
 	}
 }
 
-// parseRunIDFromRelDir 校验 relDir 必须是 .tasks/_helper/runs/<run_id> 形态。
+// parseRunIDFromRelDir 校验 relDir 必须是 helper/runs/<run_id> 形态（服务端落盘路径为 ~/.maesgate/helper/runs/<run_id>）。
 func parseRunIDFromRelDir(relDir string) (string, error) {
 	clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(relDir)))
 	prefix := helperRunsRelDir + "/"
