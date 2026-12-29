@@ -205,17 +205,7 @@ func (s *Server) handleOpsBackup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dest_path": dest})
 }
 
-// ---- v2.3 效能度量 ----
-
-// handleMetrics 返回全局（按调用方架构师作用域过滤）的效能与成本总览。
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	metrics, err := s.engine.ComputeOverviewMetrics(r.Context(), s.callerArchitect(r))
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "metrics": metrics})
-}
+// ---- v2.3 效能度量（按任务组维度） ----
 
 // handleGroupMetrics 返回单个任务组的效能与成本聚合。
 func (s *Server) handleGroupMetrics(w http.ResponseWriter, r *http.Request) {

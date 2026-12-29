@@ -5,7 +5,7 @@
 
   var root = typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : this);
   var SSE_EVENTS = [
-    "group_created", "group_started", "group_done", "group_abandoned", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
+    "group_created", "group_started", "group_pending_merge", "group_done", "group_abandoned", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
     "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting", "task_progress",
     "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
@@ -75,7 +75,7 @@
     var internal = {
       auth: { initialized: false, authenticated: false, adminId: "", csrfToken: "", expiresAt: "", username: "admin" },
       groups: [], groupRecoveries: {}, tasks: [], observers: [], executors: [], executorsError: "",
-      nodes: [], helperRuns: [], metrics: null, health: null, config: null,
+      nodes: [], helperRuns: [], health: null, config: null,
       groupDetails: {}, groupDiffs: {}, groupMetrics: {}, taskDetails: {},
       sse: { status: "closed", url: eventsUrl, retryCount: 0, lastEventAt: "", lastError: "" },
       loading: false, lastEvent: null, lastAction: null, lastError: ""
@@ -115,7 +115,6 @@
           executorsError: internal.executorsError,
           nodes: internal.nodes,
           helperRuns: internal.helperRuns,
-          metrics: internal.metrics,
           health: internal.health,
           config: internal.config,
           groupDetails: internal.groupDetails,
@@ -718,13 +717,6 @@
       return apiText("/api/v1/helper/runs/" + encodeId(id) + "/artifact?path=" + encodeURIComponent(path));
     }
 
-    async function loadMetrics() {
-      var payload = await api("/api/v1/metrics");
-      internal.metrics = payload && payload.metrics ? payload.metrics : payload;
-      emitState();
-      return cloneValue(internal.metrics);
-    }
-
     async function loadHealth() {
       var payload = await api("/api/v1/health");
       internal.health = payload;
@@ -1000,6 +992,30 @@
       return api("/api/v1/groups/" + encodeId(id) + "/start", { method: "POST", body: {} });
     }
 
+    async function mergeGroup(groupId, options) {
+      var id = requireId(groupId, "groupId");
+      var body = {};
+      if (typeof options === "string" && options.trim()) {
+        body.base_branch = options.trim();
+      } else if (options && typeof options === "object") {
+        ["base_branch", "task_id", "executor"].forEach(function (field) {
+          if (typeof options[field] === "string" && options[field].trim()) { body[field] = options[field].trim(); }
+        });
+        if (!body.base_branch && typeof options.baseBranch === "string" && options.baseBranch.trim()) {
+          body.base_branch = options.baseBranch.trim();
+        }
+        if (!body.task_id && typeof options.taskId === "string" && options.taskId.trim()) {
+          body.task_id = options.taskId.trim();
+        }
+      }
+      var result = await api("/api/v1/groups/" + encodeId(id) + "/git/merge", { method: "POST", body: body });
+      internal.lastAction = { groupId: id, action: "git/merge", ok: true, at: new Date().toISOString() };
+      emitState();
+      try { await loadBoard(); } catch (err) { /* 状态已写入 lastError */ }
+      try { await loadGroupDetail(id); } catch (err) { /* 状态已写入 lastError */ }
+      return result;
+    }
+
     async function recover() {
       return api("/api/v1/recover", { method: "POST", body: {} });
     }
@@ -1067,7 +1083,6 @@
       loadHelperRuns: loadHelperRuns,
       loadHelperRun: loadHelperRun,
       loadHelperArtifact: loadHelperArtifact,
-      loadMetrics: loadMetrics,
       loadHealth: loadHealth,
       loadConfig: loadConfig,
       updateConfig: updateConfig,
@@ -1098,6 +1113,7 @@
       updateTaskNotes: updateTaskNotes,
       deleteGroup: deleteGroup,
       startGroup: startGroup,
+      mergeGroup: mergeGroup,
       recover: recover
     };
     return core;

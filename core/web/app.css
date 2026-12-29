@@ -622,7 +622,6 @@ tr:last-child td { border-bottom: none; }
 }
 
 /* ---- v0.1.1 模块化控制台：DAG / Diff / 度量 / 运维面板 ---- */
-.metrics-overview-card { margin-top: 1rem; }
 .metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; }
 .metric-card { display: flex; flex-direction: column; gap: 0.2rem; padding: 0.7rem 0.8rem; border: 1px solid var(--mg-border-subtle); border-radius: 10px; background: color-mix(in srgb, var(--mg-bg-subtle) 42%, transparent); }
 .metric-label { color: var(--mg-text-secondary); font-size: 0.76rem; }
@@ -646,7 +645,6 @@ tr:last-child td { border-bottom: none; }
 .metrics-stage-track { display: block; height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--mg-text-muted) 16%, transparent); overflow: hidden; }
 .metrics-stage-fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--mg-accent-bright), var(--mg-accent)); }
 .metrics-stage-value { color: var(--mg-text-muted); text-align: right; }
-.metrics-overview-body .metrics-grid { margin-bottom: 0.15rem; }
 
 .dag-container { overflow-x: auto; }
 .dag-svg { display: block; min-width: 520px; }
@@ -836,11 +834,6 @@ body.sidebar-collapsed .theme-controls { width: 100%; }
 .executor-dots-empty { color: var(--mg-text-muted); }
 .toolbar-icon-btn { padding: 0.24rem 0.5rem; flex: 0 0 auto; }
 .board-advanced-filters { display: flex; flex-direction: column; gap: 0.55rem; padding: 0.65rem 0.8rem; margin-bottom: 0.75rem; border: 1px solid var(--mg-border-subtle); border-radius: var(--mg-radius-lg); background: var(--mg-surface); }
-.board-insights { margin-top: 1rem; padding: 0.65rem 0.8rem; border: 1px solid var(--mg-border-subtle); border-radius: var(--mg-radius-lg); background: var(--mg-surface); }
-.board-insights > summary { cursor: pointer; color: var(--mg-text-secondary); font-size: 0.82rem; font-weight: 600; }
-.board-insights[open] > summary { margin-bottom: 0.7rem; }
-.board-insights .stats { margin-bottom: 0; }
-.board-insights .metrics-overview-card { margin-top: 0.8rem; }
 .group-head { padding: 0.75rem 0.9rem; }
 .group-meta { gap: 0.35rem 0.8rem; margin-top: 0.35rem; }
 .task-grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0.65rem; padding: 0.7rem; }

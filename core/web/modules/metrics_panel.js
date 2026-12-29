@@ -53,31 +53,6 @@
       '</div>';
   }
 
-  function renderOverviewMetrics(container, metrics) {
-    if (!container) { return; }
-    if (!metrics) {
-      container.innerHTML = '<p class="muted">暂无效能度量数据。</p>';
-      return;
-    }
-    var totalTasks = Number(metrics.total_tasks) || 0;
-    var doneTasks = Number(metrics.done_tasks) || 0;
-    var completion = totalTasks > 0 ? (Math.round((doneTasks * 1000) / totalTasks) / 10) + "%" : "—";
-    var html = '<div class="metrics-grid">' +
-      metricCard("任务完成率", completion, "已完成 " + doneTasks + " / 总任务 " + totalTasks) +
-      metricCard("一次通过率", formatPercent(metrics.first_pass_rate), "first_pass_rate") +
-      metricCard("总返工 / 打回 / 抽动",
-        (Number(metrics.total_reworks) || 0) + " / " + (Number(metrics.total_rejects) || 0) + " / " + (Number(metrics.total_nudges) || 0),
-        "返工 / 打回 / 抽动") +
-      metricCard("任务组", (Number(metrics.total_groups) || 0) + " 组",
-        "进行中 " + (Number(metrics.active_groups) || 0) + " · 已完成 " + (Number(metrics.done_groups) || 0) + " · 已终止 " + (Number(metrics.abandoned_groups) || 0)) +
-      '</div>' +
-      '<div class="metrics-usage-row">' +
-      usageHtml("正式任务 Token 用量", metrics.task_usage) +
-      usageHtml("Helper Token 用量（" + (Number(metrics.helper_runs) || 0) + " 次运行）", metrics.helper_usage) +
-      '</div>';
-    container.innerHTML = html;
-  }
-
   function stageBar(label, seconds, maxSeconds) {
     var sec = Math.max(0, Number(seconds) || 0);
     var max = Math.max(1, Number(maxSeconds) || 0);
@@ -158,6 +133,5 @@
     container.innerHTML = html;
   }
 
-  root.renderOverviewMetrics = renderOverviewMetrics;
   root.renderGroupMetrics = renderGroupMetrics;
 })();

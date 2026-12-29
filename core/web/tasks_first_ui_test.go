@@ -73,24 +73,19 @@ func TestTasksFirstSidebarLayoutMarkers(t *testing.T) {
 		`id="executor-status-dots"`,
 		`id="filters-toggle"`,
 		`id="board-advanced-filters"`,
-		`id="board-insights"`,
 	} {
 		if !strings.Contains(page, marker) {
 			t.Fatalf("index.html missing tasks-first toolbar marker %s", marker)
 		}
 	}
-	// 首屏任务优先：任务组容器必须位于度量面板之前，且已移除无意义的全局子任务汇总卡片 #stats。
-	groupsIndex := strings.Index(page, `id="groups"`)
-	insightsIndex := strings.Index(page, `id="board-insights"`)
-	metricsIndex := strings.Index(page, `id="metrics-overview-card"`)
-	if groupsIndex < 0 || insightsIndex < 0 || metricsIndex < 0 {
-		t.Fatalf("index.html missing groups/insights markers (groups=%d insights=%d metrics=%d)", groupsIndex, insightsIndex, metricsIndex)
+	// 首屏任务优先：任务组容器存在，且主看板不包含全局汇总统计 #stats 或全局 ERP 效能总览 #board-insights / #metrics-overview-card。
+	if !strings.Contains(page, `id="groups"`) {
+		t.Fatalf("index.html missing groups container")
 	}
-	if groupsIndex > insightsIndex || groupsIndex > metricsIndex {
-		t.Fatalf("task groups must render before metrics: groups=%d insights=%d metrics=%d", groupsIndex, insightsIndex, metricsIndex)
-	}
-	if strings.Contains(page, `id="stats"`) {
-		t.Fatalf("index.html must not contain global subtask summary #stats (stats belong inside each task group)")
+	for _, forbidden := range []string{`id="stats"`, `id="board-insights"`, `id="metrics-overview-card"`} {
+		if strings.Contains(page, forbidden) {
+			t.Fatalf("index.html must not contain global summary %s (metrics and subtask stats belong inside each task group)", forbidden)
+		}
 	}
 	if !strings.Contains(page, `data-group-status="pending_merge"`) {
 		t.Fatalf("index.html missing pending_merge group status filter pill")
@@ -137,7 +132,6 @@ func TestTasksFirstSidebarLayoutMarkers(t *testing.T) {
 		`.side-nav .tab-btn`,
 		`.board-toolbar {`,
 		`.executor-status-dots {`,
-		`.board-insights {`,
 		`body.sidebar-collapsed .sidebar`,
 		`@media (max-width: 900px)`,
 	} {

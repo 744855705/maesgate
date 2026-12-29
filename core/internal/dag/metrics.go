@@ -82,11 +82,3 @@ func (e *Engine) ComputeGroupMetrics(ctx context.Context, groupID string) (*mode
 	}
 	return e.store.GroupMetrics(ctx, groupID)
 }
-
-// ComputeOverviewMetrics 按架构师作用域（空为全局）汇总全部组、任务与 Helper 指标。
-func (e *Engine) ComputeOverviewMetrics(ctx context.Context, ownerArchitect string) (*model.OverviewMetrics, error) {
-	if err := e.ready(); err != nil {
-		return nil, err
-	}
-	return e.store.OverviewMetrics(ctx, ownerArchitect)
-}

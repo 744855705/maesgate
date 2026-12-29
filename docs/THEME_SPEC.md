@@ -275,7 +275,7 @@ export function unmount() {
 
 ### 7.2 状态订阅
 
-- `core.getState()`：返回只读 state 快照，至少覆盖 `auth`、`groups`、`tasks`、`executors`、`nodes`、`helperRuns` 与加载/错误状态；
+- `core.getState()`：返回只读 state 快照，覆盖 `auth`、`groups`（状态含 `staged` / `running` / `pending_merge` / `done` / `abandoned`）、`tasks`、`executors`、`nodes`、`helperRuns`、`groupDetails`、`groupMetrics`（按任务组维度的度量，不含全局汇总报表）与加载/错误状态；
 - `core.subscribe(listener)`：状态变化时通知监听器，返回取消订阅函数；模板在 `unmount` 时必须调用返回的函数取消订阅。
 
 ### 7.3 事件流
@@ -287,8 +287,8 @@ export function unmount() {
 
 SDK 提供以下 Promise 风格动作（具体参数与后端 `/api/v1/*` 契约一致；成功后更新 state）：
 
-- `loadBoard()`、`loadGroupDetail(groupId)`、`loadTaskDetail(taskId)`、`loadExecutors()`、`loadNodes()`、`loadHelperRuns()`
-- `approvePlan(taskId)`、`rejectPlan(taskId, reason)`、`dispatch(groupId, taskId?)`、`approveDelivery(taskId)`、`requestRework(taskId, reason)`、`intervene(taskId, action, options)`、`approveNode(nodeId)`
+- `loadBoard()`、`loadGroupDetail(groupId)`、`loadGroupMetrics(groupId)`、`loadGroupBundle(groupId)`、`loadTaskDetail(taskId)`、`loadExecutors()`、`loadNodes()`、`loadHelperRuns()`
+- `approvePlan(taskId)`、`rejectPlan(taskId, reason)`、`dispatch(groupId, taskId?)`、`approveDelivery(taskId)`、`requestRework(taskId, reason)`、`intervene(taskId, action, options)`、`mergeGroup(groupId, options?)`、`approveNode(nodeId)`
 
 ### 7.5 主题与颜色模式辅助
 

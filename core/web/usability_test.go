@@ -44,7 +44,6 @@ func TestUsabilityModulesEmbeddedAndOffline(t *testing.T) {
 		"/modules/metrics_panel.js",
 		`id="group-page-dag"`,
 		`id="group-page-metrics"`,
-		`id="metrics-overview-card"`,
 		`id="ops-config-card"`,
 		`id="ops-logs-card"`,
 		`id="ops-maintenance-card"`,

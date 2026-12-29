@@ -391,7 +391,6 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/ops/logs", s.guardLocalUI(roleArchitect, s.handleOpsLogs))
 	mux.HandleFunc("POST /api/v1/ops/prune", s.guardLocalUI(roleArchitect, s.handleOpsPrune))
 	mux.HandleFunc("POST /api/v1/ops/backup", s.guardLocalUI(roleArchitect, s.handleOpsBackup))
-	mux.HandleFunc("GET /api/v1/metrics", s.guardWithUICookie(roleAny, s.handleMetrics))
 	mux.HandleFunc("GET /api/v1/groups/{id}/metrics", s.guardWithUICookie(roleAny, s.requireGroupArchitect(s.handleGroupMetrics)))
 	mux.HandleFunc("GET /api/v1/groups/{id}/diff", s.guardWithUICookie(roleAny, s.requireGroupArchitect(s.handleGroupDiff)))
 	mux.HandleFunc("POST /api/v1/groups/{id}/finish", s.guardWithUICookie(roleArchitect, s.requireGroupArchitect(s.handleFinishGroup)))

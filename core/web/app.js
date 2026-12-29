@@ -3,7 +3,7 @@
 
   var EVENT_KEYS = ["escalated", "merge_conflict", "group_done", "manual_gate", "task_done", "pending_verify", "rework"];
   var SSE_EVENTS = [
-    "group_created", "group_started", "group_done", "group_abandoned", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
+    "group_created", "group_started", "group_pending_merge", "group_done", "group_abandoned", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
     "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting", "task_progress",
     "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
@@ -30,7 +30,7 @@
   var QUESTION_STATUS_LABELS = { pending: "待答复", answered: "已答复", cancelled: "已取消", escalated: "需人工介入" };
   var QUESTION_SOURCE_LABELS = { bridge_modal: "弹窗拦截", cli_ask: "执行端提问" };
   var requestSeq = { board: 0, drawer: 0, groupDrawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0 };
-  var requestSeq = { board: 0, drawer: 0, groupDrawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0, helperRuns: 0, helperDetail: 0, metrics: 0 };
+  var requestSeq = { board: 0, drawer: 0, groupDrawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0, helperRuns: 0, helperDetail: 0 };
   // boardIssueLimit 限制看板预取问题账本的并发面：本地控制台任务量有限，
   // 但仓库很多时仍要防止一次刷新打爆 SQLite 读连接。
   var boardIssueLimit = 60;
@@ -407,7 +407,6 @@
     state.refreshTimer = window.setTimeout(function () {
       state.refreshTimer = null;
       void loadBoard();
-      if (state.activeTab === "board") { void loadOverviewMetrics(); }
       if (state.activeTab === "notify") { void loadDeliveries(); }
     }, 240);
   }
@@ -543,25 +542,6 @@
       out_of_scope_files: outOfScope,
       guardrail_violations: guardrails
     };
-  }
-
-  async function loadOverviewMetrics() {
-    var box = byId("metrics-overview-body");
-    if (!box) { return; }
-    var seq = ++requestSeq.metrics;
-    try {
-      var payload = await api("/api/v1/metrics");
-      if (seq !== requestSeq.metrics) { return; }
-      var metrics = payload && payload.metrics ? payload.metrics : null;
-      if (window.MaesGateModules && typeof window.MaesGateModules.renderOverviewMetrics === "function") {
-        window.MaesGateModules.renderOverviewMetrics(box, metrics);
-      } else {
-        box.innerHTML = `<p class="muted">效能度量模块未加载。</p>`;
-      }
-    } catch (err) {
-      if (seq !== requestSeq.metrics) { return; }
-      box.innerHTML = `<p class="muted">效能度量加载失败：${escapeHtml(err.message)}</p>`;
-    }
   }
 
   function renderGroupInsights(detail) {
@@ -4068,7 +4048,6 @@
       }
     } else {
       void loadBoard();
-      void loadOverviewMetrics();
     }
   }
 
@@ -4148,16 +4127,10 @@
             typeof window.MaesGateModules.authNodesPanel.onShow === "function") {
           void window.MaesGateModules.authNodesPanel.onShow();
         }
-      } else if (state.activeTab === "board") {
-        void loadOverviewMetrics();
       }
       void loadBoard();
     });
     byId("board-refresh").addEventListener("click", function () { void loadBoard(); });
-    var metricsRefresh = byId("metrics-overview-refresh");
-    if (metricsRefresh) {
-      metricsRefresh.addEventListener("click", function () { void loadOverviewMetrics(); });
-    }
     byId("repo-filter").addEventListener("change", function () {
       state.repoFilter = byId("repo-filter").value;
       renderBoard();
@@ -4803,7 +4776,6 @@
   function bootAuthenticatedApp() {
     connectSSE();
     void loadBoard();
-    void loadOverviewMetrics();
     void loadNotifiers();
     void loadDeliveries();
     void loadHealth();

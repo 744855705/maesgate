@@ -70,20 +70,3 @@ type GroupMetrics struct {
 	BudgetReason     string        `json:"budget_reason,omitempty"`
 	Tasks            []TaskMetrics `json:"tasks"`
 }
-
-// OverviewMetrics 是全局（或按架构师作用域）的效能与成本总览。
-type OverviewMetrics struct {
-	TotalGroups     int       `json:"total_groups"`
-	ActiveGroups    int       `json:"active_groups"`
-	DoneGroups      int       `json:"done_groups"`
-	AbandonedGroups int       `json:"abandoned_groups"`
-	TotalTasks      int       `json:"total_tasks"`
-	DoneTasks       int       `json:"done_tasks"`
-	FirstPassRate   float64   `json:"first_pass_rate"`
-	TotalRejects    int       `json:"total_rejects"`
-	TotalReworks    int       `json:"total_reworks"`
-	TotalNudges     int       `json:"total_nudges"`
-	TaskUsage       TaskUsage `json:"task_usage"`
-	HelperRuns      int       `json:"helper_runs"`
-	HelperUsage     TaskUsage `json:"helper_usage"`
-}
