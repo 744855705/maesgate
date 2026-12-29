@@ -444,6 +444,9 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /app.css", s.handleWebAsset("app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.handleWebAsset("app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /modules/{name}", s.handleWebModule)
+	// 主题发现与主题静态资源：公开只读（与静态资源同级），供登录页与首帧换肤使用。
+	mux.HandleFunc("GET /api/v1/themes", s.handleThemesList)
+	mux.HandleFunc("GET /themes/{id}/{path...}", s.handleThemeAsset)
 	mux.HandleFunc("/", s.handleIndex)
 	s.mux = mux
 }
