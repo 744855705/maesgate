@@ -40,8 +40,9 @@ description: MaesGate 2.0 Architect orchestrator skill (pure HTTP API + Managed 
   - 从 API 读取任务摘要、问题账本与 MaesGate Managed Git diff（`refs/maesgate/groups/<group_id>/tasks/<task_id>`）。
   - 可选借助 Helper（只读/只测，经 MaesGate 派发，留痕存于服务端 `~/.maesgate/helper/runs/`）辅助复核；**Helper 无任何全局/默认配置**，每次准备调用 Helper 之前都必须先查在线已授权执行器并向用户确认本次使用的执行器、模型与推理强度，再显式传参发起调用，最终裁决归架构师主模型。
   - 通过调用 `approve-delivery`；需返工则登记问题（`issue add`）并调用 `request-rework`（附清晰返工要求）。
-- **合入目标分支（Managed Git）**：
-  - 服务端不直接操作节点磁盘 Git。全部任务终验通过后，通过 `POST /api/v1/groups/{id}/git/merge` 向执行器智能体下发合并任务（写明需求、修改范围、目标分支与 base commit），由执行器智能体在本地校验并合入后销毁 `.worktrees/<task_id>`。
+- **合入目标分支（Managed Git · 硬红线）**：
+  - **严禁架构师未经用户指令在本地自行执行 `git merge` 合入主分支！** 架构师与执行器可能不在同一台机器上。
+  - 全部子任务终验通过后，任务组自动进入 **`pending_merge`（待合并）** 状态；等待用户在 Web 控制台任务组上点击「合并任务组」或明确授权后，统一通过 `POST /api/v1/groups/{id}/git/merge` 将整组合并任务下发给执行器智能体完成合入与 `.worktrees/` 清理，合入汇报 `merged` 后任务组自动转为 `done`。
 
 ## 4. 故障分级介入
 

@@ -43,10 +43,11 @@ func TestTaskStatusValues(t *testing.T) {
 // TestGroupStatusValues 组状态字面量校验。
 func TestGroupStatusValues(t *testing.T) {
 	for status, literal := range map[model.GroupStatus]string{
-		model.GroupStaged:    "staged",
-		model.GroupRunning:   "running",
-		model.GroupDone:      "done",
-		model.GroupAbandoned: "abandoned",
+		model.GroupStaged:       "staged",
+		model.GroupRunning:      "running",
+		model.GroupPendingMerge: "pending_merge",
+		model.GroupDone:         "done",
+		model.GroupAbandoned:    "abandoned",
 	} {
 		if string(status) != literal {
 			t.Fatalf("group status %q mismatch: got %q", literal, string(status))

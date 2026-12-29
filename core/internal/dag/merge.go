@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/744855705/maesgate/core/internal/model"
 )
@@ -196,7 +197,7 @@ func maybeConvergeGroupTerminalTx(ctx context.Context, tx *sql.Tx, groupID, trig
 		}
 		return false, err
 	}
-	if g.Status == model.GroupDone || g.Status == model.GroupAbandoned {
+	if g.Status == model.GroupPendingMerge || g.Status == model.GroupDone || g.Status == model.GroupAbandoned {
 		return false, nil
 	}
 	tasks, err := listTasksTx(ctx, tx, groupID, "")
@@ -214,12 +215,12 @@ func maybeConvergeGroupTerminalTx(ctx context.Context, tx *sql.Tx, groupID, trig
 		}
 	}
 	if allDone {
-		g.Status = model.GroupDone
+		g.Status = model.GroupPendingMerge
 		g.UpdatedAt = model.Now()
 		if err := updateGroupTx(ctx, tx, *g); err != nil {
 			return false, err
 		}
-		if _, err := appendEventTx(ctx, tx, groupID, "", eventGroupDone, eventPayload(
+		if _, err := appendEventTx(ctx, tx, groupID, "", eventGroupPendingMerge, eventPayload(
 			"task_count", strconv.Itoa(len(tasks)),
 		), "system"); err != nil {
 			return false, err
@@ -375,6 +376,40 @@ func (e *Engine) CancelTask(ctx context.Context, taskID, reason string) (*model.
 		return nil, 0, err
 	}
 	return task, seq, nil
+}
+
+// CompleteGroupMerge 在执行器完成任务组级别合入目标分支后，将任务组从 pending_merge（或 running）推进为 done。
+func (e *Engine) CompleteGroupMerge(ctx context.Context, groupID, mergeCommit string) (*model.Group, int64, error) {
+	var updated *model.Group
+	var seq int64
+	err := e.mutate(ctx, func(tx *sql.Tx) error {
+		g, err := getGroupTx(ctx, tx, groupID)
+		if err != nil {
+			return err
+		}
+		if g.Status == model.GroupDone {
+			updated = g
+			return nil
+		}
+		g.Status = model.GroupDone
+		g.UpdatedAt = model.Now()
+		if err := updateGroupTx(ctx, tx, *g); err != nil {
+			return err
+		}
+		s, err := appendEventTx(ctx, tx, groupID, "", eventGroupDone, eventPayload(
+			"merge_commit", strings.TrimSpace(mergeCommit),
+		), "executor")
+		if err != nil {
+			return err
+		}
+		updated = g
+		seq = s
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return updated, seq, nil
 }
 
 // canSubmitPlan 描述第一道闸门的合法入口状态。

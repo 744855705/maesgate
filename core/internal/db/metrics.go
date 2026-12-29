@@ -306,7 +306,7 @@ func (s *Store) OverviewMetrics(ctx context.Context, ownerArchitect string) (*mo
 		groupIDs = append(groupIDs, groupID)
 		metrics.TotalGroups++
 		switch model.GroupStatus(status) {
-		case model.GroupRunning:
+		case model.GroupRunning, model.GroupPendingMerge:
 			metrics.ActiveGroups++
 		case model.GroupDone:
 			metrics.DoneGroups++

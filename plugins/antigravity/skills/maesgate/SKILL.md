@@ -33,8 +33,9 @@ description: Single-entry Architect orchestrator for MaesGate 2.0 (pure HTTP API
    - `pending_approval`：对照任务目标与影响面审批方案（`approve-plan` / `reject-plan`）。
    - `executor_question`：依据既定设计直接答复，仅未决业务取舍升级用户。
    - `pending_verify`：通过 API 查看交付摘要、问题账本与 MaesGate Managed Git diff；必要时经 MaesGate 派发 Helper（只读/只测，留痕存于服务端 `~/.maesgate/helper/runs/`）辅助复查——**Helper 无任何默认/持久化路由配置**，每次调用前必须先查在线执行器并询问用户选定本次执行器、模型与推理强度，再显式传参调用；通过调 `approve-delivery`，不通过登记问题并 `request-rework`。
-5. **Managed Git 合入收口**：
-   - 全部子任务完成后，调用 `POST /api/v1/groups/{id}/git/merge` 向执行器智能体下发合并任务（明确需求、修改清单、目标分支与 base commit），由执行器智能体完成合入与 `.worktrees/` 清理。
+5. **Managed Git 合入收口（硬红线）**：
+   - **严禁架构师未经用户明确指令在本地自行执行 `git merge` 合入目标分支！**
+   - 全部子任务终验通过后，任务组自动进入 **`pending_merge`（待合并）** 状态；等待用户在 Web 控制台任务组卡片/详情页点击「合并任务组」或明确授权后，统一通过 `POST /api/v1/groups/{id}/git/merge` 向执行器智能体下发整组合并任务，执行器合入汇报 `merged` 后任务组自动转为 `done`。
 
 ## 3. 故障分级介入
 

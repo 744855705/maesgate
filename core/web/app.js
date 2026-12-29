@@ -36,7 +36,7 @@
   var boardIssueLimit = 60;
   var boardRuntimeLimit = 60;
   var GROUP_STATUS_LABELS = {
-    staged: "📦 已暂存·待启动", running: "🟢 进行中", done: "✅ 已完成", abandoned: "⛔ 已终止"
+    staged: "📦 已暂存·待启动", running: "🟢 进行中", pending_merge: "🔀 待合并", done: "✅ 已完成", abandoned: "⛔ 已终止"
   };
   var PAGE_TITLES = {
     board: "任务总览", nodes: "执行器与节点", helper: "Helper 留痕",
@@ -682,6 +682,7 @@
 
   function groupStatusBadgeClass(status) {
     if (status === "done" || status === "abandoned") { return status; }
+    if (status === "pending_merge") { return "pending"; }
     if (status === "running") { return "in-progress"; }
     return "staged";
   }
@@ -1510,7 +1511,7 @@
   }
 
   function updateGroupStatusCounts() {
-    var counts = { active: 0, running: 0, staged: 0, done: 0, abandoned: 0, all: 0 };
+    var counts = { active: 0, running: 0, pending_merge: 0, staged: 0, done: 0, abandoned: 0, all: 0 };
     state.groups.forEach(function (group) {
       if (!matchesGroupBaseFilters(group, false)) { return; }
       var st = String(group.status || "staged");
@@ -1522,10 +1523,11 @@
       } else {
         counts.active += 1;
         if (st === "running") { counts.running += 1; }
+        else if (st === "pending_merge") { counts.pending_merge += 1; }
         else { counts.staged += 1; }
       }
     });
-    ["active", "running", "staged", "done", "abandoned", "all"].forEach(function (key) {
+    ["active", "running", "pending_merge", "staged", "done", "abandoned", "all"].forEach(function (key) {
       var el = byId("gcount-" + key);
       if (el) { el.textContent = String(counts[key]); }
     });
@@ -1592,6 +1594,8 @@
         default: counts.ready += 1;
       }
     });
+    // 全局子任务聚合统计已移除，统计条仅在各任务组卡片信息下方与任务组详情页展示。
+    if (!byId("count-done")) { return; }
     byId("count-escalated").textContent = String(counts.escalated);
     byId("count-manual-hold").textContent = String(counts.manualHold);
     byId("count-pending").textContent = String(counts.pending);
@@ -1749,9 +1753,30 @@
     var dispatchButton = readyCount > 0
       ? `<button class="btn btn-primary" type="button" data-dispatch-group="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>`
       : "";
+    var mergeButton = status === "pending_merge"
+      ? `<button class="btn btn-primary btn-sm" type="button" data-group-git-merge="${escapeHtml(group.group_id)}">🔀 合并任务组</button>`
+      : "";
     var deleteButton = status === "staged"
       ? `<button class="btn btn-danger btn-sm" type="button" data-delete-group="${escapeHtml(group.group_id)}">删除暂存</button>`
       : "";
+    // 任务组内子任务进度统计条（直接挂在任务组信息下方，避免在主页面顶部展示全局聚合数字）
+    var gStats = { done: 0, running: 0, pending: 0, escalated: 0, held: 0, ready: 0 };
+    tasks.forEach(function (t) {
+      if (t.manual_hold) { gStats.held += 1; }
+      if (t.status === "done") { gStats.done += 1; }
+      else if (t.status === "escalated") { gStats.escalated += 1; }
+      else if (t.status === "pending_approval" || t.status === "pending_verify" || t.status === "plan_rejected") { gStats.pending += 1; }
+      else if (t.status === "planning" || t.status === "approved" || t.status === "in_progress" || t.status === "rework" || t.status === "merging") { gStats.running += 1; }
+      else if (t.status === "ready" || t.status === "blocked" || t.status === "staged") { gStats.ready += 1; }
+    });
+    var groupStatsHtml = `<div class="group-subtask-stats" aria-label="组内子任务统计">
+      <span class="group-stat-chip chip-ok">✅ 已完成 ${gStats.done}/${tasks.length}</span>
+      ${gStats.running ? `<span class="group-stat-chip chip-running">🟢 执行中 ${gStats.running}</span>` : ""}
+      ${gStats.pending ? `<span class="group-stat-chip chip-pending">⏳ 待审验 ${gStats.pending}</span>` : ""}
+      ${gStats.ready ? `<span class="group-stat-chip">🔵 就绪/阻塞 ${gStats.ready}</span>` : ""}
+      ${gStats.held ? `<span class="group-stat-chip chip-warn">✋ 待放行 ${gStats.held}</span>` : ""}
+      ${gStats.escalated ? `<span class="group-stat-chip chip-danger">🔴 需人工 ${gStats.escalated}</span>` : ""}
+    </div>`;
     var isDone = isTerminalGroupStatus(status);
     var collapsed = isDone && !state.expandedDoneGroups[group.group_id];
     var collapseButton = isDone
@@ -1797,10 +1822,12 @@
             ${group.manifest_path ? `<span>交接单 <code>${escapeHtml(group.manifest_path)}</code></span>` : ""}
           </p>
           ${notesHtml}
+          ${groupStatsHtml}
         </div>
         <div class="group-actions">
           <span class="group-count">${tasks.length} 个任务</span>
           <button class="btn btn-sm" type="button" data-open-group="${escapeHtml(group.group_id)}">详情</button>
+          ${mergeButton}
           ${interventionButton}
           ${dispatchButton}
           ${deleteButton}
@@ -2214,6 +2241,7 @@
 
     byId("group-page-crumb").textContent = (group.group_id || "任务组") + " · " + (group.title || "");
     byId("group-page-actions").innerHTML = `
+      ${status === "pending_merge" ? `<button class="btn btn-primary btn-sm" type="button" data-group-git-merge="${escapeHtml(group.group_id)}">🔀 合并任务组</button>` : ""}
       ${needsIntervention && interventionTaskId ? `<button class="btn btn-danger btn-sm" type="button" data-jump-task="${escapeHtml(interventionTaskId)}">去处理介入</button>` : ""}
       ${readyCount > 0 ? `<button class="btn btn-primary btn-sm" type="button" data-group-page-dispatch="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>` : ""}
       ${status === "staged" ? `<button class="btn btn-danger btn-sm" type="button" data-group-detail-delete="${escapeHtml(group.group_id)}">删除暂存组</button>` : ""}
@@ -2893,6 +2921,30 @@
       window.MaesGateModules.renderMergeProgress(mergeBox, Object.assign({}, info, {
         updatedAt: info.updatedAt ? formatTime(info.updatedAt) : ""
       }));
+    }
+  }
+
+  async function mergeGroupToBase(groupId, button) {
+    if (!groupId) { return; }
+    var targetBranch = window.prompt("确认下发任务组 " + groupId + " 的合并任务给执行器智能体？\n请输入要合入的目标分支：", "main");
+    if (targetBranch === null) { return; }
+    targetBranch = String(targetBranch || "").trim() || "main";
+    if (button) { button.disabled = true; }
+    try {
+      var result = await api("/api/v1/groups/" + encodeURIComponent(groupId) + "/git/merge", {
+        method: "POST",
+        body: { base_branch: targetBranch }
+      });
+      var mergeTaskId = result && result.merge_task_id ? result.merge_task_id : "";
+      showToast("任务组合并已下发给执行器" + (mergeTaskId ? "（" + mergeTaskId + "）" : "") + "，目标分支：" + targetBranch, "ok");
+      await loadBoard();
+      if (state.selectedGroupId === groupId) {
+        await refreshGroupDrawer(groupId, true);
+      }
+    } catch (err) {
+      showToast("发起任务组合并失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    } finally {
+      if (button) { button.disabled = false; }
     }
   }
 
@@ -4259,6 +4311,11 @@
         openTaskPage(jumpTaskBtn.getAttribute("data-jump-task"), true);
         return;
       }
+      var groupMergeBtn = event.target.closest("button[data-group-git-merge]");
+      if (groupMergeBtn) {
+        void mergeGroupToBase(groupMergeBtn.getAttribute("data-group-git-merge"), groupMergeBtn);
+        return;
+      }
       var openGroupBtn = event.target.closest("[data-open-group]");
       if (openGroupBtn) {
         openGroupPage(openGroupBtn.getAttribute("data-open-group"), true);
@@ -4276,6 +4333,11 @@
       }
     });
     byId("page-group-detail").addEventListener("click", function (event) {
+      var groupMergeBtn = event.target.closest("button[data-group-git-merge]");
+      if (groupMergeBtn) {
+        void mergeGroupToBase(groupMergeBtn.getAttribute("data-group-git-merge"), groupMergeBtn);
+        return;
+      }
       var dispatchBtn = event.target.closest("button[data-group-page-dispatch]");
       if (dispatchBtn) {
         var dgid = dispatchBtn.getAttribute("data-group-page-dispatch");

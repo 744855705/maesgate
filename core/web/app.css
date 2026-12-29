@@ -869,3 +869,11 @@ body.sidebar-collapsed .theme-controls { width: 100%; }
   .board-toolbar .toolbar-repo select { min-width: 110px; max-width: 140px; }
   .page-title { font-size: 0.9rem; }
 }
+
+/* 任务组内子任务统计条 */
+.group-subtask-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.45rem; }
+.group-stat-chip { display: inline-flex; align-items: center; padding: 0.14rem 0.5rem; border-radius: 999px; font-size: 0.74rem; font-weight: 500; background: var(--mg-surface-elevated); border: 1px solid var(--mg-border-subtle); color: var(--mg-text-secondary); }
+.group-stat-chip.chip-ok { background: var(--mg-ok-soft); border-color: var(--mg-ok); color: var(--mg-ok); }
+.group-stat-chip.chip-running { background: var(--mg-accent-soft); border-color: var(--mg-accent); color: var(--mg-accent); }
+.group-stat-chip.chip-pending, .group-stat-chip.chip-warn { background: var(--mg-warn-soft); border-color: var(--mg-warn); color: var(--mg-warn); }
+.group-stat-chip.chip-danger { background: var(--mg-danger-soft); border-color: var(--mg-danger); color: var(--mg-danger); }

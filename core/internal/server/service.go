@@ -382,7 +382,7 @@ func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summar
 	s.notifyManualGateReadyAfterUpstream(ctx, group, taskID)
 	s.notifyEvent(ctx, notify.EventTaskDone, group.GroupID, taskID, "任务终验通过", firstNonEmpty(summary, task.Title))
 	if groupDone {
-		s.notifyEvent(ctx, notify.EventGroupDone, group.GroupID, "", "任务组完成", "全部任务已终验通过，可通过 Managed Git 下发合并任务合入目标分支")
+		s.notifyEvent(ctx, notify.EventGroupDone, group.GroupID, "", "任务组待合并", "全部子任务已终验通过，任务组已进入「待合并」状态，请在控制台任务组卡片或详情页点击「合并任务组」下发执行器合入目标分支")
 		result.Warnings = append(result.Warnings, groupDoneWarning(group))
 	}
 	return result, nil

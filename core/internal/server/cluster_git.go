@@ -427,28 +427,51 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req) {
 		return
 	}
-	taskID := strings.TrimSpace(req.TaskID)
-	if taskID == "" {
-		taskID = strings.TrimSpace(req.SourceTaskID)
-	}
-	if taskID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "task_id is required")
-		return
-	}
 	ctx := r.Context()
 	group, err := s.engine.GetGroup(ctx, groupID)
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
-	task, err := s.engine.GetTask(ctx, taskID)
-	if err != nil {
-		s.writeErr(w, err)
-		return
+	taskID := strings.TrimSpace(req.TaskID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(req.SourceTaskID)
 	}
-	if task.GroupID != groupID {
-		writeError(w, http.StatusNotFound, "not_found", "task does not belong to this group")
-		return
+	var task *model.Task
+	var allTasks []model.Task
+	if taskID == "" {
+		// 任务组级合并：自动选取组内最后一个已完成的子任务（子任务渐进推进，其分支包含整组全部变更）。
+		allTasks, err = s.engine.ListTasks(ctx, groupID, "")
+		if err != nil {
+			s.writeErr(w, err)
+			return
+		}
+		var latest *model.Task
+		for i := range allTasks {
+			t := &allTasks[i]
+			if t.Status != model.StatusDone {
+				continue
+			}
+			if latest == nil || t.UpdatedAt >= latest.UpdatedAt {
+				latest = t
+			}
+		}
+		if latest == nil {
+			writeError(w, http.StatusConflict, "group_not_ready_for_merge", "group has no completed tasks ready to merge")
+			return
+		}
+		task = latest
+		taskID = latest.TaskID
+	} else {
+		task, err = s.engine.GetTask(ctx, taskID)
+		if err != nil {
+			s.writeErr(w, err)
+			return
+		}
+		if task.GroupID != groupID {
+			writeError(w, http.StatusNotFound, "not_found", "task does not belong to this group")
+			return
+		}
 	}
 	lock := s.groupMergeLock(groupID)
 	lock.Lock()
@@ -523,6 +546,9 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	if executorID == "" {
 		executorID = strings.TrimSpace(task.Executor)
+	}
+	if executorID == "" {
+		executorID = strings.TrimSpace(group.DefaultExecutor)
 	}
 	folderName := strings.TrimSpace(req.FolderName)
 	if folderName == "" {
@@ -755,7 +781,11 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 		}
 		taskStatus := string(task.Status)
 		if task.Status == model.StatusDone {
-			if strings.TrimSpace(task.MergeCommit) != mergeCommit {
+			// 任务组级合并（pending_merge → done）会产生新的合入提交，放行已 done 源任务的合并回报。
+			grp, grpErr := s.engine.GetGroup(ctx, mergeTask.GroupID)
+			if grpErr == nil && grp != nil && grp.Status == model.GroupPendingMerge {
+				// 允许继续完成组级合并。
+			} else if strings.TrimSpace(task.MergeCommit) != mergeCommit {
 				writeError(w, http.StatusConflict, "task_already_done", "source task is already done with a different merge commit")
 				return
 			}
@@ -776,6 +806,11 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.UpdateMergeTaskResult(ctx, mergeTaskID, "merged", mergeCommit, "[]", ""); err != nil {
 			s.writeClusterErr(w, err)
 			return
+		}
+		if grp, grpErr := s.engine.GetGroup(ctx, mergeTask.GroupID); grpErr == nil && grp != nil && grp.Status == model.GroupPendingMerge {
+			if _, _, cgErr := s.engine.CompleteGroupMerge(ctx, mergeTask.GroupID, mergeCommit); cgErr != nil {
+				s.logger.Printf("complete group merge %s: %v", mergeTask.GroupID, cgErr)
+			}
 		}
 		_ = s.appendClusterEvent(ctx, mergeTask.GroupID, mergeTask.SourceTaskID, "merge_task_merged", map[string]any{
 			"merge_task_id": mergeTaskID,

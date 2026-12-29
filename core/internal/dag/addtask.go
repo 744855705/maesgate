@@ -123,7 +123,7 @@ func (e *Engine) AddTask(ctx context.Context, groupID string, in CreateTaskInput
 		}
 
 		// 对已收尾的 done 组追加任务意味着这个组要重新跑起来，否则新任务无派发窗口。
-		if g.Status == model.GroupDone {
+		if g.Status == model.GroupDone || g.Status == model.GroupPendingMerge {
 			g.Status = model.GroupRunning
 			g.UpdatedAt = model.Now()
 			if err := updateGroupTx(ctx, tx, *g); err != nil {

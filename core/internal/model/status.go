@@ -45,10 +45,11 @@ type GroupStatus string
 
 // 任务组状态常量。
 const (
-	GroupStaged    GroupStatus = "staged"
-	GroupRunning   GroupStatus = "running"
-	GroupDone      GroupStatus = "done"
-	GroupAbandoned GroupStatus = "abandoned"
+	GroupStaged       GroupStatus = "staged"
+	GroupRunning      GroupStatus = "running"
+	GroupPendingMerge GroupStatus = "pending_merge"
+	GroupDone         GroupStatus = "done"
+	GroupAbandoned    GroupStatus = "abandoned"
 )
 
 // String 便于日志输出。

@@ -122,6 +122,7 @@
         <div class="pill-group toolbar-status" id="group-status-filter" role="group" aria-label="按任务组状态筛选">
           <button type="button" class="pill-btn active" data-group-status="active">未完成 <span class="pill-count" id="gcount-active">0</span></button>
           <button type="button" class="pill-btn" data-group-status="running">进行中 <span class="pill-count" id="gcount-running">0</span></button>
+          <button type="button" class="pill-btn" data-group-status="pending_merge">待合并 <span class="pill-count" id="gcount-pending_merge">0</span></button>
           <button type="button" class="pill-btn" data-group-status="staged">已暂存 <span class="pill-count" id="gcount-staged">0</span></button>
           <button type="button" class="pill-btn" data-group-status="done">已完成 <span class="pill-count" id="gcount-done">0</span></button>
           <button type="button" class="pill-btn" data-group-status="abandoned">已终止 <span class="pill-count" id="gcount-abandoned">0</span></button>
@@ -191,33 +192,7 @@
       <div id="board-empty" class="empty hidden">暂无任务组。创建任务组后会自动显示在这里。</div>
 
       <details id="board-insights" class="board-insights">
-        <summary>统计、效能与成本度量</summary>
-        <div class="stats" id="stats">
-          <div class="stat stat-escalated" id="stat-escalated">
-            <span class="stat-label">🔴 需人工处理 (escalated)</span>
-            <strong id="count-escalated">0</strong>
-          </div>
-          <div class="stat stat-manual-hold" id="stat-manual-hold">
-            <span class="stat-label">✋ 待人工放行 (manual_hold)</span>
-            <strong id="count-manual-hold">0</strong>
-          </div>
-          <div class="stat">
-            <span class="stat-label">⏳ 待审批/待验收</span>
-            <strong id="count-pending">0</strong>
-          </div>
-          <div class="stat">
-            <span class="stat-label">🟢 真并行执行中</span>
-            <strong id="count-running">0</strong>
-          </div>
-          <div class="stat">
-            <span class="stat-label">🔵 就绪/阻塞</span>
-            <strong id="count-ready">0</strong>
-          </div>
-          <div class="stat">
-            <span class="stat-label">✅ 已完成</span>
-            <strong id="count-done">0</strong>
-          </div>
-        </div>
+        <summary>效能与成本度量</summary>
         <section id="metrics-overview-card" class="card metrics-overview-card">
           <div class="card-head">
             <div>

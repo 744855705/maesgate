@@ -108,8 +108,8 @@ func TestAddTaskReopensDoneGroup(t *testing.T) {
 	finishTask(t, eng, "G001-T01", "c0ffee1")
 
 	grp, err := eng.GetGroup(ctx, "G001")
-	if err != nil || grp.Status != model.GroupDone {
-		t.Fatalf("group must be done before append: %+v err=%v", grp, err)
+	if err != nil || grp.Status != model.GroupPendingMerge {
+		t.Fatalf("group must be pending_merge before append: %+v err=%v", grp, err)
 	}
 	added, seq, err := eng.AddTask(ctx, "G001", dag.CreateTaskInput{
 		TaskID: "G001-T02", Title: "Wave2", TaskDir: ".tasks/G001/T02",

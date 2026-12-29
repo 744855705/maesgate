@@ -251,6 +251,9 @@ func TestComputeOverviewMetricsScopesByArchitect(t *testing.T) {
 		t.Fatalf("CreateHelperRun: %v", err)
 	}
 
+	if _, _, err := eng.CompleteGroupMerge(ctx, "G0A", "merge-a"); err != nil {
+		t.Fatalf("CompleteGroupMerge G0A: %v", err)
+	}
 	scoped, err := eng.ComputeOverviewMetrics(ctx, "arch-a")
 	if err != nil {
 		t.Fatalf("ComputeOverviewMetrics arch-a: %v", err)

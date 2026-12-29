@@ -18,8 +18,9 @@ const (
 const (
 	eventGroupCreated    = "group_created"
 	eventGroupStarted    = "group_started"
-	eventGroupDone       = "group_done"
-	eventGroupAbandoned  = "group_abandoned"
+	eventGroupPendingMerge = "group_pending_merge"
+	eventGroupDone         = "group_done"
+	eventGroupAbandoned    = "group_abandoned"
 	eventGroupUpdated    = "group_updated"
 	eventGroupDeleted    = "group_deleted"
 	eventTaskClaimed     = "task_claimed"
