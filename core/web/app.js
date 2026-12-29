@@ -38,6 +38,11 @@
   var GROUP_STATUS_LABELS = {
     staged: "📦 已暂存·待启动", running: "🟢 进行中", done: "✅ 已完成", abandoned: "⛔ 已终止"
   };
+  var PAGE_TITLES = {
+    board: "任务总览", nodes: "执行器与节点", helper: "Helper 留痕",
+    notify: "消息推送", disaster: "系统与容灾",
+    "group-detail": "任务组详情", "task-detail": "子任务详情"
+  };
   var state = {
     groups: [], tasks: [], observers: [], notifierConfig: null, groupRecoveries: {},
     selectedTaskId: null, drawerTask: null, drawerGroup: null,
@@ -67,6 +72,9 @@
   state.helperDetailTab = "result";
   state.helperArtifacts = {};
   state.helperActiveRaw = "";
+  state.sidebarCollapsed = false;
+  state.themeManager = null;
+  state.themeState = null;
 
   function byId(id) {
     return document.getElementById(id);
@@ -894,6 +902,38 @@
           </article>`;
         }).join("") + `</div>`);
     box.innerHTML = headHtml + errorHtml + bodyHtml;
+  }
+
+  function renderExecutorStatusDots() {
+    var box = byId("executor-status-dots");
+    if (!box) { return; }
+    var list = Array.isArray(state.executors) ? state.executors : [];
+    var onlineList = list.filter(function (record) {
+      return !isExecutorUnauthorized(record) && String(record && record.status || "") === "online";
+    });
+    var unauthorizedList = list.filter(function (record) { return isExecutorUnauthorized(record); });
+    var offlineList = list.filter(function (record) {
+      return !isExecutorUnauthorized(record) && String(record && record.status || "") !== "online";
+    });
+    var dots = onlineList.slice(0, 8).map(function (record) {
+      var name = String(record.display_name || record.executor_id || "执行器");
+      var executorId = String(record.executor_id || "");
+      return `<span class="executor-dot is-online" title="${escapeHtml(name)}${executorId ? " · " + escapeHtml(executorId) : ""}" aria-hidden="true"></span>`;
+    }).join("");
+    if (onlineList.length > 8) {
+      dots += `<span class="executor-dot-more" aria-hidden="true">+${escapeHtml(onlineList.length - 8)}</span>`;
+    }
+    if (unauthorizedList.length) {
+      dots += `<span class="executor-dot is-unauthorized" title="未授权 ${escapeHtml(unauthorizedList.length)} 个" aria-hidden="true"></span>`;
+    }
+    if (offlineList.length) {
+      dots += `<span class="executor-dot is-offline" title="离线 ${escapeHtml(offlineList.length)} 个" aria-hidden="true"></span>`;
+    }
+    box.innerHTML = `<span class="executor-dots-label">在线 ${escapeHtml(onlineList.length)}</span>` + (dots || `<span class="executor-dots-empty">暂无</span>`);
+    box.title = "在线执行器 " + onlineList.length + " 个"
+      + (unauthorizedList.length ? " · 未授权 " + unauthorizedList.length + " 个" : "")
+      + (offlineList.length ? " · 离线 " + offlineList.length + " 个" : "")
+      + "（点击查看执行器与节点）";
   }
 
   async function approveExecutorFromCard(nodeId, displayName, button) {
@@ -1815,6 +1855,7 @@
     renderRepoFilter();
     renderAssignmentFilters();
     renderExecutorStrip();
+    renderExecutorStatusDots();
     updateGroupStatusCounts();
     var groups = visibleGroups();
     var groupIds = new Set(groups.map(function (group) { return group.group_id; }));
@@ -1931,6 +1972,8 @@
       var panel = byId(entry.id);
       if (panel) { panel.classList.toggle("active", entry.key === viewName); }
     });
+    var titleEl = byId("page-title");
+    if (titleEl) { titleEl.textContent = PAGE_TITLES[viewName] || "MaesGate 控制台"; }
   }
 
   function formatInlineMarkdown(escapedLine) {
@@ -3965,6 +4008,7 @@
     } else if (name === "helper") {
       void loadHelperTab();
     } else if (name === "nodes") {
+      void loadBoard();
       if (window.MaesGateModules && window.MaesGateModules.authNodesPanel &&
           typeof window.MaesGateModules.authNodesPanel.onShow === "function") {
         void window.MaesGateModules.authNodesPanel.onShow();
@@ -4005,9 +4049,24 @@
   function bindEvents() {
     document.querySelectorAll(".tab-btn").forEach(function (button) {
       button.addEventListener("click", function () {
+        if (document.body && document.body.classList.contains("sidebar-open")) { setSidebarOpen(false); }
         activateTab(button.getAttribute("data-tab"), true);
       });
     });
+    var filtersToggle = byId("filters-toggle");
+    if (filtersToggle) {
+      filtersToggle.addEventListener("click", function () {
+        var panel = byId("board-advanced-filters");
+        if (!panel) { return; }
+        var willShow = panel.classList.contains("hidden");
+        panel.classList.toggle("hidden", !willShow);
+        filtersToggle.setAttribute("aria-expanded", willShow ? "true" : "false");
+      });
+    }
+    var executorDots = byId("executor-status-dots");
+    if (executorDots) {
+      executorDots.addEventListener("click", function () { activateTab("nodes", true); });
+    }
     document.querySelectorAll("[data-nav-board]").forEach(function (button) {
       button.addEventListener("click", function () {
         activateTab("board", true);
@@ -4553,6 +4612,131 @@
     });
   }
 
+  function applySidebarState() {
+    var collapsed = !!state.sidebarCollapsed;
+    if (document.body) { document.body.classList.toggle("sidebar-collapsed", collapsed); }
+    var toggle = byId("sidebar-toggle");
+    if (toggle) {
+      toggle.textContent = collapsed ? "›" : "‹";
+      toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      toggle.setAttribute("aria-label", collapsed ? "展开侧边导航" : "折叠侧边导航");
+      toggle.title = collapsed ? "展开侧边导航" : "折叠侧边导航";
+    }
+  }
+
+  function setSidebarCollapsed(next, persist) {
+    state.sidebarCollapsed = !!next;
+    if (persist) {
+      try {
+        window.localStorage.setItem("mg-sidebar-collapsed", state.sidebarCollapsed ? "1" : "0");
+      } catch (err) { /* 隐私模式下仅保留内存态 */ }
+    }
+    applySidebarState();
+  }
+
+  function setSidebarOpen(open) {
+    var opened = !!open;
+    if (document.body) { document.body.classList.toggle("sidebar-open", opened); }
+    var backdrop = byId("sidebar-backdrop");
+    if (backdrop) { backdrop.classList.toggle("hidden", !opened); }
+    var mobileToggle = byId("sidebar-mobile-toggle");
+    if (mobileToggle) { mobileToggle.setAttribute("aria-expanded", opened ? "true" : "false"); }
+  }
+
+  function initSidebar() {
+    try {
+      state.sidebarCollapsed = window.localStorage.getItem("mg-sidebar-collapsed") === "1";
+    } catch (err) {
+      state.sidebarCollapsed = false;
+    }
+    applySidebarState();
+    setSidebarOpen(false);
+    var desktopToggle = byId("sidebar-toggle");
+    if (desktopToggle) {
+      desktopToggle.addEventListener("click", function () { setSidebarCollapsed(!state.sidebarCollapsed, true); });
+    }
+    var mobileToggle = byId("sidebar-mobile-toggle");
+    if (mobileToggle) {
+      mobileToggle.addEventListener("click", function () {
+        setSidebarOpen(!(document.body && document.body.classList.contains("sidebar-open")));
+      });
+    }
+    var backdrop = byId("sidebar-backdrop");
+    if (backdrop) { backdrop.addEventListener("click", function () { setSidebarOpen(false); }); }
+  }
+
+  function renderThemeControls(snapshot) {
+    if (!snapshot) { return; }
+    state.themeState = snapshot;
+    var requested = String(snapshot.colorMode || "system");
+    document.querySelectorAll("[data-color-mode-option]").forEach(function (button) {
+      var active = button.getAttribute("data-color-mode-option") === requested;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    var select = byId("theme-select");
+    if (!select) { return; }
+    var themes = Array.isArray(snapshot.themes) ? snapshot.themes : [];
+    if (!themes.length) {
+      if (!select.options.length) {
+        select.innerHTML = `<option value="maesgate-studio">MaesGate Studio</option>`;
+        select.value = String(snapshot.themeId || "maesgate-studio");
+      }
+      return;
+    }
+    var currentId = String(snapshot.themeId || "");
+    var seen = {};
+    var optionsHtml = themes.map(function (theme) {
+      var id = String(theme.id || "");
+      seen[id] = true;
+      var label = String(theme.name || id);
+      if (String(theme.source || "") === "external") { label += "（外部）"; }
+      return `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`;
+    }).join("");
+    if (currentId && !seen[currentId]) {
+      optionsHtml += `<option value="${escapeHtml(currentId)}">${escapeHtml(currentId)}</option>`;
+    }
+    select.innerHTML = optionsHtml;
+    if (currentId) { select.value = currentId; }
+    select.disabled = false;
+  }
+
+  function initThemeControls() {
+    var manager = window.MaesGateThemeManager;
+    if (!manager || typeof manager.init !== "function") { return; }
+    state.themeManager = manager;
+    document.querySelectorAll("[data-color-mode-option]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var mode = button.getAttribute("data-color-mode-option") || "system";
+        try {
+          manager.setColorMode(mode);
+        } catch (err) {
+          showToast("切换配色失败：" + (err && err.message ? err.message : "未知错误"), "error");
+        }
+      });
+    });
+    var select = byId("theme-select");
+    if (select) {
+      select.addEventListener("change", function () {
+        var themeId = select.value;
+        if (!themeId) { return; }
+        Promise.resolve(manager.setTheme(themeId)).catch(function (err) {
+          showToast("切换主题失败：" + (err && err.message ? err.message : "未知错误"), "error");
+          renderThemeControls(manager.getState ? manager.getState() : null);
+        });
+      });
+    }
+    if (typeof manager.subscribe === "function") {
+      manager.subscribe(function (snapshot) { renderThemeControls(snapshot); });
+    }
+    renderThemeControls(typeof manager.getState === "function" ? manager.getState() : null);
+    Promise.resolve(manager.init({ core: window.MaesGateCore || null })).then(function (snapshot) {
+      renderThemeControls(snapshot);
+    }).catch(function (err) {
+      showToast("主题初始化失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    });
+  }
+
   function bootAuthenticatedApp() {
     connectSSE();
     void loadBoard();
@@ -4566,6 +4750,8 @@
   async function init() {
     bindEvents();
     initModules();
+    initSidebar();
+    initThemeControls();
     try {
       var status = await api("/api/v1/auth/status");
       state.adminInitialized = !!(status && status.initialized);

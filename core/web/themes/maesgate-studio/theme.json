@@ -1,0 +1,9 @@
+{
+  "id": "maesgate-studio",
+  "name": "MaesGate Studio",
+  "description": "Default precision-workbench theme manifest; tokens.css and template assets are delivered by the theme tasks.",
+  "level": 1,
+  "supports_modes": ["light", "dark", "system"],
+  "entry_css": "tokens.css",
+  "entry_js": ""
+}
