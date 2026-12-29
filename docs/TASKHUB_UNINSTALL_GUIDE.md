@@ -174,3 +174,26 @@ ls -ld "$HOME/.taskhub" "$HOME/.taskhub-agent" \
 ```
 
 确认全部显示 `OK` 后，本机已完全洁净，可直接按照 [AGENT_INSTALL_GUIDE.md](./AGENT_INSTALL_GUIDE.md) 安装 **MaesGate**。
+
+---
+
+## 五、可选：清理业务仓库历史 .tasks/ 目录
+
+> 本节完全可选，卸载流程不会自动执行；是否清理由业务仓库负责人决定。MaesGate 2.0 不再读写业务仓库内的 `.tasks/` 目录。
+
+旧版 TaskHub 可能在业务仓库根目录遗留 `.tasks/`（如 `INDEX.md`、`DESIGN.md`、`MANIFEST.md`、`TASK.md`、`PATCH.md`、`delivery_report.md`、`verify_*` 等）。如需清理，请先在目标业务仓库中确认现状：
+
+```bash
+git status --porcelain
+git ls-files .tasks
+ls -la .tasks
+```
+
+确认不再需要历史记录且工作区不存在未提交改动后，优先备份再清理（不要直接删除唯一副本）：
+
+```bash
+mv .tasks "$HOME/taskhub-legacy-tasks-backup-$(date +%Y%m%d%H%M%S)"
+```
+
+- 未纳入版本控制：移出业务仓库即可视为完成清理。
+- 已纳入版本控制：按团队评审流程提交该目录的删除变更，避免在他人工作区强制覆盖。

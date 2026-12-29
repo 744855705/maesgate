@@ -127,9 +127,14 @@ cd /tmp/maesgate-claude
 ## 四、节点接入与管理员授权（一次性）
 
 1. **绑定中心服务端地址**：
-   - 架构师或执行器节点执行：
+   - 先查看本机已注册身份，记录对应宿主的 `<agent-id>`：
      ```bash
-     maesgate-agent connect --url http://<中心机IP>:7420 --role <architect|executor>
+     maesgate-agent agents
+     ```
+   - 架构师或执行器节点登记中心 Hub 并建立连接：
+     ```bash
+     maesgate-agent hub add http://<中心机IP>:7420 --name local
+     maesgate-agent connect --agent <agent-id> --hub local
      ```
    - 执行器桥接插件（DSH / Codex）启动后也会自动向 `POST /api/v1/nodes/hello` 报到，并在控制台显示为 **`🔒 未授权`**。
 2. **管理员一键授权**：
