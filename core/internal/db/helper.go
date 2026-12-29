@@ -249,6 +249,14 @@ func (s *Store) ListHelperRuns(ctx context.Context, filter model.HelperRunFilter
 		conditions = append(conditions, "status = ?")
 		args = append(args, v)
 	}
+	if v := strings.ToLower(strings.TrimSpace(filter.ArchitectID)); v != "" {
+		conditions = append(conditions, "LOWER(architect_id) = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(filter.ExecutorID); v != "" {
+		conditions = append(conditions, "executor_id = ?")
+		args = append(args, v)
+	}
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 20

@@ -237,7 +237,7 @@ func installAutoResponder(fx *brokerFixture, patch func(runID string, cb *model.
 			if patch != nil {
 				patch(req.RunID, &cb)
 			}
-			if _, err := fx.broker.Complete(context.Background(), req.RunID, cb); err != nil {
+			if _, err := fx.broker.Complete(context.Background(), req.RunID, executorID, cb); err != nil {
 				done <- fmt.Errorf("complete: %w", err)
 				return
 			}
@@ -287,7 +287,7 @@ func TestBrokerRunRoundTripWritesAllArtifacts(t *testing.T) {
 				done <- err
 				return
 			}
-			_, err := fx.broker.Complete(context.Background(), req.RunID, model.HelperCallbackPayload{
+			_, err := fx.broker.Complete(context.Background(), req.RunID, executorID, model.HelperCallbackPayload{
 				Status: model.HelperStatusOk,
 				Answer: "Found main at main.go:2.",
 				Transcript: []model.HelperTranscriptEvent{
@@ -924,5 +924,34 @@ func TestBrokerAutomaticallyCleansOldArtifacts(t *testing.T) {
 	}
 	if _, err := os.Stat(keepDir); err != nil {
 		t.Fatalf("recent old artifact dir should be kept: %v", err)
+	}
+}
+
+func TestBrokerClaimAndCompleteRejectCrossExecutor(t *testing.T) {
+	fx := newBrokerFixture(t, nil)
+	ctx := context.Background()
+	record, err := fx.store.CreateHelperRun(ctx, model.HelperRunRecord{
+		RunID:           "hr_bind_1",
+		ArchitectID:     "arch-a",
+		ExecutorID:      "dsh",
+		ModelID:         "flash",
+		ReasoningEffort: "low",
+		Kind:            model.HelperKindInspect,
+		ExecMode:        model.HelperExecModeReadonly,
+		RepoPath:        fx.repo,
+		Status:          model.HelperStatusPendingClaim,
+	})
+	if err != nil {
+		t.Fatalf("create helper run: %v", err)
+	}
+	if _, err := fx.broker.Claim(ctx, record.RunID, "inst-1", "other-exec"); !errors.Is(err, ErrExecutorMismatch) {
+		t.Fatalf("cross-executor Claim must be ErrExecutorMismatch, got %v", err)
+	}
+	if _, err := fx.broker.Complete(ctx, record.RunID, "other-exec", model.HelperCallbackPayload{Status: model.HelperStatusOk}); !errors.Is(err, ErrExecutorMismatch) {
+		t.Fatalf("cross-executor Complete must be ErrExecutorMismatch, got %v", err)
+	}
+	// 正样本：目标执行器通过身份绑定检查，随后因尚未被 Run 等待而返回状态冲突错误。
+	if _, err := fx.broker.Claim(ctx, record.RunID, "inst-1", "dsh"); !errors.Is(err, model.ErrInvalidTransition) {
+		t.Fatalf("target executor Claim should pass binding and report transition error, got %v", err)
 	}
 }

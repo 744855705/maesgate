@@ -96,12 +96,14 @@ type HelperRunRecord struct {
 
 // HelperRunFilter 是 ListHelperRuns 的过滤条件。
 type HelperRunFilter struct {
-	RepoPath string
-	Kind     string
-	GroupID  string
-	TaskID   string
-	Status   string
-	Limit    int
+	RepoPath    string
+	Kind        string
+	GroupID     string
+	TaskID      string
+	Status      string
+	ArchitectID string
+	ExecutorID  string
+	Limit       int
 }
 
 // HelperRunRequest 是 POST /api/v1/helper/runs 与 CLI/MCP 的请求体。
