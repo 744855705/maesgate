@@ -9,10 +9,10 @@
     merging: "合并中", done: "已完成", escalated: "需人工处理", cancelled: "已终止"
   };
   var STATUS_COLORS = {
-    staged: "#6b7f95", blocked: "#8a6f3a", ready: "#4f8cff", planning: "#4f8cff",
-    pending_approval: "#f0b429", plan_rejected: "#f0b429", approved: "#4f8cff",
-    in_progress: "#38bdf8", pending_verify: "#f0b429", rework: "#f0b429",
-    merging: "#38bdf8", done: "#2f9e6f", escalated: "#e5534b", cancelled: "#6b7f95"
+    staged: "var(--mg-text-muted)", blocked: "var(--mg-warn)", ready: "var(--mg-accent)", planning: "var(--mg-accent)",
+    pending_approval: "var(--mg-warn)", plan_rejected: "var(--mg-warn)", approved: "var(--mg-accent)",
+    in_progress: "var(--mg-info)", pending_verify: "var(--mg-warn)", rework: "var(--mg-warn)",
+    merging: "var(--mg-info)", done: "var(--mg-ok)", escalated: "var(--mg-danger)", cancelled: "var(--mg-text-muted)"
   };
 
   function escapeHtml(value) {
@@ -128,15 +128,15 @@
     var markerId = "dag-arrowhead";
     var parts = [];
     parts.push('<div class="dag-legend">' +
-      '<span><i class="dag-dot" style="background:#4f8cff"></i>就绪/执行</span>' +
-      '<span><i class="dag-dot" style="background:#f0b429"></i>待审批/待验收/返工</span>' +
-      '<span><i class="dag-dot" style="background:#2f9e6f"></i>已完成</span>' +
-      '<span><i class="dag-dot" style="background:#e5534b"></i>需人工处理</span>' +
-      '<span><i class="dag-dot" style="background:#6b7f95"></i>已登记/阻塞/已终止</span>' +
+      '<span><i class="dag-dot" style="background:var(--mg-accent)"></i>就绪/执行</span>' +
+      '<span><i class="dag-dot" style="background:var(--mg-warn)"></i>待审批/待验收/返工</span>' +
+      '<span><i class="dag-dot" style="background:var(--mg-ok)"></i>已完成</span>' +
+      '<span><i class="dag-dot" style="background:var(--mg-danger)"></i>需人工处理</span>' +
+      '<span><i class="dag-dot" style="background:var(--mg-text-muted)"></i>已登记/阻塞/已终止</span>' +
       '<span class="muted">悬停节点高亮上下游依赖链，点击节点进入子任务详情</span>' +
       '</div>');
     parts.push('<svg class="dag-svg" role="img" aria-label="任务组依赖拓扑图" viewBox="0 0 ' + width + ' ' + height + '" width="100%" preserveAspectRatio="xMidYMid meet">');
-    parts.push('<defs><marker id="' + markerId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8aa0b6"></path></marker></defs>');
+    parts.push('<defs><marker id="' + markerId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="dag-arrow" d="M0,0 L10,5 L0,10 z"></path></marker></defs>');
     ids.forEach(function (id) {
       deps[id].forEach(function (dep) {
         var from = position[dep];
@@ -148,29 +148,29 @@
         var y2 = to.y + NODE_H / 2;
         var bend = Math.max(42, Math.abs(x2 - x1) / 2);
         var path = "M" + x1 + "," + y1 + " C" + (x1 + bend) + "," + y1 + " " + (x2 - bend) + "," + y2 + " " + x2 + "," + y2;
-        parts.push('<path class="dag-svg-edge" data-from="' + escapeHtml(dep) + '" data-to="' + escapeHtml(id) + '" d="' + path + '" fill="none" stroke="#8aa0b6" stroke-width="1.6" marker-end="url(#' + markerId + ')"></path>');
+        parts.push('<path class="dag-svg-edge" data-from="' + escapeHtml(dep) + '" data-to="' + escapeHtml(id) + '" d="' + path + '" fill="none" stroke-width="1.6" marker-end="url(#' + markerId + ')"></path>');
       });
     });
     ids.forEach(function (id) {
       var task = byId[id];
       var point = position[id];
       var status = String(task.status || "");
-      var color = STATUS_COLORS[status] || "#6b7f95";
+      var color = STATUS_COLORS[status] || "var(--mg-text-muted)";
       var held = !!task.manual_hold;
       var escalated = status === "escalated";
       var titleText = truncate(task.title || id, 24);
       var aria = id + " " + (task.title || "") + " " + statusLabel(status);
       parts.push('<g class="dag-node dag-status-' + escapeHtml(status) + '" data-task-id="' + escapeHtml(id) + '" tabindex="0" role="button" aria-label="' + escapeHtml(aria) + '" transform="translate(' + point.x + ',' + point.y + ')">');
-      parts.push('<rect class="dag-node-box" rx="10" ry="10" width="' + NODE_W + '" height="' + NODE_H + '" fill="#141b24" stroke="' + color + '" stroke-width="1.8"></rect>');
+      parts.push('<rect class="dag-node-box" rx="10" ry="10" width="' + NODE_W + '" height="' + NODE_H + '" stroke="' + color + '" stroke-width="1.8"></rect>');
       parts.push('<rect x="0" y="0" width="6" height="' + NODE_H + '" rx="3" fill="' + color + '"></rect>');
-      parts.push('<text class="dag-node-id" x="16" y="21" fill="#e6edf3" font-size="12" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">' + escapeHtml(truncate(id, 26)) + '</text>');
-      parts.push('<text class="dag-node-title" x="16" y="42" fill="#9fb0c3" font-size="11">' + escapeHtml(titleText) + '</text>');
+      parts.push('<text class="dag-node-id" x="16" y="21" font-size="12">' + escapeHtml(truncate(id, 26)) + '</text>');
+      parts.push('<text class="dag-node-title" x="16" y="42" font-size="11">' + escapeHtml(titleText) + '</text>');
       parts.push('<text class="dag-node-status" x="' + (NODE_W - 10) + '" y="18" text-anchor="end" fill="' + color + '" font-size="10">' + escapeHtml(statusLabel(status)) + '</text>');
       var badge = "";
       if (held) { badge += "✋"; }
       if (escalated) { badge += "⚠"; }
       if (badge) {
-        parts.push('<text x="' + (NODE_W - 10) + '" y="49" text-anchor="end" fill="#f0b429" font-size="13">' + escapeHtml(badge) + '</text>');
+        parts.push('<text x="' + (NODE_W - 10) + '" y="49" text-anchor="end" fill="var(--mg-warn)" font-size="13">' + escapeHtml(badge) + '</text>');
       }
       parts.push('</g>');
     });

@@ -69,8 +69,8 @@
   --mg-overlay: rgba(7, 54, 66, 0.42);
   --mg-overlay-soft: rgba(7, 54, 66, 0.28);
   --mg-qr-bg: #ffffff;
-  --mg-terminal-bg: #073642;
-  --mg-terminal-text: #93a1a1;
+  --mg-terminal-bg: #f4eedb;
+  --mg-terminal-text: #073642;
   --mg-shadow-sm: 0 1px 0 rgba(7, 54, 66, 0.06);
   --mg-shadow-md: 0 4px 14px rgba(7, 54, 66, 0.10);
   --mg-shadow-lg: 0 12px 30px rgba(7, 54, 66, 0.14);
@@ -119,4 +119,37 @@
   --mg-shadow-sm: 0 1px 0 rgba(0, 0, 0, 0.4);
   --mg-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
   --mg-shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+/* 等宽字体在胶囊/徽章内与中文字形基线存在偏上偏移，统一水平与视觉垂直居中 */
+[data-theme="maesgate-terminal"] .status-pill,
+[data-theme="maesgate-terminal"] .pill-btn,
+[data-theme="maesgate-terminal"] .status-badge,
+[data-theme="maesgate-terminal"] .dispatch-badge,
+[data-theme="maesgate-terminal"] .runtime-badge,
+[data-theme="maesgate-terminal"] .manual-hold-badge,
+[data-theme="maesgate-terminal"] .executor-status-badge,
+[data-theme="maesgate-terminal"] .executor-status-dots,
+[data-theme="maesgate-terminal"] .group-stat-chip,
+[data-theme="maesgate-terminal"] .node-role-badge,
+[data-theme="maesgate-terminal"] .merge-status-badge,
+[data-theme="maesgate-terminal"] .intervention-badge,
+[data-theme="maesgate-terminal"] .recovery-state-badge,
+[data-theme="maesgate-terminal"] .diagnosis-rec {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.1;
+  padding-top: 0.3em;
+  padding-bottom: 0.22em;
+}
+
+[data-theme="maesgate-terminal"] .pill-count,
+[data-theme="maesgate-terminal"] .doc-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  padding-top: 0.2em;
+  padding-bottom: 0.14em;
 }

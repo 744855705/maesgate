@@ -69,8 +69,8 @@
   --mg-overlay: rgba(24, 22, 18, 0.42);
   --mg-overlay-soft: rgba(24, 22, 18, 0.28);
   --mg-qr-bg: #ffffff;
-  --mg-terminal-bg: #1c1b19;
-  --mg-terminal-text: #c9f0d8;
+  --mg-terminal-bg: #f1efe9;
+  --mg-terminal-text: #1f1e1c;
   --mg-shadow-sm: 0 1px 1px rgba(24, 22, 18, 0.05);
   --mg-shadow-md: 0 6px 18px rgba(24, 22, 18, 0.08);
   --mg-shadow-lg: 0 16px 40px rgba(24, 22, 18, 0.12);
