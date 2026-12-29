@@ -24,7 +24,7 @@ const (
 	roleAny = roleExecutor
 
 	// uiSessionCookie 是 GET / 首页签发的进程内本地看板会话 Cookie，仅限同源回环使用。
-	uiSessionCookie = "taskhub_ui"
+	uiSessionCookie = "maesgate_ui"
 )
 
 // 角色名，与事件流与日志口径一致。
@@ -36,7 +36,7 @@ const (
 // ctxKey 避免与其它包的同名 context key 冲突。
 type ctxKey string
 
-const roleCtxKey ctxKey = "taskhub.role"
+const roleCtxKey ctxKey = "maesgate.role"
 
 // generateUISecret 为本次守护进程生成随机 UI 会话密钥（不落盘、不与双 Token 共享）。
 func generateUISecret() (string, error) {
@@ -47,7 +47,7 @@ func generateUISecret() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// authenticate 仅认可 TaskHub 签发的节点访问令牌（Node Token，格式 thn_<id>.<secret>），
+// authenticate 仅认可 MaesGate 签发的节点访问令牌（Node Token，格式 mgn_<id>.<secret>），
 // 不再接受旧版静态 architect.token / executor.token。
 func (s *Server) authenticate(r *http.Request) (roleLevel, bool) {
 	header := strings.TrimSpace(r.Header.Get("Authorization"))

@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // HoldTask 手动 Block（锁定）指定任务：仅允许对 staged / blocked / ready（尚未认领开工）的任务加人工闸门。

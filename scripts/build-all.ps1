@@ -47,15 +47,15 @@ try {
 } catch {
     $BuildCommit = 'unknown'
 }
-$LdFlags = "-X github.com/744855705/agent-taskhub/core/internal/daemon.Version=$BuildVersion -X github.com/744855705/agent-taskhub/core/internal/daemon.Commit=$BuildCommit"
+$LdFlags = "-X github.com/744855705/maesgate/core/internal/daemon.Version=$BuildVersion -X github.com/744855705/maesgate/core/internal/daemon.Commit=$BuildCommit"
 
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
 $targets = @(
-    @{ GOOS = 'linux';   GOARCH = 'amd64'; File = 'taskhub-linux-amd64' },
-    @{ GOOS = 'windows'; GOARCH = 'amd64'; File = 'taskhub-windows-amd64.exe' },
-    @{ GOOS = 'darwin';  GOARCH = 'arm64'; File = 'taskhub-darwin-arm64' },
-    @{ GOOS = 'darwin';  GOARCH = 'amd64'; File = 'taskhub-darwin-amd64' }
+    @{ GOOS = 'linux';   GOARCH = 'amd64'; File = 'maesgate-linux-amd64' },
+    @{ GOOS = 'windows'; GOARCH = 'amd64'; File = 'maesgate-windows-amd64.exe' },
+    @{ GOOS = 'darwin';  GOARCH = 'arm64'; File = 'maesgate-darwin-arm64' },
+    @{ GOOS = 'darwin';  GOARCH = 'amd64'; File = 'maesgate-darwin-amd64' }
 )
 
 Push-Location $CoreDir
@@ -65,7 +65,7 @@ try {
         $env:GOARCH = $target.GOARCH
         $outFile = Join-Path $DistDir $target.File
         Write-Host "==> 编译 $($target.GOOS)/$($target.GOARCH) -> $outFile"
-        & go build -trimpath -ldflags $LdFlags -o $outFile ./cmd/taskhub
+        & go build -trimpath -ldflags $LdFlags -o $outFile ./cmd/maesgate
         if ($LASTEXITCODE -ne 0) {
             throw "go build 失败：$($target.GOOS)/$($target.GOARCH) (exit $LASTEXITCODE)"
         }

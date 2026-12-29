@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // TestCreateQuestionNumberingAndEvents 校验托管提问编号分配、事件与输入校验。

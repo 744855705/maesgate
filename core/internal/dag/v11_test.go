@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/dag"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // seedGroupWithTask 建一个单任务组并启动，返回引擎供各边界用例复用。
@@ -255,7 +255,7 @@ func TestMarkTaskDispatchedRequiresReady(t *testing.T) {
 	ctx := context.Background()
 	eng := seedGroupWithTask(t, "G001", "G001-T01")
 
-	if err := eng.SetTaskWorktreeWithBase(ctx, "G001-T01", "taskhub/G001/G001-T01", "/repo/wt/G001-T01", "9662051"); err != nil {
+	if err := eng.SetTaskWorktreeWithBase(ctx, "G001-T01", "maesgate/G001/G001-T01", "/repo/wt/G001-T01", "9662051"); err != nil {
 		t.Fatalf("SetTaskWorktreeWithBase: %v", err)
 	}
 	dispatched, seq, err := eng.MarkTaskDispatched(ctx, "G001-T01", "9662051")
@@ -266,7 +266,7 @@ func TestMarkTaskDispatchedRequiresReady(t *testing.T) {
 	if dispatched.Status != model.StatusReady {
 		t.Fatalf("dispatch must not change status, got %s", dispatched.Status)
 	}
-	if dispatched.WorktreePath != "/repo/wt/G001-T01" || dispatched.BranchName != "taskhub/G001/G001-T01" {
+	if dispatched.WorktreePath != "/repo/wt/G001-T01" || dispatched.BranchName != "maesgate/G001/G001-T01" {
 		t.Fatalf("worktree metadata lost: %+v", dispatched)
 	}
 

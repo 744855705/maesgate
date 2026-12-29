@@ -6,10 +6,10 @@ usage() {
 用法: scripts/build-all.sh [--out-dir <目录>]
 
 在 core/ 下设置 CGO_ENABLED=0，一次交叉编译四个单文件二进制到输出目录：
-  taskhub-linux-amd64
-  taskhub-windows-amd64.exe
-  taskhub-darwin-arm64
-  taskhub-darwin-amd64
+  maesgate-linux-amd64
+  maesgate-windows-amd64.exe
+  maesgate-darwin-arm64
+  maesgate-darwin-amd64
 同时生成 SHA256SUMS.txt。默认输出目录为仓库根 dist/。
 GOPROXY / GOSUMDB 仅在未设置时使用国内友好默认值，环境变量优先。
 EOF
@@ -83,25 +83,25 @@ BUILD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || true)"
 if [ -z "$BUILD_COMMIT" ]; then
   BUILD_COMMIT="unknown"
 fi
-LDFLAGS="-X github.com/744855705/agent-taskhub/core/internal/daemon.Version=${BUILD_VERSION} -X github.com/744855705/agent-taskhub/core/internal/daemon.Commit=${BUILD_COMMIT}"
+LDFLAGS="-X github.com/744855705/maesgate/core/internal/daemon.Version=${BUILD_VERSION} -X github.com/744855705/maesgate/core/internal/daemon.Commit=${BUILD_COMMIT}"
 
 TARGETS=(
-  "linux amd64 taskhub-linux-amd64"
-  "windows amd64 taskhub-windows-amd64.exe"
-  "darwin arm64 taskhub-darwin-arm64"
-  "darwin amd64 taskhub-darwin-amd64"
+  "linux amd64 maesgate-linux-amd64"
+  "windows amd64 maesgate-windows-amd64.exe"
+  "darwin arm64 maesgate-darwin-arm64"
+  "darwin amd64 maesgate-darwin-amd64"
 )
 HASH_FILES=(
-  "taskhub-linux-amd64"
-  "taskhub-windows-amd64.exe"
-  "taskhub-darwin-arm64"
-  "taskhub-darwin-amd64"
+  "maesgate-linux-amd64"
+  "maesgate-windows-amd64.exe"
+  "maesgate-darwin-arm64"
+  "maesgate-darwin-amd64"
 )
 
 for target in "${TARGETS[@]}"; do
   read -r goos goarch filename <<< "$target"
   printf '==> 编译 %s/%s -> %s\n' "$goos" "$goarch" "$OUT_DIR/$filename"
-  (cd "$REPO_ROOT/core" && GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$OUT_DIR/$filename" ./cmd/taskhub)
+  (cd "$REPO_ROOT/core" && GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$OUT_DIR/$filename" ./cmd/maesgate)
 done
 
 for filename in "${HASH_FILES[@]}"; do

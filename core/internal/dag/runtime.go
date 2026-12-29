@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // runtimeStateSelectColumns 固定 task_runtime_state 读取列顺序（与 db 层保持同一列序）。

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // TestTaskRuntimeStateJSONContract 校验 v1.2 运行态结构体的 snake_case JSON 契约。

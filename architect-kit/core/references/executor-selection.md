@@ -8,7 +8,7 @@
 ## 2. 命令与响应
 
 ```bash
-taskhub list-executors --online --architect <architect_id>
+maesgate list-executors --online --architect <architect_id>
 ```
 
 响应 `{"ok":true,"executors":[...]}`，每项字段：
@@ -38,7 +38,7 @@ taskhub list-executors --online --architect <architect_id>
    - 若该模型不支持分档（`reasoning_efforts` 为空），则显式展示 `default` 作为确认选项；
    - 用户选择并提交后，才可调用启动/派发命令：
      ```bash
-     taskhub start-group <GroupID> [--base-commit <sha>] \
+     maesgate start-group <GroupID> [--base-commit <sha>] \
        --executor <executor_id> \
        --model <model_id> \
        [--provider <provider>] \

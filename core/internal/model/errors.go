@@ -8,25 +8,25 @@ import (
 // 哨兵错误：调用方一律用 errors.Is 判定，禁止比较错误字符串。
 var (
 	// ErrCycleDetected 表示任务依赖图存在环（含自环），建组被拒绝。
-	ErrCycleDetected = errors.New("taskhub: dependency cycle detected")
+	ErrCycleDetected = errors.New("maesgate: dependency cycle detected")
 
 	// ErrUnknownDependency 表示 DependsOn 引用了本组之外或不存在的 TaskID。
-	ErrUnknownDependency = errors.New("taskhub: unknown task dependency")
+	ErrUnknownDependency = errors.New("maesgate: unknown task dependency")
 
 	// ErrInvalidTransition 表示当前状态不允许该动作（含 approval_id 不匹配）。
-	ErrInvalidTransition = errors.New("taskhub: invalid state transition")
+	ErrInvalidTransition = errors.New("maesgate: invalid state transition")
 
 	// ErrDepsNotSatisfied 表示前置任务尚未全部完成，任务仍处于 blocked。
-	ErrDepsNotSatisfied = errors.New("taskhub: dependencies not satisfied")
+	ErrDepsNotSatisfied = errors.New("maesgate: dependencies not satisfied")
 
 	// ErrAlreadyClaimed 表示任务已被另一个会话占用。
-	ErrAlreadyClaimed = errors.New("taskhub: task already claimed by another session")
+	ErrAlreadyClaimed = errors.New("maesgate: task already claimed by another session")
 
 	// ErrNotFound 表示按 ID 查询不到任务/任务组/审批单。
-	ErrNotFound = errors.New("taskhub: not found")
+	ErrNotFound = errors.New("maesgate: not found")
 
 	// ErrDuplicateID 表示 TaskID 或 GroupID 已存在。
-	ErrDuplicateID = errors.New("taskhub: duplicate id")
+	ErrDuplicateID = errors.New("maesgate: duplicate id")
 )
 
 // 审批单裁决取值（Approval.Decision）。

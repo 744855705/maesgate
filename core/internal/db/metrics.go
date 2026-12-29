@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // 阶段耗时重放使用的内部阶段标识。

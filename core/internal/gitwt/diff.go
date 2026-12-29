@@ -419,7 +419,7 @@ func truncateValidUTF8(text string, max int) string {
 
 // FinishIntegrationBranch merges integrationBranch into the main checkout's
 // target branch (or opts.TargetBranch) after proving the repository working
-// tree is clean (TaskHub's .tasks/ and .worktrees/ are ignored). Conflicts are
+// tree is clean (MaesGate's .tasks/ and .worktrees/ are ignored). Conflicts are
 // aborted and reported instead of left in the working tree.
 func (m *Manager) FinishIntegrationBranch(ctx context.Context, repoPath, integrationBranch string, opts FinishOptions) (*FinishResult, error) {
 	if err := checkContext(ctx); err != nil {
@@ -620,7 +620,7 @@ func normalizeFinishStrategy(raw string) (string, error) {
 }
 
 // repoUncommittedPaths lists paths that make the main checkout dirty, ignoring
-// TaskHub's own .tasks/ and .worktrees/ directories.
+// MaesGate's own .tasks/ and .worktrees/ directories.
 func repoUncommittedPaths(ctx context.Context, repo string) ([]string, error) {
 	res := execGit(ctx, repo, "status", "--porcelain", "-z", "--untracked-files=all")
 	if !res.ok() {

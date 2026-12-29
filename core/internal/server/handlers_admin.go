@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/notify"
+	"github.com/744855705/maesgate/core/internal/notify"
 )
 
 // handleNotifiersGet 返回脱敏后的推送配置：密钥与 Webhook 只保留末 4 位。
@@ -52,8 +52,8 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	deliveries := s.notifier.Notify(ctx, notify.NotificationEvent{
 		EventType: notify.EventTaskDone,
-		Title:     "TaskHub 测试消息",
-		Body:      "这是一条纯单向测试推送：TaskHub 只发出站消息，不接收也不响应任何回复。",
+		Title:     "MaesGate 测试消息",
+		Body:      "这是一条纯单向测试推送：MaesGate 只发出站消息，不接收也不响应任何回复。",
 		Force:     true,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{

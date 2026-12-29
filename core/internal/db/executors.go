@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // executorSelectColumns 固定 executors 查询列顺序，并附带实时 active_tasks 统计。

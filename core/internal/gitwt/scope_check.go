@@ -21,7 +21,7 @@ type ScopeCheckReport struct {
 
 // InspectScopeAndGuardrails collects every changed file in worktreePath relative
 // to baseRef and reports which files fall outside approvedFiles or touch
-// protectedPaths (the union of the caller's list and .taskhub.yml guardrails).
+// protectedPaths (the union of the caller's list and .maesgate.yml guardrails).
 func InspectScopeAndGuardrails(ctx context.Context, worktreePath, baseRef string, approvedFiles, protectedPaths []string) (*ScopeCheckReport, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func InspectScopeAndGuardrails(ctx context.Context, worktreePath, baseRef string
 }
 
 // collectChangedFiles returns the sorted, de-duplicated POSIX paths changed
-// relative to baseRef, including untracked files, excluding TaskHub's own
+// relative to baseRef, including untracked files, excluding MaesGate's own
 // .tasks/ and .worktrees/ directories.
 func collectChangedFiles(ctx context.Context, dir, baseRef string) ([]string, error) {
 	diffRes := execGit(ctx, dir, "diff", "--name-only", "-z", baseRef)

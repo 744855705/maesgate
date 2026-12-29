@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/dag"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 func submitSimplePlan(t *testing.T, eng *dag.Engine, taskID string) {

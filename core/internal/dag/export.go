@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // 导出的两段式表头与仓库 .tasks/INDEX.md 同构，输出可直接替换人工维护的账本。

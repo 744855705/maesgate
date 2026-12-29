@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // sseReplay 把 sinceSeq 之后的历史事件按序补发给客户端，返回已推送到的最大 seq。

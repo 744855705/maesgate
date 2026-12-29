@@ -1,4 +1,4 @@
-module github.com/744855705/agent-taskhub/core
+module github.com/744855705/maesgate/core
 
 go 1.24
 

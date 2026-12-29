@@ -11,12 +11,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/gitwt"
 )
 
 const (
-	integrationBranch  = "taskhub/G001"
-	integrationBranch2 = "taskhub/G002"
+	integrationBranch  = "maesgate/G001"
+	integrationBranch2 = "maesgate/G002"
 )
 
 func gitCommand(dir string, args ...string) *exec.Cmd {
@@ -83,8 +83,8 @@ func exists(path string) bool {
 
 // foldedTaskBranch mirrors the package rule for task branch refs that cannot
 // exist literally: git stores local branches as a directory hierarchy, so a
-// branch nested below the integration branch (taskhub/G001/G001-T01) collides
-// with it (taskhub/G001) and is folded into taskhub/G001--G001-T01.
+// branch nested below the integration branch (maesgate/G001/G001-T01) collides
+// with it (maesgate/G001) and is folded into maesgate/G001--G001-T01.
 func foldedTaskBranch(integration, task string) string {
 	base := strings.TrimSuffix(integration, "/")
 	rest, nested := strings.CutPrefix(task, base+"/")
@@ -183,7 +183,7 @@ func TestEnsureIntegrationBranchIdempotent(t *testing.T) {
 	}
 	// An existing branch ignores the base argument; a new branch with an
 	// unknown base must fail instead of silently using something else.
-	if _, err := mgr.EnsureIntegrationBranch(ctx, repo, "taskhub/G003", "deadbeef00"); err == nil {
+	if _, err := mgr.EnsureIntegrationBranch(ctx, repo, "maesgate/G003", "deadbeef00"); err == nil {
 		t.Fatal("unknown base commit must fail for a new branch")
 	}
 }
@@ -243,7 +243,7 @@ func TestCreateWorktreeIsIdempotentAndPreservesGitignore(t *testing.T) {
 
 	// An integration branch that does not exist is rejected.
 	missing := filepath.Join(repo, ".worktrees", "G001-T99")
-	if err := mgr.CreateWorktree(ctx, repo, "taskhub/missing", "taskhub/missing/G001-T99", missing); err == nil {
+	if err := mgr.CreateWorktree(ctx, repo, "maesgate/missing", "maesgate/missing/G001-T99", missing); err == nil {
 		t.Fatal("worktree on a missing integration branch must fail")
 	}
 
@@ -629,7 +629,7 @@ func TestCreateWorktreeKeepsLiteralTaskBranchWhenItDoesNotNest(t *testing.T) {
 	requireNoError(t, err)
 
 	worktree := filepath.Join(repo, ".worktrees", "G001-T01")
-	taskBranch := "taskhub-tasks/G001-T01" // does not nest below the integration branch
+	taskBranch := "maesgate-tasks/G001-T01" // does not nest below the integration branch
 	requireNoError(t, mgr.CreateWorktree(ctx, repo, integrationBranch, taskBranch, worktree))
 	if got := runGit(t, worktree, "branch", "--show-current"); got != taskBranch {
 		t.Fatalf("worktree branch = %q, want literal %q", got, taskBranch)
@@ -655,7 +655,7 @@ func TestCreateWorktreeFailureLeavesNoSideEffects(t *testing.T) {
 	requireNoError(t, err)
 
 	worktree := filepath.Join(repo, ".worktrees", "G001-T99")
-	err = mgr.CreateWorktree(ctx, repo, "taskhub/missing", "taskhub/missing/G001-T99", worktree)
+	err = mgr.CreateWorktree(ctx, repo, "maesgate/missing", "maesgate/missing/G001-T99", worktree)
 	if !errors.Is(err, gitwt.ErrInvalidRepository) {
 		t.Fatalf("error = %v, want ErrInvalidRepository", err)
 	}
@@ -665,10 +665,10 @@ func TestCreateWorktreeFailureLeavesNoSideEffects(t *testing.T) {
 	if exists(filepath.Join(repo, ".worktrees")) {
 		t.Fatal("a rejected CreateWorktree must not create the worktree directory")
 	}
-	if _, err := mgr.EnsureIntegrationBranch(ctx, repo, "taskhub/G003", "deadbeef00"); err == nil {
+	if _, err := mgr.EnsureIntegrationBranch(ctx, repo, "maesgate/G003", "deadbeef00"); err == nil {
 		t.Fatal("unknown base commit must fail for a new branch")
 	}
-	if branchRefExists(t, repo, "taskhub/G003") {
+	if branchRefExists(t, repo, "maesgate/G003") {
 		t.Fatal("a failed EnsureIntegrationBranch must not leave a branch behind")
 	}
 }

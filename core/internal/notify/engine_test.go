@@ -14,7 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/db"
 )
 
 // testCred 是测试专用假凭据，仅存在于临时目录与内存，不涉及任何真实密钥。
@@ -24,7 +24,7 @@ const testCred = "SI_TEST_CREDENTIAL_0001"
 func newTestEngine(t *testing.T) (*Engine, *db.Store, string) {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := db.Open(filepath.Join(dir, "taskhub.db"))
+	store, err := db.Open(filepath.Join(dir, "maesgate.db"))
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestSaveConfigKeepsOriginalCredentials(t *testing.T) {
 	}
 
 	// 重新加载同一目录，确认凭据从磁盘恢复。
-	store2, err := db.Open(filepath.Join(dir, "taskhub.db"))
+	store2, err := db.Open(filepath.Join(dir, "maesgate.db"))
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestShellHookTimeoutKillsChild(t *testing.T) {
 func TestShellHookInjectsEnv(t *testing.T) {
 	eng, _, dir := newTestEngine(t)
 	out := filepath.Join(dir, "hook-env.txt")
-	script := "printf '%s|%s|%s' \"$TASKHUB_EVENT\" \"$TASKHUB_GROUP_ID\" \"$TASKHUB_TASK_ID\" > " + out
+	script := "printf '%s|%s|%s' \"$MAESGATE_EVENT\" \"$MAESGATE_GROUP_ID\" \"$MAESGATE_TASK_ID\" > " + out
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.ShellHooks = []ShellHookConfig{{Event: EventGroupDone, Command: script, TimeoutSec: 5}}

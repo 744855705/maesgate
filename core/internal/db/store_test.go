@@ -8,14 +8,14 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // openStore 打开临时库；Cleanup 自动关闭。
 func openStore(t *testing.T) *db.Store {
 	t.Helper()
-	store, err := db.Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	store, err := db.Open(filepath.Join(t.TempDir(), "maesgate.db"))
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestOpenAppliesWALAndForeignKeys(t *testing.T) {
 // TestOpenCreatesParentDirectory 传入不存在的多级目录也必须自动创建。
 func TestOpenCreatesParentDirectory(t *testing.T) {
 	base := t.TempDir()
-	deep := filepath.Join(base, "a", "b", "c", "taskhub.db")
+	deep := filepath.Join(base, "a", "b", "c", "maesgate.db")
 	store, err := db.Open(deep)
 	if err != nil {
 		t.Fatalf("db.Open deep path: %v", err)

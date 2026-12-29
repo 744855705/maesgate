@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // ready 是每个导出方法的第一道检查：Engine 零值或 store 缺失时给出明确错误而非 panic。

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // TestV11LiteralValues v1.1 常量字面量必须与 TASK.md 契约逐字一致（DB 列值直接复用）。

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/744855705/agent-taskhub/core/internal/dag"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // lastEvent 返回事件列表最后一条（按 seq 升序）。

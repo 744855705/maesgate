@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/procutil"
+	"github.com/744855705/maesgate/core/internal/procutil"
 )
 
 var (
@@ -168,8 +168,8 @@ func validateBranchName(ctx context.Context, repo, branch, what string) error {
 // created for the task worktree.
 //
 // git keeps local branches in a directory hierarchy, so a branch and a nested
-// branch cannot coexist: once refs/heads/taskhub/G001 exists, git refuses to
-// create refs/heads/taskhub/G001/G001-T01 because the integration branch would
+// branch cannot coexist: once refs/heads/maesgate/G001 exists, git refuses to
+// create refs/heads/maesgate/G001/G001-T01 because the integration branch would
 // have to be both a file and a directory. Task branches that nest below their
 // integration branch are therefore folded into a sibling name by replacing the
 // nested separators with "--"; every other name is used verbatim. The mapping is
@@ -370,11 +370,11 @@ func configValue(ctx context.Context, dir, key string) (string, bool) {
 }
 
 // DetectGitIdentity probes git commit identity from environment variables
-// (TASKHUB_GIT_USER_NAME / TASKHUB_GIT_USER_EMAIL) and git config (local/global).
+// (MAESGATE_GIT_USER_NAME / MAESGATE_GIT_USER_EMAIL) and git config (local/global).
 // It never synthesizes a fake fallback identity.
 func DetectGitIdentity(ctx context.Context, dir string) GitIdentity {
-	envName := strings.TrimSpace(os.Getenv("TASKHUB_GIT_USER_NAME"))
-	envEmail := strings.TrimSpace(os.Getenv("TASKHUB_GIT_USER_EMAIL"))
+	envName := strings.TrimSpace(os.Getenv("MAESGATE_GIT_USER_NAME"))
+	envEmail := strings.TrimSpace(os.Getenv("MAESGATE_GIT_USER_EMAIL"))
 	cfgName, _ := configValue(ctx, dir, "user.name")
 	cfgEmail, _ := configValue(ctx, dir, "user.email")
 
@@ -399,7 +399,7 @@ func DetectGitIdentity(ctx context.Context, dir string) GitIdentity {
 
 // ResolveGitIdentity resolves the git commit identity for an operation using:
 //  1. explicit override (e.g. CLI --git-user-name/--git-user-email),
-//  2. environment variables TASKHUB_GIT_USER_NAME / TASKHUB_GIT_USER_EMAIL,
+//  2. environment variables MAESGATE_GIT_USER_NAME / MAESGATE_GIT_USER_EMAIL,
 //  3. repository or global git config (user.name / user.email).
 //
 // If either name or email is still missing, it returns ErrMissingGitIdentity
@@ -416,7 +416,7 @@ func ResolveGitIdentity(ctx context.Context, dir string, override GitIdentity) (
 		needFlags = true
 	} else {
 		name = detected.Name
-		if detected.Source == "env" && strings.TrimSpace(os.Getenv("TASKHUB_GIT_USER_NAME")) != "" {
+		if detected.Source == "env" && strings.TrimSpace(os.Getenv("MAESGATE_GIT_USER_NAME")) != "" {
 			needFlags = true
 		}
 	}
@@ -425,7 +425,7 @@ func ResolveGitIdentity(ctx context.Context, dir string, override GitIdentity) (
 		needFlags = true
 	} else {
 		email = detected.Email
-		if detected.Source == "env" && strings.TrimSpace(os.Getenv("TASKHUB_GIT_USER_EMAIL")) != "" {
+		if detected.Source == "env" && strings.TrimSpace(os.Getenv("MAESGATE_GIT_USER_EMAIL")) != "" {
 			needFlags = true
 		}
 	}

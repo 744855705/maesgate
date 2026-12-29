@@ -1,6 +1,6 @@
 # 02. 关键机制与质量保障
 
-> 本文聚焦 dsh-agy-bridge 最值得 TaskHub 借鉴的内部机制：路由与模型分层、上下文经济学、并行/验收、权限安全、可观测性与证据方法。
+> 本文聚焦 dsh-agy-bridge 最值得 MaesGate 借鉴的内部机制：路由与模型分层、上下文经济学、并行/验收、权限安全、可观测性与证据方法。
 
 ## 1. 路由与模型分层
 
@@ -90,7 +90,7 @@ README / `evidence/` 披露：
 - **续航估算**：3.3–4.7× 属于 D 级情景推演，不是实测账单；单会话 ACP 冷暖启动微基准为 -91% / -86.7%；
 - **确定性交接**：实测快照 433 Bytes、1ms 生成、零模型改写。
 
-`evidence/verify.mjs` 会强制披露局限：不伪造逐会话分布、不把子集与全周期相加、保留盲测失败样本（DeepSeek 92 字通过 / AGY 路由 152 字超 120 字限制）、C 级配对 A/B 尚未跑完。**这种「实测/推演/合成物分离 + 保留失败样本」的工程文化非常值得 TaskHub 评测借鉴。**
+`evidence/verify.mjs` 会强制披露局限：不伪造逐会话分布、不把子集与全周期相加、保留盲测失败样本（DeepSeek 92 字通过 / AGY 路由 152 字超 120 字限制）、C 级配对 A/B 尚未跑完。**这种「实测/推演/合成物分离 + 保留失败样本」的工程文化非常值得 MaesGate 评测借鉴。**
 
 ### 2.2 稀疏响应（Sparse Response）
 
@@ -153,7 +153,7 @@ AGY hooks 只对 `batch_search` / `quick_outline` / `read_slices` 三个只读�
 
 ## 3. 并行分块、工作树与验收门禁
 
-这套机制和 TaskHub 的 DAG/ worktree / 双闸门非常相似，是参考仓库第二大有价值的部分。
+这套机制和 MaesGate 的 DAG/ worktree / 双闸门非常相似，是参考仓库第二大有价值的部分。
 
 ### 3.1 分块契约与波次规划
 
@@ -232,7 +232,7 @@ AGY hooks 只对 `batch_search` / `quick_outline` / `read_slices` 三个只读�
 
 ### 3.6 Windows 沙箱与并行执行约束
 
-上游记录的实际限制（对 TaskHub 也很重要）：
+上游记录的实际限制（对 MaesGate 也很重要）：
 
 - Windows `workspace-write` 沙箱中，带管道 stdio 的嵌套 `spawn` / `execFile` 可能异常或卡死；`npm test`、默认 `node --test`、`esbuild` 等可能失败；
 - 因此分块契约要求子会话只跑 `node --check` 或单进程 `node --test --test-isolation=none <单文件>`，且测试不得使用 `child_process`；

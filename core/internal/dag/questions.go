@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // questionColumns 固定 task_questions 的读取列顺序。

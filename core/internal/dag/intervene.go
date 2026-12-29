@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // RecordAutoNudgeIfEligible 在单事务内复核任务与运行态仍处于可自动推动状态后再记录一次

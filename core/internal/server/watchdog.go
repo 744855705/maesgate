@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/config"
-	"github.com/744855705/agent-taskhub/core/internal/model"
-	"github.com/744855705/agent-taskhub/core/internal/notify"
+	"github.com/744855705/maesgate/core/internal/config"
+	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/notify"
 )
 
 // 看门狗默认参数（Options 为 0 时按环境变量 / 默认值回退）。
@@ -334,15 +334,15 @@ func autoNudgeMessage(task *model.Task) string {
 	}
 	switch task.Status {
 	case model.StatusReady:
-		return fmt.Sprintf("检测到会话已停止但尚未认领任务。请立即执行 `taskhub claim %s`，完成只读规划后调用 `taskhub submit-plan` 送审。", task.TaskID)
+		return fmt.Sprintf("检测到会话已停止但尚未认领任务。请立即执行 `maesgate claim %s`，完成只读规划后调用 `maesgate submit-plan` 送审。", task.TaskID)
 	case model.StatusPlanning, model.StatusPlanRejected:
-		return fmt.Sprintf("检测到会话已停止且尚未提交施工计划。常规范围内决策请按稳妥默认写入方案，立即调用 `taskhub submit-plan %s ...` 并后台挂 `taskhub watch`。", task.TaskID)
+		return fmt.Sprintf("检测到会话已停止且尚未提交施工计划。常规范围内决策请按稳妥默认写入方案，立即调用 `maesgate submit-plan %s ...` 并后台挂 `maesgate watch`。", task.TaskID)
 	case model.StatusApproved:
-		return fmt.Sprintf("已获一次性授权 `approval_id=%s` 但会话未继续。请立即执行 `taskhub start-execution %s --approval-id %s` 开始施工。", task.ApprovalID, task.TaskID, task.ApprovalID)
+		return fmt.Sprintf("已获一次性授权 `approval_id=%s` 但会话未继续。请立即执行 `maesgate start-execution %s --approval-id %s` 开始施工。", task.ApprovalID, task.TaskID, task.ApprovalID)
 	case model.StatusInProgress, model.StatusRework:
-		return fmt.Sprintf("检测到会话已停止但尚未交验。若在授权范围内已完成，请更新主仓 `delivery_report.md` 并调用 `taskhub submit-verify %s`；若遇到真实规格阻塞，请调用 `taskhub ask` 向架构师提问。", task.TaskID)
+		return fmt.Sprintf("检测到会话已停止但尚未交验。若在授权范围内已完成，请更新主仓 `delivery_report.md` 并调用 `maesgate submit-verify %s`；若遇到真实规格阻塞，请调用 `maesgate ask` 向架构师提问。", task.TaskID)
 	}
-	return fmt.Sprintf("检测到任务 %s（状态 %s）会话已停止，请执行 `taskhub watch %s` 查看裁决并继续推进。", task.TaskID, task.Status, task.TaskID)
+	return fmt.Sprintf("检测到任务 %s（状态 %s）会话已停止，请执行 `maesgate watch %s` 查看裁决并继续推进。", task.TaskID, task.Status, task.TaskID)
 }
 
 // firstNonEmptyText 返回第一个非空字符串（本文件内部辅助）。

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // helperRunSelectColumns 固定 helper_runs 查询列顺序，与 scanHelperRun 一一对应。

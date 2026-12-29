@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/agentcli"
 )
 
 func unmarshalJSON(data string, target any) error {
@@ -25,7 +25,7 @@ func isolateGitEnv(t *testing.T) {
 	home := t.TempDir()
 	config := filepath.Join(home, "gitconfig")
 	writeTestFile(t, config, `[user]
-	name = TaskHub Test
+	name = MaesGate Test
 	email = test@example.com
 [init]
 	defaultBranch = main
@@ -36,12 +36,12 @@ func isolateGitEnv(t *testing.T) {
 `, 0o600)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
-	t.Setenv("GIT_AUTHOR_NAME", "TaskHub Test")
+	t.Setenv("GIT_AUTHOR_NAME", "MaesGate Test")
 	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "TaskHub Test")
+	t.Setenv("GIT_COMMITTER_NAME", "MaesGate Test")
 	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
-	t.Setenv("TASKHUB_AGENT_STATE_DIR", "")
+	t.Setenv("MAESGATE_AGENT_STATE_DIR", "")
 }
 
 func writeTestFile(t *testing.T, path, content string, perm os.FileMode) {
@@ -105,7 +105,7 @@ func writeFakeBinary(t *testing.T, path, version string) {
 	t.Helper()
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"version\" ] || [ \"$1\" = \"--version\" ]; then\n" +
-		"  echo \"taskhub-agent " + version + "\"\n" +
+		"  echo \"maesgate-agent " + version + "\"\n" +
 		"  exit 0\n" +
 		"fi\n" +
 		"exit 0\n"

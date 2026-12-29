@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
-	"github.com/744855705/agent-taskhub/core/internal/procutil"
+	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/procutil"
 )
 
 // shellHookEnvKeys 是注入给 shell_hook 脚本的环境变量名。
 const (
-	envEvent   = "TASKHUB_EVENT"
-	envGroupID = "TASKHUB_GROUP_ID"
-	envTaskID  = "TASKHUB_TASK_ID"
+	envEvent   = "MAESGATE_EVENT"
+	envGroupID = "MAESGATE_GROUP_ID"
+	envTaskID  = "MAESGATE_TASK_ID"
 )
 
 // shellProgram 按操作系统选择执行壳：Unix 用 sh -c，Windows 优先 pwsh 再退回 cmd /C。

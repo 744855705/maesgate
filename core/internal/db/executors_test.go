@@ -7,12 +7,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // TestV20LegacyMigrationAndExecutorsIdempotent 覆盖 v1.0 旧库补列与 executors 表幂等迁移。
 func TestV20LegacyMigrationAndExecutorsIdempotent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "taskhub.db")
+	path := filepath.Join(t.TempDir(), "maesgate.db")
 	raw, err := sql.Open(driverName, path)
 	if err != nil {
 		t.Fatalf("open raw sqlite: %v", err)
@@ -20,7 +20,7 @@ func TestV20LegacyMigrationAndExecutorsIdempotent(t *testing.T) {
 	legacyStatements := []string{
 		"CREATE TABLE groups (group_id TEXT PRIMARY KEY, repo_path TEXT NOT NULL DEFAULT '', base_commit TEXT NOT NULL DEFAULT '', integration_branch TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')",
 		"CREATE TABLE tasks (task_id TEXT PRIMARY KEY, group_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', task_dir TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', worktree_path TEXT NOT NULL DEFAULT '', branch_name TEXT NOT NULL DEFAULT '', executor TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT '', plan_rev INTEGER NOT NULL DEFAULT 0, approval_id TEXT NOT NULL DEFAULT '', approved_scope_json TEXT NOT NULL DEFAULT '', patch_path TEXT NOT NULL DEFAULT '', delivery_report_path TEXT NOT NULL DEFAULT '', reject_count INTEGER NOT NULL DEFAULT 0, rework_count INTEGER NOT NULL DEFAULT 0, max_rejects INTEGER NOT NULL DEFAULT 0, max_reworks INTEGER NOT NULL DEFAULT 0, last_seq INTEGER NOT NULL DEFAULT 0, escalation_reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')",
-		"INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, status, created_at, updated_at) VALUES ('GOLD', '/tmp/repo', 'abc123', 'taskhub/GOLD', 'Legacy', 'staged', 't0', 't0')",
+		"INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, status, created_at, updated_at) VALUES ('GOLD', '/tmp/repo', 'abc123', 'maesgate/GOLD', 'Legacy', 'staged', 't0', 't0')",
 		"INSERT INTO tasks (task_id, group_id, title, task_dir, status, created_at, updated_at) VALUES ('GOLD-T01', 'GOLD', 'Legacy Task', '.tasks/GOLD/GOLD-T01', 'ready', 't0', 't0')",
 	}
 	for _, stmt := range legacyStatements {
@@ -77,7 +77,7 @@ func TestV20LegacyMigrationAndExecutorsIdempotent(t *testing.T) {
 
 // TestV20ExecutorPersistenceHeartbeatAndActiveTasks 覆盖执行器持久化、心跳、离线与活跃任务计数。
 func TestV20ExecutorPersistenceHeartbeatAndActiveTasks(t *testing.T) {
-	store, err := Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	store, err := Open(filepath.Join(t.TempDir(), "maesgate.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestV20ExecutorPersistenceHeartbeatAndActiveTasks(t *testing.T) {
 		t.Fatalf("upsert codex: %v", err)
 	}
 	if _, err := store.DB().ExecContext(ctx,
-		"INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, status, dispatch_mode, owner_architect, default_executor) VALUES ('GT', '/tmp/r', 'abc', 'taskhub/GT', 'Active', 'running', 'gated', '', 'dsh-web')"); err != nil {
+		"INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, status, dispatch_mode, owner_architect, default_executor) VALUES ('GT', '/tmp/r', 'abc', 'maesgate/GT', 'Active', 'running', 'gated', '', 'dsh-web')"); err != nil {
 		t.Fatalf("insert test group: %v", err)
 	}
 	taskRows := []struct {
@@ -190,7 +190,7 @@ func TestV20ExecutorPersistenceHeartbeatAndActiveTasks(t *testing.T) {
 
 // TestV20ExecutorProfilePersistenceAndIsolation 覆盖 profile 落库、更新与其他 executor 隔离。
 func TestV20ExecutorProfilePersistenceAndIsolation(t *testing.T) {
-	store, err := Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	store, err := Open(filepath.Join(t.TempDir(), "maesgate.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestV20ExecutorProfilePersistenceAndIsolation(t *testing.T) {
 
 // TestV20LegacyExecutorsProfileColumnMigrationIdempotent 覆盖旧 executors 表缺 profile 列时的幂等补列与数据保留。
 func TestV20LegacyExecutorsProfileColumnMigrationIdempotent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "taskhub.db")
+	path := filepath.Join(t.TempDir(), "maesgate.db")
 	raw, err := sql.Open(driverName, path)
 	if err != nil {
 		t.Fatalf("open raw sqlite: %v", err)

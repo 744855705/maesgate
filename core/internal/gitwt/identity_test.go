@@ -7,15 +7,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/gitwt"
 )
 
 // TestResolveGitIdentityRejectsMissingIdentity 验证缺失全局/本地 git 身份时严禁静默使用假身份。
 func TestResolveGitIdentityRejectsMissingIdentity(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "empty.gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("TASKHUB_GIT_USER_NAME", "")
-	t.Setenv("TASKHUB_GIT_USER_EMAIL", "")
+	t.Setenv("MAESGATE_GIT_USER_NAME", "")
+	t.Setenv("MAESGATE_GIT_USER_EMAIL", "")
 
 	repo := t.TempDir()
 	runGit(t, repo, "init", "-b", "main")
@@ -49,8 +49,8 @@ func TestResolveGitIdentityRejectsMissingIdentity(t *testing.T) {
 func TestCommitAndMergeFailsWithoutIdentityAndPreservesExecutorCommit(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "empty.gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("TASKHUB_GIT_USER_NAME", "")
-	t.Setenv("TASKHUB_GIT_USER_EMAIL", "")
+	t.Setenv("MAESGATE_GIT_USER_NAME", "")
+	t.Setenv("MAESGATE_GIT_USER_EMAIL", "")
 
 	repo := t.TempDir()
 	runGit(t, repo, "init", "-b", "main")
@@ -69,7 +69,7 @@ func TestCommitAndMergeFailsWithoutIdentityAndPreservesExecutorCommit(t *testing
 	}
 	writeFile(t, filepath.Join(wt, "feature.txt"), "hello\n")
 
-	// 无本地/全局/临时身份时，CommitAndMerge 必须拒绝而不是回退到 TaskHub <taskhub@local>。
+	// 无本地/全局/临时身份时，CommitAndMerge 必须拒绝而不是回退到 MaesGate <maesgate@local>。
 	if _, err := mgr.CommitAndMerge(ctx, repo, integrationBranch, integrationBranch+"/T-ID", wt, "merge"); !errors.Is(err, gitwt.ErrMissingGitIdentity) {
 		t.Fatalf("CommitAndMerge without identity err = %v, want ErrMissingGitIdentity", err)
 	}

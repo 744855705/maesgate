@@ -1,4 +1,4 @@
-// Package agentui serves the lightweight local taskhub-agent settings page.
+// Package agentui serves the lightweight local maesgate-agent settings page.
 // It binds to the loopback interface only and embeds every asset so the page
 // never loads third-party scripts or styles.
 package agentui
@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/agentcli"
 )
 
 // LoopbackHost is the only network address the settings page may bind to.
@@ -146,7 +146,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
-		"service": "taskhub-agent-ui",
+		"service": "maesgate-agent-ui",
 		"version": s.version,
 		"bind":    LoopbackHost,
 	})

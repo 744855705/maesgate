@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // handleTaskReport 返回任务的交付报告（纯 SQLite API 数据）与问题账本，绝不读写节点文件系统。

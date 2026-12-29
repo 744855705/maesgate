@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // MarkTaskDispatched 记录「任务已派发给执行器」并锁定本次派发所用的基线提交。

@@ -1,4 +1,4 @@
-// Package gitwt isolates TaskHub tasks with real git worktrees and merges them
+// Package gitwt isolates MaesGate tasks with real git worktrees and merges them
 // back into a task-group integration branch without ever touching the user's
 // checkout.
 //
@@ -32,7 +32,7 @@ const (
 	// mergeWorktreePrefix marks the temporary worktrees used for merging.
 	mergeWorktreePrefix = "_merge_"
 
-	defaultCommitMessage = "chore(taskhub): commit task work"
+	defaultCommitMessage = "chore(maesgate): commit task work"
 )
 
 // MergeResult reports the outcome of merging one task branch into an
@@ -60,7 +60,7 @@ type ReconcileReport struct {
 }
 
 // Manager serializes git mutations per repository and exposes the worktree
-// lifecycle used by the TaskHub scheduler. It is safe for concurrent use by
+// lifecycle used by the MaesGate scheduler. It is safe for concurrent use by
 // multiple goroutines.
 type Manager struct {
 	registryMu sync.Mutex
@@ -213,7 +213,7 @@ func (m *Manager) createWorktree(ctx context.Context, repo, integrationBranch, t
 		return res.failure("worktree add "+wtPath, repo)
 	}
 	// A freshly created worktree is bootstrapped from the repository's
-	// .taskhub.yml (no config is a pure no-op). An existing worktree returned
+	// .maesgate.yml (no config is a pure no-op). An existing worktree returned
 	// earlier stays untouched, so the hooks only run once per worktree.
 	if _, bootErr := m.bootstrapWorktree(ctx, repo, wtPath); bootErr != nil {
 		cleanupErr := m.removeWorktree(ctx, repo, wtPath)

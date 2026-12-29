@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/agentcli"
 )
 
 func TestInspectWorkspaceMissingDirAndEmptyFolder(t *testing.T) {
@@ -42,7 +42,7 @@ func TestInspectWorkspaceMissingDirAndEmptyFolder(t *testing.T) {
 	if info.GitVersion == "" {
 		t.Fatal("GitVersion must be reported")
 	}
-	if !info.GitIdentity.Valid() || info.GitIdentity.Name != "TaskHub Test" || info.GitIdentity.Email != "test@example.com" {
+	if !info.GitIdentity.Valid() || info.GitIdentity.Name != "MaesGate Test" || info.GitIdentity.Email != "test@example.com" {
 		t.Fatalf("unexpected git identity %+v", info.GitIdentity)
 	}
 }

@@ -81,11 +81,11 @@ func TestBinaryServesEmbeddedConsoleFromOutsideRepo(t *testing.T) {
 	}
 	coreDir := filepath.Dir(filepath.Dir(sourceFile))
 	workDir := t.TempDir()
-	binary := filepath.Join(workDir, "taskhub-test")
-	build := exec.Command("go", "build", "-o", binary, "./cmd/taskhub")
+	binary := filepath.Join(workDir, "maesgate-test")
+	build := exec.Command("go", "build", "-o", binary, "./cmd/maesgate")
 	build.Dir = coreDir
 	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build taskhub binary: %v\n%s", err, output)
+		t.Fatalf("build maesgate binary: %v\n%s", err, output)
 	}
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -100,12 +100,12 @@ func TestBinaryServesEmbeddedConsoleFromOutsideRepo(t *testing.T) {
 	homeDir := t.TempDir()
 	serverCmd := exec.Command(binary, "serve", "--addr", addr)
 	serverCmd.Dir = runDir
-	serverCmd.Env = append(os.Environ(), "TASKHUB_HOME="+homeDir)
+	serverCmd.Env = append(os.Environ(), "MAESGATE_HOME="+homeDir)
 	var output bytes.Buffer
 	serverCmd.Stdout = &output
 	serverCmd.Stderr = &output
 	if err := serverCmd.Start(); err != nil {
-		t.Fatalf("start taskhub binary: %v", err)
+		t.Fatalf("start maesgate binary: %v", err)
 	}
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- serverCmd.Wait() }()
@@ -162,15 +162,15 @@ func TestBinaryServesEmbeddedConsoleFromOutsideRepo(t *testing.T) {
 	}
 	var uiCookie *http.Cookie
 	for _, cookie := range indexResp.Cookies() {
-		if cookie.Name == "taskhub_ui" {
+		if cookie.Name == "maesgate_ui" {
 			uiCookie = cookie
 		}
 	}
 	if uiCookie == nil || !uiCookie.HttpOnly || uiCookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("GET / must issue HttpOnly SameSite=Strict taskhub_ui cookie, got %#v", uiCookie)
+		t.Fatalf("GET / must issue HttpOnly SameSite=Strict maesgate_ui cookie, got %#v", uiCookie)
 	}
 	html := string(indexBody)
-	for _, marker := range []string{"TaskHub 本地控制台", "/app.css", "/app.js"} {
+	for _, marker := range []string{"MaesGate 控制台", "/app.css", "/app.js"} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("index response missing %q", marker)
 		}

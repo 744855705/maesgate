@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // 失败指纹的噪声剥离规则：时间戳、行号数字等每次可能变化的内容不参与指纹计算，

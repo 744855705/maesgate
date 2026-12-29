@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // UpsertObserver 登记或刷新一个 watch 观察者（同 observer_id 覆盖心跳与状态）。

@@ -11,14 +11,14 @@ import (
 	"sync"
 	"time"
 
-	clusterauth "github.com/744855705/agent-taskhub/core/internal/auth"
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	clusterauth "github.com/744855705/maesgate/core/internal/auth"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 const (
 	// adminSessionCookie 是 Admin Session 的 HttpOnly 会话 Cookie。
-	adminSessionCookie = "taskhub_admin_session"
+	adminSessionCookie = "maesgate_admin_session"
 	// csrfHeader 是 Admin Session 写操作必须携带的 CSRF 头。
 	csrfHeader = "X-CSRF-Token"
 	// pendingTokenTTL 是通道 A 等待一键授权推送的短时效窗口。
@@ -585,7 +585,7 @@ func (s *Server) handleNodeConfirm(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var credentialID, fingerprint string
 	var node db.AgentNode
-	if strings.HasPrefix(token, "thn_") {
+	if strings.HasPrefix(token, "mgn_") {
 		cred, authenticated, err := s.authSvc.AuthenticateNodeToken(ctx, token)
 		if err != nil {
 			s.writeClusterErr(w, err)

@@ -80,7 +80,7 @@ func validateBranchName(name string) error {
 }
 
 // InitWorkspace initializes a new project inside an existing folder: git init,
-// origin wiring (real remote or TaskHub Managed Git fallback), the initial
+// origin wiring (real remote or MaesGate Managed Git fallback), the initial
 // commit and, when a managed URL is supplied, the baseline push. It never
 // creates the folder and never touches .gitignore.
 func InitWorkspace(ctx context.Context, dir, remoteURL string, useManagedGit bool, managedURL, token string) error {
@@ -152,7 +152,7 @@ func InitWorkspace(ctx context.Context, dir, remoteURL string, useManagedGit boo
 	if !stage.ok() {
 		return stage.failure("stage workspace files", abs)
 	}
-	commit := runGit(ctx, abs, "commit", "--allow-empty", "-m", "chore: initialize TaskHub workspace")
+	commit := runGit(ctx, abs, "commit", "--allow-empty", "-m", "chore: initialize MaesGate workspace")
 	if !commit.ok() {
 		return commit.failure("create initial commit", abs)
 	}

@@ -1,4 +1,4 @@
-// Package db 提供 TaskHub 的 SQLite 持久层：唯一真值源，WAL + synchronous=FULL。
+// Package db 提供 MaesGate 的 SQLite 持久层：唯一真值源，WAL + synchronous=FULL。
 //
 // 所有写操作都由 dag.Engine 在单个事务内调用（见 Tx 上的 helper），以保证
 // 「状态跃迁 + 审批裁决 + 事件追加」三者原子落盘，断电不留半态。

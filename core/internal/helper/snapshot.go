@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // GitSnapshotter 采集目录的 git 状态快照，并判定前后是否发生工作区污染。
@@ -44,7 +44,7 @@ func (gitSnapshotter) Capture(ctx context.Context, dir string) (*model.HelperSna
 	if err != nil {
 		return snap, nil
 	}
-	files := filterTaskHubPaths(parsePorcelainZ(out))
+	files := filterMaesGatePaths(parsePorcelainZ(out))
 	sort.Strings(files)
 	snap.Files = files
 	snap.Dirty = len(files) > 0
@@ -60,7 +60,7 @@ func (gitSnapshotter) DiffStatus(before, after *model.HelperSnapshot) bool {
 	if before.DirtyHash != after.DirtyHash {
 		return true
 	}
-	return !equalSortedStrings(filterTaskHubPaths(before.Files), filterTaskHubPaths(after.Files))
+	return !equalSortedStrings(filterMaesGatePaths(before.Files), filterMaesGatePaths(after.Files))
 }
 
 // gitOutput 在给定目录执行只读 git 子命令；调用方 ctx 负责超时与取消。
@@ -92,8 +92,8 @@ func parsePorcelainZ(raw []byte) []string {
 	return files
 }
 
-// filterTaskHubPaths 排除 .tasks/ 自身及其中文件，返回去重排序后的路径。
-func filterTaskHubPaths(files []string) []string {
+// filterMaesGatePaths 排除 .tasks/ 自身及其中文件，返回去重排序后的路径。
+func filterMaesGatePaths(files []string) []string {
 	seen := make(map[string]struct{}, len(files))
 	out := make([]string, 0, len(files))
 	for _, file := range files {

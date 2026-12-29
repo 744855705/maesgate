@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/db"
 )
 
 // legacyColumns 返回某张表当前的列名集合，用于断言老库补列结果。

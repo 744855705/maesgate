@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	// RoleArchitect marks a TaskHub architect identity.
+	// RoleArchitect marks a MaesGate architect identity.
 	RoleArchitect = "architect"
-	// RoleExecutor marks a TaskHub executor identity.
+	// RoleExecutor marks a MaesGate executor identity.
 	RoleExecutor = "executor"
 )
 
@@ -29,7 +29,7 @@ type AgentIdentity struct {
 }
 
 // HostDeclaration is the lightweight pointer file written into a host's own
-// config directory (for example ~/.dsh/taskhub/agent.json). It never contains
+// config directory (for example ~/.dsh/maesgate/agent.json). It never contains
 // any Node Token.
 type HostDeclaration struct {
 	AgentID    string `json:"agent_id"`

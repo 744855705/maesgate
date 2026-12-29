@@ -1,8 +1,8 @@
-# TaskHub 打杂与测试助手（Helper）完整设计方案
+# MaesGate 打杂与测试助手（Helper）完整设计方案
 
 > **状态**：正式设计方案（整体重写，取代此前草案）  
 > **日期**：2026-12-26  
-> **核心定位**：Helper 是挂载在 TaskHub 核心代理（Broker）上的**一次性、无会话、自然语言驱动的通用辅助与测试工具集**。主模型（架构师强模型）按具体功能调用对应的 Helper 工具（`helper_inspect` / `helper_review` / `helper_test` / `helper_triage`），由 TaskHub Core 按独立路由转发给执行器侧的便宜/高速模型（如 Flash 级模型），执行大范围查证、核查、排障或整组回归测试；执行器侧**严格不改源码**，将自然语言结果连同**全部访问过的文件、执行过的测试命令与完整轨迹**一并回传，由 **TaskHub Broker 统一落盘留痕**在工作区 `.tasks/_helper/runs/<run_id>/` 下，仅把紧凑结果返回给主模型。  
+> **核心定位**：Helper 是挂载在 MaesGate 核心代理（Broker）上的**一次性、无会话、自然语言驱动的通用辅助与测试工具集**。主模型（架构师强模型）按具体功能调用对应的 Helper 工具（`helper_inspect` / `helper_review` / `helper_test` / `helper_triage`），由 MaesGate Core 按独立路由转发给执行器侧的便宜/高速模型（如 Flash 级模型），执行大范围查证、核查、排障或整组回归测试；执行器侧**严格不改源码**，将自然语言结果连同**全部访问过的文件、执行过的测试命令与完整轨迹**一并回传，由 **MaesGate Broker 统一落盘留痕**在工作区 `.tasks/_helper/runs/<run_id>/` 下，仅把紧凑结果返回给主模型。  
 > **与正式任务的关系**：完全独立。Helper 不进 DAG、不建 worktree、不走双闸门、不触发看门狗与任务告警；但可在整组任务合并后承担统一的回归与集成测试，补齐任务组交付前的最后一块测试拼图。
 
 ---
@@ -11,7 +11,7 @@
 
 ### 1.1 要解决的核心问题
 
-在 TaskHub 的架构师工作流中，存在大量同时满足以下三点的任务：
+在 MaesGate 的架构师工作流中，存在大量同时满足以下三点的任务：
 1. **需要一定大语言模型语义能力**：纯正则或静态脚本无法胜任，需要理解代码上下文、跨语言对齐、读懂需求与报错日志；
 2. **高度消耗 Token**：需要读取几十个文件、翻阅长测试日志、追溯历史提交或反复试探定位；
 3. **过程会严重污染主模型上下文**：搜索死胡同、过时的历史代码、大量“排查后确认无问题”的噪声留在强模型窗口里，既浪费额度又拉低强模型的注意力与推理质量。
@@ -22,13 +22,13 @@ Helper 的目标就是把这类工作整体剥离到执行器侧的独立临时�
 
 | 原则 | 具体要求 |
 |---|---|
-| **TaskHub Core 唯一中心转发** | 执行器只通过 TaskHub 注册与发现，且桥接本身是单向外连客户端（不监听端口）。所有 Helper 调用必须经 TaskHub Core 校验路由、转发 SSE、接回收口与落盘。 |
+| **MaesGate Core 唯一中心转发** | 执行器只通过 MaesGate 注册与发现，且桥接本身是单向外连客户端（不监听端口）。所有 Helper 调用必须经 MaesGate Core 校验路由、转发 SSE、接回收口与落盘。 |
 | **执行器零写权限，Broker 统一落盘** | 执行器侧对仓库源码、worktree、任务包与留痕目录一律不写；执行器把回答、完整轨迹、所有访问过的文件及命令输出回传给 Broker，由 Broker 统一写入 `<repo_path>/.tasks/_helper/runs/<run_id>/`。天然兼容本机与未来远程执行器。 |
-| **接口抽象 + 多执行器实现** | 在 `taskhub-executor-sdk` 中抽象独立的 `HelperExecutor` 接口并固化契约与运行时校验；DSH 与 Codex 两个桥接各自提供独立实现类，复用各自原生 Agent 与只读沙箱能力，不在桥接层重复造推理循环轮子。 |
+| **接口抽象 + 多执行器实现** | 在 `maesgate-executor-sdk` 中抽象独立的 `HelperExecutor` 接口并固化契约与运行时校验；DSH 与 Codex 两个桥接各自提供独立实现类，复用各自原生 Agent 与只读沙箱能力，不在桥接层重复造推理循环轮子。 |
 | **自然语言为主，上层按功能细分、下层统一执行** | 对主模型暴露按功能抽象的 4 个核心工具（查证 / 核查 / 回归测试 / 排障复现）+ 1 个配置工具，参数通用、自然语言驱动；底层统一收口到同一个 `HelperBroker` 与 `HelperExecutor` 接口，仅区分 `readonly` / `test` 两种执行权限，避免重复实现。 |
 | **路由完全独立，无静默切换** | Helper 使用用户显式选定的独立三元组（执行器 → 模型 → 推理强度），按 `architect_id` 隔离存储；与任务组/任务级路由互不读写、互不影响；离线或不可用时快速报错，不静默降级或替换模型。 |
 | **只读/只测不改，免审批流** | 依靠能力层与沙箱层禁止修改源码、禁止弹窗审批/提问；`test` 模式允许运行测试命令，但 Broker 在执行前后校验 `git status`，发现工作区被污染立即上报 `workspace_mutated`。 |
-| **结果是证据，裁决归主模型** | Helper 只产出查证结论、测试报告与复现定位，不持有 `architect_token`，不调用 TaskHub 写接口，不做审批/终验/修复拍板。 |
+| **结果是证据，裁决归主模型** | Helper 只产出查证结论、测试报告与复现定位，不持有 `architect_token`，不调用 MaesGate 写接口，不做审批/终验/修复拍板。 |
 | **留痕绝不入 Git** | 留痕统一落在 `<repo_path>/.tasks/_helper/`，受 `.gitignore` 中的 `.tasks/` 保护；严禁进入版本库。 |
 | **快速失败与优雅退化** | 认领超时、离线、繁忙、超时或内部错误均快速返回结构化错误，并向执行器下发抢占式取消，不影响任何正式任务状态。 |
 
@@ -42,12 +42,12 @@ Helper 的目标就是把这类工作整体剥离到执行器侧的独立临时�
 
 | 工具名（MCP / CLI） | 功能定位 | 底层执行权限 (`exec_mode`) | 典型适用场景 | 默认超时 / 上限 |
 |---|---|---|---|---|
-| **`helper_inspect`**<br/>`taskhub helper inspect` | **代码调研与事实查证** | `readonly` | 拆包前大范围代码摸底、变更影响面/波及范围排查、Git 历史考古溯源、第三方库/底层协议源码查证、执行器提问的文档与代码查证 | 1800s / 3600s |
-| **`helper_review`**<br/>`taskhub helper review` | **对照核查与专项体检** | `readonly` | 大 Diff / 多文件终验前对照 `TASK.md` & `delivery_report.md` 核对、长计划存在性与越界初筛、跨端一致性与文档漂移巡检、并行合并冲突意图梳理、专项代码体检初筛（资源泄漏/错误吞咽/安全边界/死代码）、整组变更摘要草稿 | 1800s / 3600s |
-| **`helper_test`**<br/>`taskhub helper test` | **整组回归与集成测试** | `test` | **整组任务合并到集成枝后的统一回归测试与需求级集成测试**、多场景边界黑盒实测、全量单测与集成测试执行汇总 | 1800s / 3600s |
-| **`helper_triage`**<br/>`taskhub helper triage` | **排障定位与复现试错** | `test`（默认）或 `readonly`（`allow_repro=false`） | 几千行测试/编译报错日志的根因提炼、`session_stalled` 现场收集、偶发 Bug 的死胡同猜想验证与最小复现步骤提取 | 1800s / 3600s |
+| **`helper_inspect`**<br/>`maesgate helper inspect` | **代码调研与事实查证** | `readonly` | 拆包前大范围代码摸底、变更影响面/波及范围排查、Git 历史考古溯源、第三方库/底层协议源码查证、执行器提问的文档与代码查证 | 1800s / 3600s |
+| **`helper_review`**<br/>`maesgate helper review` | **对照核查与专项体检** | `readonly` | 大 Diff / 多文件终验前对照 `TASK.md` & `delivery_report.md` 核对、长计划存在性与越界初筛、跨端一致性与文档漂移巡检、并行合并冲突意图梳理、专项代码体检初筛（资源泄漏/错误吞咽/安全边界/死代码）、整组变更摘要草稿 | 1800s / 3600s |
+| **`helper_test`**<br/>`maesgate helper test` | **整组回归与集成测试** | `test` | **整组任务合并到集成枝后的统一回归测试与需求级集成测试**、多场景边界黑盒实测、全量单测与集成测试执行汇总 | 1800s / 3600s |
+| **`helper_triage`**<br/>`maesgate helper triage` | **排障定位与复现试错** | `test`（默认）或 `readonly`（`allow_repro=false`） | 几千行测试/编译报错日志的根因提炼、`session_stalled` 现场收集、偶发 Bug 的死胡同猜想验证与最小复现步骤提取 | 1800s / 3600s |
 
-另配一个路由管理工具：**`helper_configure`**（`taskhub helper configure` / `route`），负责查询与配置当前架构师的独立 Helper 三元组。
+另配一个路由管理工具：**`helper_configure`**（`maesgate helper configure` / `route`），负责查询与配置当前架构师的独立 Helper 三元组。
 
 > **为什么这样分层？**
 > - **对主模型友好**：每个工具自带明确的功能边界、贴合场景的可选线索参数（如 `review` 的 `base_ref`/`spec_paths`、`test` 的 `test_commands`、`triage` 的 `log_paths`/`allow_repro`）以及定制化的系统提示词纪律，主模型一眼就知道该调哪个；
@@ -75,8 +75,8 @@ Helper 的目标就是把这类工作整体剥离到执行器侧的独立临时�
 ### 3.1 主力委派场景（按对应工具归类）
 
 1. **整组任务合并后的统一回归与集成测试（`helper_test`）**
-   - **定位**：补齐 TaskHub 当前“单任务各自验收合并后，缺少面向整个任务组需求的统一测试”的流程缺口。
-   - **做法**：整组任务全部 `done` 并合并到集成枝 `taskhub/<GroupID>` 后，主模型把整个任务组的需求（`DESIGN.md` / `MANIFEST.md`）与集成枝工作区交给 `helper_test`，由 Flash 模型跑全量单测、按需求逐项做集成/边界/黑盒实测，并检查既有功能的回归面。
+   - **定位**：补齐 MaesGate 当前“单任务各自验收合并后，缺少面向整个任务组需求的统一测试”的流程缺口。
+   - **做法**：整组任务全部 `done` 并合并到集成枝 `maesgate/<GroupID>` 后，主模型把整个任务组的需求（`DESIGN.md` / `MANIFEST.md`）与集成枝工作区交给 `helper_test`，由 Flash 模型跑全量单测、按需求逐项做集成/边界/黑盒实测，并检查既有功能的回归面。
    - **输出**：全绿则给出完整测试命令、退出码与需求覆盖清单供主模型复核交付；测出问题则给出最小复现步骤、报错日志与定位到的 `path:line`，由主模型拍板补修。
 2. **拆包前的大范围代码摸底（`helper_inspect`）**
    - 摸清某需求涉及的所有入口、调用链、数据结构、现有测试位置、配置项与相似模块范例，输出带 `path:line` 的事实简报。
@@ -131,23 +131,23 @@ flowchart TB
     U --> AG --> MC
   end
 
-  subgraph CORE["TaskHub Core（taskhub serve，127.0.0.1:7420）"]
-    MCP["MCP 工具：helper_inspect / helper_review<br/>helper_test / helper_triage / helper_configure<br/>+ CLI taskhub helper ..."]
+  subgraph CORE["MaesGate Core（maesgate serve，127.0.0.1:7420）"]
+    MCP["MCP 工具：helper_inspect / helper_review<br/>helper_test / helper_triage / helper_configure<br/>+ CLI maesgate helper ..."]
     HTTP["HTTP API：/api/v1/helper/*"]
     BROKER["Helper Broker（core/internal/helper）<br/>路由校验 / 并发控制 / 同步等待 / 认领超时 / 取消联动"]
     GIT["GitSnapshotter<br/>执行前后 HEAD + git status 校验"]
     WRITER["ArtifactWriter<br/>统一落盘 .tasks/_helper/runs/run_id/"]
     REG["ExecutorRegistry（现有）<br/>在线执行器 / capabilities.helper / models[]"]
     LR["LauncherRouter（现有定向 SSE）<br/>launcher:executor_id"]
-    DB[("SQLite：~/.taskhub/taskhub.db<br/>新增 helper_routes / helper_runs")]
+    DB[("SQLite：~/.maesgate/maesgate.db<br/>新增 helper_routes / helper_runs")]
     WEB["Web 控制台<br/>Helper 路由配置 + 运行记录与全量留痕复核页"]
   end
 
   subgraph BRIDGE["执行器桥接（单向外连，不监听端口）"]
-    SDK["taskhub-executor-sdk<br/>SSE 接收 helper_request / helper_cancel<br/>独立并发池 / claim 抢占 / result 全量回传"]
+    SDK["maesgate-executor-sdk<br/>SSE 接收 helper_request / helper_cancel<br/>独立并发池 / claim 抢占 / result 全量回传"]
     IFACE["抽象接口：HelperExecutor"]
-    DSH["实现 1：DSHHelperExecutor<br/>（dsh-taskhub-bridge）"]
-    CODEX["实现 2：CodexHelperExecutor<br/>（codex-taskhub-bridge）"]
+    DSH["实现 1：DSHHelperExecutor<br/>（dsh-maesgate-bridge）"]
+    CODEX["实现 2：CodexHelperExecutor<br/>（codex-maesgate-bridge）"]
   end
 
   subgraph WS["目标工作区（每仓库独立）"]
@@ -180,10 +180,10 @@ flowchart TB
 ```mermaid
 sequenceDiagram
   participant M as 架构师主模型
-  participant B as TaskHub Helper Broker
-  participant D as SQLite (taskhub.db)
+  participant B as MaesGate Helper Broker
+  participant D as SQLite (maesgate.db)
   participant W as 工作区 (.tasks/_helper/)
-  participant S as taskhub-executor-sdk
+  participant S as maesgate-executor-sdk
   participant E as HelperExecutor (DSH / Codex)
 
   M->>B: helper_inspect / review / test / triage (prompt, repo_path, ...)
@@ -223,7 +223,7 @@ sequenceDiagram
    - 解决同一 `executor_id` 连接多实例时的重复执行问题（先 `claim` 成功者执行，其余收 `409 Conflict` 静默跳过）；
    - 解决 SSE 帧在重连窗口丢失或桥接进程卡死时的“长时间黑洞等待”：5 秒无人认领即刻返回 `helper_executor_unreachable`。
 2. **独立并发池，绝不阻塞正式任务**：
-   - 在 `taskhub-executor-sdk` 中，`helper_request` 不进入 `launch_session` / `wake_session` 的串行 `queue`，而是进入独立的并发池（默认 `helperMaxConcurrency = 3`，可配置）；
+   - 在 `maesgate-executor-sdk` 中，`helper_request` 不进入 `launch_session` / `wake_session` 的串行 `queue`，而是进入独立的并发池（默认 `helperMaxConcurrency = 3`，可配置）；
    - 若执行器并发池已满，桥接在 `claim` 前或收到帧后直接回传 `helper_busy`（同时 Broker 侧也会维护每执行器的并发上限双重保护）。
 3. **抢占式取消（`helper_cancel`）**：
    - 与 `cancel_session` 一样，`helper_cancel` 帧在 SDK 收到时直接抢占执行，触发对应 `run_id` 的 `AbortController`，确保 MCP 客户端取消或 Broker 超时后，执行器侧不会残留后台推理或测试进程。
@@ -235,9 +235,9 @@ sequenceDiagram
 
 ## 5. 接口抽象规范（Interface + 多实现）
 
-### 5.1 JS/SDK 侧：`HelperExecutor` 独立接口（`packages/taskhub-executor-sdk`）
+### 5.1 JS/SDK 侧：`HelperExecutor` 独立接口（`packages/maesgate-executor-sdk`）
 
-在 `packages/taskhub-executor-sdk/src/helper.js`（并在 `index.js` 导出、`index.d.ts` 声明完整类型）定义独立的 `HelperExecutor` 接口与运行时校验函数 `validateHelperExecutor(executor)`：
+在 `packages/maesgate-executor-sdk/src/helper.js`（并在 `index.js` 导出、`index.d.ts` 声明完整类型）定义独立的 `HelperExecutor` 接口与运行时校验函数 `validateHelperExecutor(executor)`：
 
 ```ts
 export type HelperKind = 'inspect' | 'review' | 'test' | 'triage';
@@ -343,7 +343,7 @@ export interface HelperExecutor {
    - `execMode === 'test'` 允许执行测试/校验/诊断命令，但严禁直接修改或编辑仓库文件；
    - 任何交互式审批弹窗或用户提问弹窗都必须被拦截拒绝，不得阻塞等待人工。
 2. **与正式任务零状态污染**：
-   - 临时会话/线程不得注册进 `managedSessions`，不得向 TaskHub 上报 `session-state`；
+   - 临时会话/线程不得注册进 `managedSessions`，不得向 MaesGate 上报 `session-state`；
    - 模型与推理强度必须做**会话级绑定**，严禁修改宿主的全局默认模型。
 3. **完整采集访问文件、命令与轨迹**：
    - 必须把本次运行中模型调用的所有读文件、搜索、只读 git、测试命令事件标准化为 `transcript`、`accessedFiles`、`commands`、`rawArtifacts` 返回。
@@ -355,7 +355,7 @@ export interface HelperExecutor {
 #### SDK 装配方式
 
 ```js
-// packages/taskhub-executor-sdk
+// packages/maesgate-executor-sdk
 createBridgeRuntime(adapter, {
   serverUrl,
   tokenPath,
@@ -367,18 +367,18 @@ createBridgeRuntime(adapter, {
 
 ### 5.2 两个执行器的具体实现方案
 
-#### 实现 1：`DSHHelperExecutor`（`plugins/dsh-taskhub-bridge/src/helper-executor.js`）
+#### 实现 1：`DSHHelperExecutor`（`plugins/dsh-maesgate-bridge/src/helper-executor.js`）
 - **会话创建**：复用 DSH 宿主 `workspaceRegistry` + `sessionController.create`，锚定到 `worktreePath || repoPath`；标题标记为 `[Helper] <runId>`，存入独立的 `helperSessions` Map（与 `managedSessions` 完全隔离）。
 - **模型绑定**：复用现有 `applySessionLocalModel`，按 `request.model` / `modelProvider` / `reasoningEffort` 严格绑定到本次会话，绝不触碰全局默认模型。
 - **权限与拦截**：
-  - 在 `dsh-taskhub-bridge` 既有的 `approval/request` 钩子中检查 `helperSessions.has(sessionId)`：
+  - 在 `dsh-maesgate-bridge` 既有的 `approval/request` 钩子中检查 `helperSessions.has(sessionId)`：
     - `execMode === 'readonly'`：仅放行明确只读工具，其余一律返回 `'rejected'`；
     - `execMode === 'test'`：拦截一切文件写/编辑/删除工具（返回 `'rejected'`），放行读工具与命令执行工具。
-  - 在 `user-questions/request` 钩子中，命中 `helperSessions` 直接拒绝/跳过，不向用户弹框，也不创建 TaskHub 问题。
+  - 在 `user-questions/request` 钩子中，命中 `helperSessions` 直接拒绝/跳过，不向用户弹框，也不创建 MaesGate 问题。
 - **提示词包装**：SDK 提供按 `kind`（`inspect` / `review` / `test` / `triage`）区分的系统指令模板，明确告知模型：不得修改任何源码、结论须附 `path:line` 证据、需求确实存在无法推断的歧义时以固定标记返回单个澄清问题。
 - **过程采集与结束判定**：订阅 `session/event`（`assistant/message`、`tool/call`、`tool/result`、`turn/end`）与 `agent/status`（`idle`）和 `agent/error`，自动提取 `transcript`、`accessedFiles`、`commands`、`rawArtifacts` 和 `usage`；`signal` 中止时调用 `sessionController.cancel({ sessionId })`。结束后移除 `helperSessions` 追踪（若宿主提供静默归档/删除接口则一并清理，避免污染侧边栏）。
 
-#### 实现 2：`CodexHelperExecutor`（`plugins/codex-taskhub-bridge/src/helper-executor.js`）
+#### 实现 2：`CodexHelperExecutor`（`plugins/codex-maesgate-bridge/src/helper-executor.js`）
 - **连接复用**：复用 `CodexExecutorAdapter` 持有的 `codex app-server` JSON-RPC client（或通过共享 `getRpcClient()` 工厂获取），不重复拉起冗余子进程。
 - **只读沙箱会话**：调用 `thread/start`：
   ```json
@@ -413,7 +413,7 @@ createBridgeRuntime(adapter, {
 
 ### 6.1 执行器能力声明
 
-在 [core/internal/model/v20.go](file:///home/yanhongbin/agent-plugin/agent-taskhub/core/internal/model/v20.go) 的 `ExecutorCapabilities` 中增加可选字段（向后兼容）：
+在 [core/internal/model/v20.go](file:///home/yanhongbin/agent-plugin/maesgate/core/internal/model/v20.go) 的 `ExecutorCapabilities` 中增加可选字段（向后兼容）：
 
 ```go
 type ExecutorCapabilities struct {
@@ -430,7 +430,7 @@ type ExecutorCapabilities struct {
 - **存储隔离**：按 `architect_id` 存在独立表 `helper_routes`（字段：`architect_id` PK、`executor_id`、`model_id`、`provider`、`reasoning_effort`、`updated_at`）；与 `groups.default_*` / `tasks.target_*` 互不接触。
 - **配置入口（三端齐备）**：
   1. **MCP 工具**：`helper_configure`（查看/设置当前架构师的 Helper 路由）；
-  2. **CLI**：`taskhub helper configure --executor <id> --model <id> [--provider <p>] --effort <level>` / `taskhub helper route`；
+  2. **CLI**：`maesgate helper configure --executor <id> --model <id> [--provider <p>] --effort <level>` / `maesgate helper route`；
   3. **Web 控制台**：在设置/Helper 页面提供独立配置卡片，从在线且 `capabilities.helper == true` 的执行器中选择三元组并保存。
 - **严格门禁**：
   - 未配置时调用任意 Helper 工具均返回 `helper_not_configured`（附带当前在线且支持 Helper 的执行器与模型候选列表），由主模型弹窗请用户三步选定，禁止主模型自行挑选；
@@ -479,7 +479,7 @@ type ExecutorCapabilities struct {
   "accessed_files_count": 14,
   "accessed_files_summary": [
     "core/internal/server/hub.go (read L1-220)",
-    "packages/taskhub-executor-sdk/src/index.js (read L400-520)"
+    "packages/maesgate-executor-sdk/src/index.js (read L400-520)"
   ],
   "commands_summary": [
     { "command": "go test ./...", "exit_code": 0, "duration_ms": 4210 }
@@ -507,14 +507,14 @@ type ExecutorCapabilities struct {
 
 #### 配套 CLI 子命令
 
-- `taskhub helper inspect --repo <path> --prompt <text> [--worktree <path>] [--focus-paths <p1,p2>] [--include-git-history] [--group <gid>] [--task <tid>] [--timeout <sec>]`
-- `taskhub helper review --repo <path> --prompt <text> [--base-ref <ref>] [--spec-paths <p1,p2>] [--worktree <path>] [--focus-paths <p1,p2>] [--group <gid>] [--task <tid>] [--timeout <sec>]`
-- `taskhub helper test --repo <path> --prompt <text> [--spec-paths <p1,p2>] [--test-commands <c1,c2>] [--worktree <path>] [--focus-paths <p1,p2>] [--group <gid>] [--task <tid>] [--timeout <sec>]`
-- `taskhub helper triage --repo <path> --prompt <text> [--log-paths <p1,p2>] [--allow-repro=false] [--worktree <path>] [--focus-paths <p1,p2>] [--group <gid>] [--task <tid>] [--timeout <sec>]`
-- `taskhub helper configure --executor <id> --model <id> [--provider <p>] --effort <level>`
-- `taskhub helper route`（查看当前架构师 Helper 路由）
-- `taskhub helper list [--repo <path>] [--kind inspect|review|test|triage] [--group <gid>] [--limit 20]`
-- `taskhub helper show <run_id>`（查看单次运行摘要与留痕路径）
+- `maesgate helper inspect --repo <path> --prompt <text> [--worktree <path>] [--focus-paths <p1,p2>] [--include-git-history] [--group <gid>] [--task <tid>] [--timeout <sec>]`
+- `maesgate helper review --repo <path> --prompt <text> [--base-ref <ref>] [--spec-paths <p1,p2>] [--worktree <path>] [--focus-paths <p1,p2>] [--group <gid>] [--task <tid>] [--timeout <sec>]`
+- `maesgate helper test --repo <path> --prompt <text> [--spec-paths <p1,p2>] [--test-commands <c1,c2>] [--worktree <path>] [--focus-paths <p1,p2>] [--group <gid>] [--task <tid>] [--timeout <sec>]`
+- `maesgate helper triage --repo <path> --prompt <text> [--log-paths <p1,p2>] [--allow-repro=false] [--worktree <path>] [--focus-paths <p1,p2>] [--group <gid>] [--task <tid>] [--timeout <sec>]`
+- `maesgate helper configure --executor <id> --model <id> [--provider <p>] --effort <level>`
+- `maesgate helper route`（查看当前架构师 Helper 路由）
+- `maesgate helper list [--repo <path>] [--kind inspect|review|test|triage] [--group <gid>] [--limit 20]`
+- `maesgate helper show <run_id>`（查看单次运行摘要与留痕路径）
 
 ### 6.4 HTTP API 与 SSE 协议
 
@@ -579,7 +579,7 @@ type ExecutorCapabilities struct {
 规则：
 - 即使 `worktree_path` 指向某个隔离 worktree，留痕也统一写入主仓库 `<repo_path>/.tasks/_helper/runs/<run_id>/`，worktree 清理后仍可完整复核；
 - 留痕清理策略：Broker 在每次新运行完成后异步触发轻量清理，默认保留最近 30 天或每仓库最近 200 次运行（超出则按时间删除最旧的 `hr_*` 目录），绝不触碰 `.tasks/` 下其他任务文件；
-- Git 忽略校验：Broker 落盘前检查 `<repo_path>/.gitignore`（或仓库内已有忽略规则）是否忽略 `.tasks/`，并在所有 TaskHub commit/merge 流程中持续保持排除 `.tasks/`。
+- Git 忽略校验：Broker 落盘前检查 `<repo_path>/.gitignore`（或仓库内已有忽略规则）是否忽略 `.tasks/`，并在所有 MaesGate commit/merge 流程中持续保持排除 `.tasks/`。
 
 ### 7.2 SQLite 表结构（`core/internal/db`）
 
@@ -645,9 +645,9 @@ CREATE INDEX IF NOT EXISTS idx_helper_runs_task ON helper_runs(task_id, started_
 
 1. **路径与敏感文件保护**：
    - Broker 校验 `repo_path` 必须为存在的绝对目录（且若传入 `worktree_path` 同样须校验存在性）；`ArtifactWriter` 严格限定只能写入 `<repo_path>/.tasks/_helper/runs/<run_id>/`，Web 读取 `/artifact` 严格校验 `filepath.Clean` 且禁止 `..` 与符号链接逃逸；
-   - 执行器侧在 `inspect`/`test` 提示词与采集/拦截层均拒绝读取典型凭据文件（`.env*`、`*.key`、`*.pem`、`id_rsa`、`.ssh/`、`.aws/`、`.gnupg/`、`~/.taskhub/*.token`），避免凭据进入模型上下文或被落盘进 `raw/`。
+   - 执行器侧在 `inspect`/`test` 提示词与采集/拦截层均拒绝读取典型凭据文件（`.env*`、`*.key`、`*.pem`、`id_rsa`、`.ssh/`、`.aws/`、`.gnupg/`、`~/.maesgate/*.token`），避免凭据进入模型上下文或被落盘进 `raw/`。
 2. **权限最小化**：
-   - Helper 运行实例绝不持有 `architect.token`，不调用 TaskHub 任何写接口；
+   - Helper 运行实例绝不持有 `architect.token`，不调用 MaesGate 任何写接口；
    - 回调接口 `/claim` 与 `/result` 仅校验 `executor.token` 且校验 `run_id` 归属的目标 `executor_id`。
 3. **防工作区静默污染（`test` 模式重点）**：
    - Broker 在每次运行开始前和结束后分别采集 `git status --porcelain` 与 `HEAD`；
@@ -659,12 +659,12 @@ CREATE INDEX IF NOT EXISTS idx_helper_runs_task ON helper_runs(task_id, started_
 
 ## 9. Architect Skill 集成与整组回归测试流程
 
-同步更新 [plugins/antigravity/skills/taskhub/SKILL.md](file:///home/yanhongbin/agent-plugin/agent-taskhub/plugins/antigravity/skills/taskhub/SKILL.md) 与 `architect-kit/core` 规范文档：
+同步更新 [plugins/antigravity/skills/maesgate/SKILL.md](file:///home/yanhongbin/agent-plugin/maesgate/plugins/antigravity/skills/maesgate/SKILL.md) 与 `architect-kit/core` 规范文档：
 
 1. **路由前置检查**：首次需要使用 Helper 时，若返回 `helper_not_configured`，按三步选择框引导用户配置 Helper 三元组（绝不自行挑选，也绝不和正式任务三元组混淆）；
 2. **四象限调用纪律**：明确列出第 3 节中的高 ROI 委派场景、禁止委派场景、确定性命令优先原则与防负优化规则；
 3. **标准工作流接入整组回归测试**：
-   - 在任务组所有子任务完成并合并到集成枝 `taskhub/<GroupID>` 之后、向用户汇报交付之前，新增标准的 **整组统一回归测试步骤**：
+   - 在任务组所有子任务完成并合并到集成枝 `maesgate/<GroupID>` 之后、向用户汇报交付之前，新增标准的 **整组统一回归测试步骤**：
      - 若任务组涉及功能联动、跨模块改动或非平凡重构，主模型调用 `helper_test(group_id=..., repo_path=..., spec_paths=[DESIGN.md, MANIFEST.md], prompt=...)`，要求 Flash 模型针对整个任务组的需求跑全量单测、集成测试与边界回归实测；
      - 全绿且 `workspace_mutated == false`：主模型抽查 `commands_summary` 与关键结论后向用户交付；
      - 发现回归或集成缺陷：主模型根据复现步骤与根因定位，决定追加修复任务或亲自修复，再复测收口。
@@ -682,12 +682,12 @@ CREATE INDEX IF NOT EXISTS idx_helper_runs_task ON helper_runs(task_id, started_
 | `core/internal/helper/`（新包） | `Broker`、`Store`、`Dispatcher`、`ArtifactWriter`、`GitSnapshotter` 接口与实现、并发控制、认领超时、取消联动、留痕清理 |
 | `core/internal/server/` | 注册 `/api/v1/helper/*` 全部 HTTP 路由；`LauncherRouter` 增加 `RouteHelperRequest` / `RouteHelperCancel`；注入 `HelperBroker` |
 | `core/internal/mcp/` | 新增 `tools_helper.go`：注册 `helper_inspect`、`helper_review`、`helper_test`、`helper_triage`、`helper_configure`（架构师工具） |
-| `core/cmd/taskhub/` | 新增 `helper` CLI 子命令群（`inspect` / `review` / `test` / `triage` / `configure` / `route` / `list` / `show`） |
+| `core/cmd/maesgate/` | 新增 `helper` CLI 子命令群（`inspect` / `review` / `test` / `triage` / `configure` / `route` / `list` / `show`） |
 | `core/web/` | 增加 Helper 路由配置卡片、Helper 运行历史列表、单次运行全量留痕复核抽屉（回答 / 访问文件 / 命令输出 / 轨迹） |
-| `packages/taskhub-executor-sdk/` | 新增 `src/helper.js`（`HelperExecutor` 接口契约、`validateHelperExecutor`、系统提示词模板、体积截断工具）；`src/index.js` 集成独立并发池、`helper_request`/`helper_cancel`、`claim`/`result` 回调；更新 `index.d.ts` |
-| `plugins/dsh-taskhub-bridge/` | 新增 `src/helper-executor.js` 实现 `DSHHelperExecutor`；接入 `approval/request` 与 `user-questions/request` 钩子拦截；装配进 `createBridgeRuntime` |
-| `plugins/codex-taskhub-bridge/` | 新增 `src/helper-executor.js` 实现 `CodexHelperExecutor`（`sandbox: 'read-only'` + `approvalPolicy: 'never'` + 轨迹/文件/命令采集）；装配进 `startCodexBridge` |
-| `plugins/antigravity/skills/taskhub/` & `architect-kit/core/` | 更新 Skill 与架构师操作规范：Helper 路由配置、四象限调用纪律、整组回归测试标准步骤 |
+| `packages/maesgate-executor-sdk/` | 新增 `src/helper.js`（`HelperExecutor` 接口契约、`validateHelperExecutor`、系统提示词模板、体积截断工具）；`src/index.js` 集成独立并发池、`helper_request`/`helper_cancel`、`claim`/`result` 回调；更新 `index.d.ts` |
+| `plugins/dsh-maesgate-bridge/` | 新增 `src/helper-executor.js` 实现 `DSHHelperExecutor`；接入 `approval/request` 与 `user-questions/request` 钩子拦截；装配进 `createBridgeRuntime` |
+| `plugins/codex-maesgate-bridge/` | 新增 `src/helper-executor.js` 实现 `CodexHelperExecutor`（`sandbox: 'read-only'` + `approvalPolicy: 'never'` + 轨迹/文件/命令采集）；装配进 `startCodexBridge` |
+| `plugins/antigravity/skills/maesgate/` & `architect-kit/core/` | 更新 Skill 与架构师操作规范：Helper 路由配置、四象限调用纪律、整组回归测试标准步骤 |
 
 ### 10.2 端到端验收标准
 

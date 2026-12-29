@@ -1,7 +1,7 @@
-// Package config 提供 TaskHub 的统一主配置：<homeDir>/config.json。
+// Package config 提供 MaesGate 的统一主配置：<homeDir>/config.json。
 //
 // 优先级固定为 Env > config.json > 内置 Default；LoadFile 只读磁盘文件，
-// 供 Web/CLI 展示与保存时使用，Load 在此基础上再叠加 TASKHUB_* 环境变量。
+// 供 Web/CLI 展示与保存时使用，Load 在此基础上再叠加 MAESGATE_* 环境变量。
 package config
 
 import (
@@ -47,7 +47,7 @@ type RetentionConfig struct {
 	EventRetentionDays int `json:"event_retention_days"`
 }
 
-// Config 是 TaskHub 的统一主配置。
+// Config 是 MaesGate 的统一主配置。
 type Config struct {
 	Addr                      string          `json:"addr"`
 	DefaultDispatchMode       string          `json:"default_dispatch_mode"`
@@ -93,7 +93,7 @@ func Default() Config {
 }
 
 // Load 读取主配置：文件缺失时用 Default，存在时解析并 Normalize，
-// 随后叠加 TASKHUB_* 环境变量，最后做合法性校验。
+// 随后叠加 MAESGATE_* 环境变量，最后做合法性校验。
 func Load(homeDir string) (Config, error) {
 	cfg, err := LoadFile(homeDir)
 	if err != nil {
@@ -367,64 +367,64 @@ func parseBool(raw string) (bool, error) {
 	return strconv.ParseBool(raw)
 }
 
-// applyEnv 把 TASKHUB_* 环境变量叠加到 cfg（Env > config.json > Default）。
+// applyEnv 把 MAESGATE_* 环境变量叠加到 cfg（Env > config.json > Default）。
 func applyEnv(cfg *Config) error {
-	if v, ok := lookupEnv("TASKHUB_ADDR"); ok {
+	if v, ok := lookupEnv("MAESGATE_ADDR"); ok {
 		cfg.Addr = v
 	}
-	if v, ok := lookupEnv("TASKHUB_DEFAULT_DISPATCH_MODE"); ok {
+	if v, ok := lookupEnv("MAESGATE_DEFAULT_DISPATCH_MODE"); ok {
 		cfg.DefaultDispatchMode = v
 	}
-	if v, ok := lookupEnv("TASKHUB_SCOPE_ENFORCEMENT"); ok {
+	if v, ok := lookupEnv("MAESGATE_SCOPE_ENFORCEMENT"); ok {
 		cfg.ScopeEnforcement = v
 	}
-	if err := envInt("TASKHUB_MAX_PARALLEL_TASKS", &cfg.MaxParallelTasks); err != nil {
+	if err := envInt("MAESGATE_MAX_PARALLEL_TASKS", &cfg.MaxParallelTasks); err != nil {
 		return err
 	}
-	if v, ok := lookupEnv("TASKHUB_AUTO_RESTART_ON_VERSION_DRIFT"); ok {
+	if v, ok := lookupEnv("MAESGATE_AUTO_RESTART_ON_VERSION_DRIFT"); ok {
 		b, err := parseBool(v)
 		if err != nil {
-			return fmt.Errorf("config: invalid TASKHUB_AUTO_RESTART_ON_VERSION_DRIFT %q: %w", v, err)
+			return fmt.Errorf("config: invalid MAESGATE_AUTO_RESTART_ON_VERSION_DRIFT %q: %w", v, err)
 		}
 		cfg.AutoRestartOnVersionDrift = b
 	}
-	if err := envInt("TASKHUB_WATCHDOG_TICK_MS", &cfg.Watchdog.TickMS); err != nil {
+	if err := envInt("MAESGATE_WATCHDOG_TICK_MS", &cfg.Watchdog.TickMS); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_IDLE_GRACE_MS", &cfg.Watchdog.IdleGraceMS); err != nil {
+	if err := envInt("MAESGATE_IDLE_GRACE_MS", &cfg.Watchdog.IdleGraceMS); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_NUDGE_COOLDOWN_MS", &cfg.Watchdog.NudgeCooldownMS); err != nil {
+	if err := envInt("MAESGATE_NUDGE_COOLDOWN_MS", &cfg.Watchdog.NudgeCooldownMS); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_MAX_AUTO_NUDGES", &cfg.Watchdog.MaxAutoNudges); err != nil {
+	if err := envInt("MAESGATE_MAX_AUTO_NUDGES", &cfg.Watchdog.MaxAutoNudges); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_BRIDGE_SILENCE_MS", &cfg.Watchdog.BridgeSilenceMS); err != nil {
+	if err := envInt("MAESGATE_BRIDGE_SILENCE_MS", &cfg.Watchdog.BridgeSilenceMS); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_RUNNING_STALL_MS", &cfg.Watchdog.RunningStallMS); err != nil {
+	if err := envInt("MAESGATE_RUNNING_STALL_MS", &cfg.Watchdog.RunningStallMS); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_HELPER_CLAIM_TIMEOUT_MS", &cfg.Helper.ClaimTimeoutMS); err != nil {
+	if err := envInt("MAESGATE_HELPER_CLAIM_TIMEOUT_MS", &cfg.Helper.ClaimTimeoutMS); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_HELPER_MAX_CONCURRENCY", &cfg.Helper.MaxConcurrency); err != nil {
+	if err := envInt("MAESGATE_HELPER_MAX_CONCURRENCY", &cfg.Helper.MaxConcurrency); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_HELPER_ARTIFACT_RETENTION_DAYS", &cfg.Helper.ArtifactRetentionDays); err != nil {
+	if err := envInt("MAESGATE_HELPER_ARTIFACT_RETENTION_DAYS", &cfg.Helper.ArtifactRetentionDays); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_HELPER_ARTIFACT_MAX_KEEP", &cfg.Helper.ArtifactMaxKeep); err != nil {
+	if err := envInt("MAESGATE_HELPER_ARTIFACT_MAX_KEEP", &cfg.Helper.ArtifactMaxKeep); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_LOG_MAX_SIZE_MB", &cfg.Log.MaxSizeMB); err != nil {
+	if err := envInt("MAESGATE_LOG_MAX_SIZE_MB", &cfg.Log.MaxSizeMB); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_LOG_MAX_BACKUPS", &cfg.Log.MaxBackups); err != nil {
+	if err := envInt("MAESGATE_LOG_MAX_BACKUPS", &cfg.Log.MaxBackups); err != nil {
 		return err
 	}
-	if err := envInt("TASKHUB_EVENT_RETENTION_DAYS", &cfg.Retention.EventRetentionDays); err != nil {
+	if err := envInt("MAESGATE_EVENT_RETENTION_DAYS", &cfg.Retention.EventRetentionDays); err != nil {
 		return err
 	}
 	return nil

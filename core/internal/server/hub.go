@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/daemon"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/daemon"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 const (
@@ -333,7 +333,7 @@ func (s *Server) maybeWake(ctx context.Context, ev model.Event) {
 // publishWake 向 launcher 与 ui 主题推送一条 wake_session。
 func (s *Server) publishWake(task *model.Task, status string, seq int64) {
 	s.publishWakeWithMessage(task, status, seq,
-		fmt.Sprintf("[%s] 状态已变为 %s，请执行 taskhub watch %s --since-seq %d 继续处理（任务组 %s）。",
+		fmt.Sprintf("[%s] 状态已变为 %s，请执行 maesgate watch %s --since-seq %d 继续处理（任务组 %s）。",
 			task.TaskID, status, task.TaskID, seq, task.GroupID))
 }
 
@@ -411,7 +411,7 @@ func (s *Server) registerObserver(ctx context.Context, taskID string, r *http.Re
 	if err != nil {
 		return "", err
 	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Taskhub-Pid")))
+	pid, _ := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Maesgate-Pid")))
 	obs := model.Observer{
 		ObserverID: id,
 		TaskID:     taskID,

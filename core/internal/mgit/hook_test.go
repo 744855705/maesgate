@@ -95,12 +95,12 @@ func TestValidateRefUpdate(t *testing.T) {
 		},
 		{
 			name:    "malformed task ref with extra segment",
-			in:      RefUpdateInput{Ref: "refs/heads/taskhub/G1/task/T1/extra", NewSHA: sha, GroupID: "G1", TaskID: "T1"},
+			in:      RefUpdateInput{Ref: "refs/heads/maesgate/G1/task/T1/extra", NewSHA: sha, GroupID: "G1", TaskID: "T1"},
 			wantErr: ErrRefNotAllowed,
 		},
 		{
 			name:    "traversal ref rejected as invalid",
-			in:      RefUpdateInput{Ref: "refs/heads/taskhub/G1/../G1/task/T1", NewSHA: sha, GroupID: "G1", TaskID: "T1"},
+			in:      RefUpdateInput{Ref: "refs/heads/maesgate/G1/../G1/task/T1", NewSHA: sha, GroupID: "G1", TaskID: "T1"},
 			wantErr: ErrInvalidRef,
 		},
 		{
@@ -131,10 +131,10 @@ func TestValidateRefUpdate(t *testing.T) {
 
 func TestRefHelpers(t *testing.T) {
 	taskRef := TaskBranchRef("G261229-002", "G261229-002-T02")
-	if taskRef != "refs/heads/taskhub/G261229-002/task/G261229-002-T02" {
+	if taskRef != "refs/heads/maesgate/G261229-002/task/G261229-002-T02" {
 		t.Fatalf("TaskBranchRef = %q", taskRef)
 	}
-	if base := GroupBaseRef("G261229-002"); base != "refs/heads/taskhub/G261229-002/base" {
+	if base := GroupBaseRef("G261229-002"); base != "refs/heads/maesgate/G261229-002/base" {
 		t.Fatalf("GroupBaseRef = %q", base)
 	}
 	if !AllowedTaskRef(taskRef, "G261229-002", "G261229-002-T02") {
@@ -143,7 +143,7 @@ func TestRefHelpers(t *testing.T) {
 	if AllowedTaskRef(taskRef, "G261229-002", "other") {
 		t.Fatalf("AllowedTaskRef accepted another task")
 	}
-	if AllowedTaskRef("refs/heads/taskhub/G1/base", "G1", "") {
+	if AllowedTaskRef("refs/heads/maesgate/G1/base", "G1", "") {
 		t.Fatalf("AllowedTaskRef accepted a base ref")
 	}
 	if AllowedTaskRef("refs/heads/main", "G1", "T1") {
@@ -154,10 +154,10 @@ func TestRefHelpers(t *testing.T) {
 	if !ok || group != "G261229-002" || task != "G261229-002-T02" {
 		t.Fatalf("ParseTaskRef(%q) = %q, %q, %v", taskRef, group, task, ok)
 	}
-	if _, _, ok := ParseTaskRef("refs/heads/taskhub/G1/task/"); ok {
+	if _, _, ok := ParseTaskRef("refs/heads/maesgate/G1/task/"); ok {
 		t.Fatalf("ParseTaskRef accepted an empty task id")
 	}
-	if g, ok := ParseBaseRef("refs/heads/taskhub/G1/base"); !ok || g != "G1" {
+	if g, ok := ParseBaseRef("refs/heads/maesgate/G1/base"); !ok || g != "G1" {
 		t.Fatalf("ParseBaseRef = %q, %v", g, ok)
 	}
 	if _, ok := ParseBaseRef(taskRef); ok {

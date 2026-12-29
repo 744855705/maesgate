@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/agentcli"
 )
 
 func setupWorkspaceRepo(t *testing.T, name string) (repo, baseCommit string) {
@@ -42,10 +42,10 @@ func TestLocalGitZeroIntrusionRegression(t *testing.T) {
 	repo, baseCommit := setupWorkspaceRepo(t, "workspace")
 	hubParent, hub := newBareHub(t)
 
-	baseBranch := "taskhub/G261229-002/base"
+	baseBranch := "maesgate/G261229-002/base"
 	taskID := "G261229-002-T03"
-	expectedBranch := "taskhub/G261229-002/task/G261229-002-T03"
-	token := "thn_secret-token-for-test"
+	expectedBranch := "maesgate/G261229-002/task/G261229-002-T03"
+	token := "mgn_secret-token-for-test"
 
 	before := takeRepoSnapshot(t, repo)
 	if _, err := agentcli.CreateTaskWorktree(ctx, repo, "../evil", baseBranch, baseCommit); !errors.Is(err, agentcli.ErrInvalidWorktree) {
@@ -133,11 +133,11 @@ func TestCreateMergeWorktreeAndDualCleanup(t *testing.T) {
 	repo, baseCommit := setupWorkspaceRepo(t, "merge-workspace")
 	hubParent, hub := newBareHub(t)
 
-	baseBranch := "taskhub/G261229-002/base"
+	baseBranch := "maesgate/G261229-002/base"
 	taskID := "G261229-002-T03"
-	taskBranch := "taskhub/G261229-002/task/" + taskID
+	taskBranch := "maesgate/G261229-002/task/" + taskID
 	mergeTaskID := "M001"
-	mergeBranch := "taskhub/merge/" + mergeTaskID
+	mergeBranch := "maesgate/merge/" + mergeTaskID
 	remoteBaseRef := "refs/heads/" + baseBranch
 
 	before := takeRepoSnapshot(t, repo)
@@ -165,7 +165,7 @@ func TestCreateMergeWorktreeAndDualCleanup(t *testing.T) {
 	if got := readTestFile(t, filepath.Join(mergeWt, "feature.txt")); got != "feature\n" {
 		t.Fatalf("merged feature content = %q", got)
 	}
-	if err := agentcli.PushExplicitRef(ctx, repo, hub, "thn_merge-token", "refs/heads/"+mergeBranch, remoteBaseRef); err != nil {
+	if err := agentcli.PushExplicitRef(ctx, repo, hub, "mgn_merge-token", "refs/heads/"+mergeBranch, remoteBaseRef); err != nil {
 		t.Fatalf("push merged base: %v", err)
 	}
 	if pushed := runGit(t, hubParent, "--git-dir", hub, "rev-parse", remoteBaseRef); pushed != mergedHead {

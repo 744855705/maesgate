@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/agentcli"
 )
 
 func TestSafeMergeJSONMCPConfig(t *testing.T) {
@@ -19,9 +19,9 @@ func TestSafeMergeJSONMCPConfig(t *testing.T) {
   "nested": {"count": 2}
 }`
 	writeTestFile(t, path, existing, 0o640)
-	entry := map[string]any{"command": "taskhub-agent", "args": []string{"mcp"}}
+	entry := map[string]any{"command": "maesgate-agent", "args": []string{"mcp"}}
 
-	if err := agentcli.SafeMergeJSONMCPConfig(path, "taskhub", entry); err != nil {
+	if err := agentcli.SafeMergeJSONMCPConfig(path, "maesgate", entry); err != nil {
 		t.Fatalf("SafeMergeJSONMCPConfig: %v", err)
 	}
 	var document map[string]any
@@ -51,34 +51,34 @@ func TestSafeMergeJSONMCPConfig(t *testing.T) {
 	if !ok || otherEnv["A"] != "1" {
 		t.Fatalf("unrelated env changed: %#v", other["env"])
 	}
-	taskhub, ok := servers["taskhub"].(map[string]any)
+	maesgate, ok := servers["maesgate"].(map[string]any)
 	if !ok {
-		t.Fatalf("taskhub entry missing: %#v", servers["taskhub"])
+		t.Fatalf("maesgate entry missing: %#v", servers["maesgate"])
 	}
-	if taskhub["command"] != "taskhub-agent" {
-		t.Fatalf("taskhub command = %v", taskhub["command"])
+	if maesgate["command"] != "maesgate-agent" {
+		t.Fatalf("maesgate command = %v", maesgate["command"])
 	}
-	taskhubArgs, ok := taskhub["args"].([]any)
-	if !ok || len(taskhubArgs) != 1 || taskhubArgs[0] != "mcp" {
-		t.Fatalf("taskhub args = %#v", taskhub["args"])
+	maesgateArgs, ok := maesgate["args"].([]any)
+	if !ok || len(maesgateArgs) != 1 || maesgateArgs[0] != "mcp" {
+		t.Fatalf("maesgate args = %#v", maesgate["args"])
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
 		t.Fatalf("existing config permissions not preserved: %+v err=%v", info, err)
 	}
 
 	firstBytes := readTestFile(t, path)
-	if err := agentcli.SafeMergeJSONMCPConfig(path, "taskhub", entry); err != nil {
+	if err := agentcli.SafeMergeJSONMCPConfig(path, "maesgate", entry); err != nil {
 		t.Fatalf("second SafeMergeJSONMCPConfig: %v", err)
 	}
 	if got := readTestFile(t, path); got != firstBytes {
 		t.Fatalf("merge is not idempotent:\n%s\n---\n%s", firstBytes, got)
 	}
 
-	if err := agentcli.SafeMergeJSONMCPConfig(path, "taskhub", map[string]any{
-		"command": "taskhub-agent",
+	if err := agentcli.SafeMergeJSONMCPConfig(path, "maesgate", map[string]any{
+		"command": "maesgate-agent",
 		"args":    []string{"mcp", "--hub", "local"},
 	}); err != nil {
-		t.Fatalf("update taskhub entry: %v", err)
+		t.Fatalf("update maesgate entry: %v", err)
 	}
 	if err := unmarshalJSON(readTestFile(t, path), &document); err != nil {
 		t.Fatalf("parse updated config: %v", err)
@@ -87,9 +87,9 @@ func TestSafeMergeJSONMCPConfig(t *testing.T) {
 	if otherAfter := servers["other"].(map[string]any); otherAfter["command"] != "other-mcp" {
 		t.Fatalf("unrelated entry changed after update: %#v", otherAfter)
 	}
-	updatedArgs := servers["taskhub"].(map[string]any)["args"].([]any)
+	updatedArgs := servers["maesgate"].(map[string]any)["args"].([]any)
 	if len(updatedArgs) != 3 || updatedArgs[1] != "--hub" || updatedArgs[2] != "local" {
-		t.Fatalf("taskhub entry not updated: %#v", updatedArgs)
+		t.Fatalf("maesgate entry not updated: %#v", updatedArgs)
 	}
 	if document["theme"] != "dark" {
 		t.Fatalf("theme key lost after update: %v", document["theme"])
@@ -97,7 +97,7 @@ func TestSafeMergeJSONMCPConfig(t *testing.T) {
 
 	// Missing config file is created with restrictive permissions.
 	newPath := filepath.Join(t.TempDir(), "new", "mcp.json")
-	if err := agentcli.SafeMergeJSONMCPConfig(newPath, "taskhub", entry); err != nil {
+	if err := agentcli.SafeMergeJSONMCPConfig(newPath, "maesgate", entry); err != nil {
 		t.Fatalf("create new config: %v", err)
 	}
 	if info, err := os.Stat(newPath); err != nil || info.Mode().Perm() != 0o600 {
@@ -107,14 +107,14 @@ func TestSafeMergeJSONMCPConfig(t *testing.T) {
 	if err := unmarshalJSON(readTestFile(t, newPath), &created); err != nil {
 		t.Fatalf("parse created config: %v", err)
 	}
-	if _, ok := created["mcpServers"].(map[string]any)["taskhub"]; !ok {
-		t.Fatalf("created config missing taskhub entry: %#v", created)
+	if _, ok := created["mcpServers"].(map[string]any)["maesgate"]; !ok {
+		t.Fatalf("created config missing maesgate entry: %#v", created)
 	}
 
 	// mcpServers: null is tolerated and replaced by an object.
 	nullPath := filepath.Join(t.TempDir(), "null-servers.json")
 	writeTestFile(t, nullPath, `{"mcpServers": null, "keep": true}`, 0o644)
-	if err := agentcli.SafeMergeJSONMCPConfig(nullPath, "taskhub", entry); err != nil {
+	if err := agentcli.SafeMergeJSONMCPConfig(nullPath, "maesgate", entry); err != nil {
 		t.Fatalf("merge with null mcpServers: %v", err)
 	}
 	var nullDoc map[string]any
@@ -124,8 +124,8 @@ func TestSafeMergeJSONMCPConfig(t *testing.T) {
 	if nullDoc["keep"] != true {
 		t.Fatalf("keep key lost: %#v", nullDoc)
 	}
-	if _, ok := nullDoc["mcpServers"].(map[string]any)["taskhub"]; !ok {
-		t.Fatalf("taskhub entry missing after null merge: %#v", nullDoc)
+	if _, ok := nullDoc["mcpServers"].(map[string]any)["maesgate"]; !ok {
+		t.Fatalf("maesgate entry missing after null merge: %#v", nullDoc)
 	}
 
 	// Bad samples: malformed/unsupported configs must fail without rewriting.
@@ -141,7 +141,7 @@ func TestSafeMergeJSONMCPConfig(t *testing.T) {
 	for _, tc := range badCases {
 		badPath := filepath.Join(t.TempDir(), "bad.json")
 		writeTestFile(t, badPath, tc.content, 0o644)
-		err := agentcli.SafeMergeJSONMCPConfig(badPath, "taskhub", entry)
+		err := agentcli.SafeMergeJSONMCPConfig(badPath, "maesgate", entry)
 		if !errors.Is(err, agentcli.ErrInvalidMCPConfig) {
 			t.Errorf("%s: error = %v, want ErrInvalidMCPConfig", tc.name, err)
 			continue
@@ -150,13 +150,13 @@ func TestSafeMergeJSONMCPConfig(t *testing.T) {
 			t.Errorf("%s: config was modified despite error: %q", tc.name, got)
 		}
 	}
-	if err := agentcli.SafeMergeJSONMCPConfig("", "taskhub", entry); !errors.Is(err, agentcli.ErrInvalidMCPConfig) {
+	if err := agentcli.SafeMergeJSONMCPConfig("", "maesgate", entry); !errors.Is(err, agentcli.ErrInvalidMCPConfig) {
 		t.Fatalf("empty config path = %v, want ErrInvalidMCPConfig", err)
 	}
 	if err := agentcli.SafeMergeJSONMCPConfig(path, "  ", entry); !errors.Is(err, agentcli.ErrInvalidMCPConfig) {
 		t.Fatalf("empty server name = %v, want ErrInvalidMCPConfig", err)
 	}
-	if err := agentcli.SafeMergeJSONMCPConfig(path, "taskhub", nil); !errors.Is(err, agentcli.ErrInvalidMCPConfig) {
+	if err := agentcli.SafeMergeJSONMCPConfig(path, "maesgate", nil); !errors.Is(err, agentcli.ErrInvalidMCPConfig) {
 		t.Fatalf("nil entry = %v, want ErrInvalidMCPConfig", err)
 	}
 }

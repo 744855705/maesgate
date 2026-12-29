@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/dag"
-	"github.com/744855705/agent-taskhub/core/internal/model"
-	"github.com/744855705/agent-taskhub/core/internal/notify"
+	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/notify"
 )
 
 // 固定梯度：1m → 5m → 10m → 15m → 30m → 60m（测试可通过 Options.RecoveryIntervals 注入短周期）。
@@ -321,7 +321,7 @@ func (s *Server) failRecoveryAttempt(ctx context.Context, rec *dag.GroupRecovery
 		}
 		s.publishNewEvents(ctx)
 		s.notifyEvent(ctx, notify.EventEscalated, rec.GroupID, "", fmt.Sprintf("⛔ 组级梯度恢复 6 档耗尽：任务组 %s 全线暂停", rec.GroupID),
-			fmt.Sprintf("最后一档 %s 执行后仍失败，已停止定时重试，本组后续任务派发已阻塞，等待人工在架构师对话中手动恢复（taskhub intervene）。", label))
+			fmt.Sprintf("最后一档 %s 执行后仍失败，已停止定时重试，本组后续任务派发已阻塞，等待人工在架构师对话中手动恢复（maesgate intervene）。", label))
 		return
 	}
 	nextTier := tier + 1
@@ -515,7 +515,7 @@ func (s *Server) pauseGroupForQuota(ctx context.Context, task *model.Task, reaso
 	if created || !already {
 		s.notifyEvent(ctx, notify.EventEscalated, task.GroupID, task.TaskID,
 			fmt.Sprintf("💳 额度/配额耗尽：任务组 %s 已暂停待人工", task.GroupID),
-			fmt.Sprintf("故障任务：%s\n原因：%s\n系统不会擅自切换模型或供应商；已阻塞本组未开启的后续任务。\n请人工在架构师对话中使用 taskhub intervene 指定 reassign（换模型/供应商）或 resume 恢复。", task.TaskID, trimmedReason))
+			fmt.Sprintf("故障任务：%s\n原因：%s\n系统不会擅自切换模型或供应商；已阻塞本组未开启的后续任务。\n请人工在架构师对话中使用 maesgate intervene 指定 reassign（换模型/供应商）或 resume 恢复。", task.TaskID, trimmedReason))
 	}
 	return rec, nil
 }

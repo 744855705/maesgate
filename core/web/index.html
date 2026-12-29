@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <link rel="icon" href="data:,">
-  <title>TaskHub 控制台</title>
+  <title>MaesGate 控制台</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/modules/dag_graph.js" defer></script>
   <script src="/modules/diff_viewer.js" defer></script>
@@ -17,9 +17,9 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true">TH</div>
+      <div class="brand-mark" aria-hidden="true">MG</div>
       <div>
-        <h1>TaskHub 本地控制台</h1>
+        <h1>MaesGate 控制台</h1>
         <p class="subtitle">多仓库任务全景 · 单向推送 · 容灾诊断</p>
       </div>
     </div>
@@ -161,7 +161,7 @@
         <span class="banner-icon" aria-hidden="true">📤</span>
         <div>
           <strong>纯单向出站推送（不接收、不响应任何手机端回复）</strong>
-          <p>企业微信群机器人（wecom-webhook）与智能机器人（wecom-aibot）仅用于 TaskHub 出站通知，页面不会发送任何回复，也不解析入站消息。</p>
+          <p>企业微信群机器人（wecom-webhook）与智能机器人（wecom-aibot）仅用于 MaesGate 出站通知，页面不会发送任何回复，也不解析入站消息。</p>
         </div>
       </div>
 
@@ -223,7 +223,7 @@
           </div>
           <div id="aibot-target-guide" class="manual-gate-banner hidden" role="status">
             <strong>⏳ 还差最后 1 步自动锁定默认会话（无需手填 DefaultTargets）</strong>
-            <p>企微扫码接口仅返回机器人凭据、不会返回您的账号 ID。请打开企业微信里该机器人的聊天窗口，<strong>随便发一条消息（例如 <code>hi</code>）</strong>——TaskHub 会自动记住该会话为默认推送目标（纯单向，不会回复），页面将在 2 秒内自动亮出目标 ID。</p>
+            <p>企微扫码接口仅返回机器人凭据、不会返回您的账号 ID。请打开企业微信里该机器人的聊天窗口，<strong>随便发一条消息（例如 <code>hi</code>）</strong>——MaesGate 会自动记住该会话为默认推送目标（纯单向，不会回复），页面将在 2 秒内自动亮出目标 ID。</p>
           </div>
           <div class="qr-panel">
             <div class="qr-actions">
@@ -426,8 +426,8 @@
       <section class="card helper-history-card">
         <div class="card-head">
           <div>
-            <h2>Helper 运行历史（按次经 TaskHub 派发）</h2>
-            <p class="muted">Helper 不保留全局/默认配置：每次调用前由架构师向用户确认在线执行器、模型与推理强度后经 TaskHub API 下发，全量留痕集中存放在服务端供下方复核</p>
+            <h2>Helper 运行历史（按次经 MaesGate 派发）</h2>
+            <p class="muted">Helper 不保留全局/默认配置：每次调用前由架构师向用户确认在线执行器、模型与推理强度后经 MaesGate API 下发，全量留痕集中存放在服务端供下方复核</p>
           </div>
           <button id="helper-runs-refresh" class="btn btn-ghost btn-sm" type="button">刷新历史</button>
         </div>
@@ -651,7 +651,7 @@
   <div id="admin-login-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admin-login-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 id="admin-login-title">TaskHub 管理员登录</h3>
+        <h3 id="admin-login-title">MaesGate 管理员登录</h3>
         <button id="admin-login-cancel" class="btn btn-ghost btn-sm hidden" type="button">取消</button>
       </div>
       <p id="admin-login-desc" class="muted">请使用唯一管理员账号 <code>admin</code> 登录控制台，登录后即可管理任务组并为接入的执行器与架构师节点授权。</p>

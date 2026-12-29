@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 func openV13Engine(t *testing.T) *Engine {
 	t.Helper()
-	store, err := db.Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	store, err := db.Open(filepath.Join(t.TempDir(), "maesgate.db"))
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

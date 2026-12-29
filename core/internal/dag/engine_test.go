@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/dag"
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // newEngine 建一个临时库并返回引擎；测试结束自动关闭。
 func newEngine(t *testing.T) (*db.Store, *dag.Engine) {
 	t.Helper()
-	store, err := db.Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	store, err := db.Open(filepath.Join(t.TempDir(), "maesgate.db"))
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestConcurrentReadWhileWriting(t *testing.T) {
 // TestRestartPersistenceRecovery 关闭再打开数据库后，组/任务/审批/事件全部可恢复。
 func TestRestartPersistenceRecovery(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "taskhub.db")
+	dbPath := filepath.Join(t.TempDir(), "maesgate.db")
 
 	store, err := db.Open(dbPath)
 	if err != nil {

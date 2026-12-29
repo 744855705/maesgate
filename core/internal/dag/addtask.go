@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // AddTask 在既有任务组下动态追加一个后置任务（渐进式派发/追加波次的核心原语）。

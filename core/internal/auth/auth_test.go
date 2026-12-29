@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/db"
 )
 
 func openTestService(t *testing.T) (*Service, *db.Store, string) {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "taskhub.db")
+	dbPath := filepath.Join(t.TempDir(), "maesgate.db")
 	store, err := db.Open(dbPath)
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
@@ -32,7 +32,7 @@ func TestAdminKeySessionAndNoPlaintextInDB(t *testing.T) {
 		t.Fatalf("expected ErrAdminNotInitialized, got %v", err)
 	}
 	adminKey, err := svc.InitAdminKey(ctx, "")
-	if err != nil || !strings.HasPrefix(adminKey, "tha_") {
+	if err != nil || !strings.HasPrefix(adminKey, "mga_") {
 		t.Fatalf("InitAdminKey = (%q, %v)", adminKey, err)
 	}
 	if _, err := svc.LoginAdmin(ctx, "wrong-key", time.Hour); err != ErrInvalidCredentials {
@@ -139,7 +139,7 @@ func TestNodeTokenApproveRotateRevokeAndPairingConcurrency(t *testing.T) {
 	// Merge grant concurrent single-use
 	if err := store.CreateMergeTask(ctx, db.MergeTask{
 		MergeTaskID: "mt-race", SourceTaskID: "T1", GroupID: "G1",
-		SourceTaskBranch: "taskhub/G1/task/T1", TargetBaseBranch: "main", TaskBaseCommit: "abc",
+		SourceTaskBranch: "maesgate/G1/task/T1", TargetBaseBranch: "main", TaskBaseCommit: "abc",
 	}); err != nil {
 		t.Fatalf("CreateMergeTask: %v", err)
 	}

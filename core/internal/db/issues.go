@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // issueColumns 固定 task_issues 的读取列顺序，供 scanIssue 与各查询共用。

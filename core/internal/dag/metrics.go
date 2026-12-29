@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // RecordTaskUsage 持久化正式任务累计 Token 用量。

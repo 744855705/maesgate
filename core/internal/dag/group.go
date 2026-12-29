@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // CreateGroup 注册任务组：校验 DAG → 写组与任务 → 追加 group_created 事件，全部在一个事务内。
@@ -62,7 +62,7 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 
 		branch := strings.TrimSpace(in.IntegrationBranch)
 		if branch == "" {
-			branch = "taskhub/" + groupID
+			branch = "maesgate/" + groupID
 		}
 		now := model.Now()
 		group = model.Group{

@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var root = (window.TaskHubModules = window.TaskHubModules || {});
+  var root = (window.MaesGateModules = window.MaesGateModules || {});
   var STATUS_LABELS = {
     staged: "已登记", blocked: "阻塞", ready: "就绪", planning: "规划中",
     pending_approval: "待审批", plan_rejected: "计划被驳回", approved: "已授权",

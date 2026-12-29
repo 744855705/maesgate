@@ -4,11 +4,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // architectHeader 是架构师身份声明头；未携带时保持 v1.x 全局兼容视角。
-const architectHeader = "X-Taskhub-Architect"
+const architectHeader = "X-Maesgate-Architect"
 
 // ArchitectAuthorizer 统一封装架构师身份归一化与任务组归属判定。
 type ArchitectAuthorizer interface {

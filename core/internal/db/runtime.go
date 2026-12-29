@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // runtimeStateColumns 固定 task_runtime_state 的读取列顺序，供 scan 与各查询共用。

@@ -43,21 +43,21 @@ func TestWaitHealthyTimesOut(t *testing.T) {
 	}
 }
 
-// TestExpandHomeAndHomeDir 覆盖 TASKHUB_HOME 解析口径。
+// TestExpandHomeAndHomeDir 覆盖 MAESGATE_HOME 解析口径。
 func TestExpandHomeAndHomeDir(t *testing.T) {
-	t.Setenv("TASKHUB_HOME", "~/custom-taskhub-home")
+	t.Setenv("MAESGATE_HOME", "~/custom-maesgate-home")
 	home := HomeDir()
-	if filepath.Base(home) != "custom-taskhub-home" {
+	if filepath.Base(home) != "custom-maesgate-home" {
 		t.Fatalf("unexpected home dir resolution: %s", home)
 	}
 	if !filepath.IsAbs(home) {
 		t.Fatalf("home dir should be absolute: %s", home)
 	}
-	t.Setenv("TASKHUB_ADDR", "127.0.0.1:7500")
+	t.Setenv("MAESGATE_ADDR", "127.0.0.1:7500")
 	if got := Addr(); got != "127.0.0.1:7500" {
-		t.Fatalf("Addr should honour TASKHUB_ADDR, got %s", got)
+		t.Fatalf("Addr should honour MAESGATE_ADDR, got %s", got)
 	}
-	t.Setenv("TASKHUB_URL", "http://127.0.0.1:7500/")
+	t.Setenv("MAESGATE_URL", "http://127.0.0.1:7500/")
 	if got := BaseURL(); got != "http://127.0.0.1:7500" {
 		t.Fatalf("BaseURL should trim the trailing slash, got %s", got)
 	}

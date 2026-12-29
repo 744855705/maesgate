@@ -3,7 +3,7 @@
 
   // 集群鉴权与节点管理面板：Admin Key 登录弹层、接入节点筛选、
   // 一键授权 / 一次性 Pairing Code / 轮换 / 吊销，全部复用宿主提供的 api() 与 CSRF 会话。
-  var root = (window.TaskHubModules = window.TaskHubModules || {});
+  var root = (window.MaesGateModules = window.MaesGateModules || {});
   var env = null;
   var auth = { initialized: true, authenticated: false, adminId: "admin", csrfToken: "" };
   var nodes = [];
@@ -106,12 +106,12 @@
     var isSetup = !auth.initialized;
     var titleEl = byId("admin-login-title");
     if (titleEl) {
-      titleEl.textContent = isSetup ? "首次初始化管理员密码" : "TaskHub 管理员登录";
+      titleEl.textContent = isSetup ? "首次初始化管理员密码" : "MaesGate 管理员登录";
     }
     var descEl = byId("admin-login-desc");
     if (descEl) {
       descEl.innerHTML = isSetup
-        ? "首次使用 TaskHub，请为唯一管理员账号 <code>admin</code> 设置登录密码（至少 6 位）；设置完成后自动登录，即可为接入的执行器与架构师授权。"
+        ? "首次使用 MaesGate，请为唯一管理员账号 <code>admin</code> 设置登录密码（至少 6 位）；设置完成后自动登录，即可为接入的执行器与架构师授权。"
         : "请使用唯一管理员账号 <code>admin</code> 登录控制台，登录后即可管理任务组并为接入的执行器与架构师节点授权。";
     }
     var confirmRow = byId("admin-confirm-row");
@@ -349,7 +349,7 @@
       return;
     }
     if (!nodes.length) {
-      box.innerHTML = '<p class="muted">没有匹配的接入节点。节点执行 <code>taskhub-agent</code> 注册后会出现在这里。</p>';
+      box.innerHTML = '<p class="muted">没有匹配的接入节点。节点执行 <code>maesgate-agent</code> 注册后会出现在这里。</p>';
       return;
     }
     var rows = nodes.map(function (node) {
@@ -460,7 +460,7 @@
           lastSecret = {
             title: "节点 " + nodeId + " 一次性 Pairing Code",
             value: String(paired.pairing_code),
-            hint: "过期时间：" + timeText(paired.expires_at) + "；请在 taskhub-agent 中兑换，仅显示一次。"
+            hint: "过期时间：" + timeText(paired.expires_at) + "；请在 maesgate-agent 中兑换，仅显示一次。"
           };
           renderSecret();
         }

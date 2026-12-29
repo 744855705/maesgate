@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/dag"
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // 消息投递渠道（/message 响应的 delivery_channel，同时作为审计口径）。
@@ -424,7 +424,7 @@ func architectDeliveryText(task *model.Task, issueIDs []string, message string, 
 		b.WriteString("已批准文件清单: （当前无已批准的施工范围）\n")
 	}
 	b.WriteString("授权边界：若本次调整仅涉及当前已批准清单内文件，可直接修改并更新主仓 delivery_report.md；" +
-		"若需改动清单外新文件，必须先补交 `taskhub submit-plan` 获批后再动手。\n\n")
+		"若需改动清单外新文件，必须先补交 `maesgate submit-plan` 获批后再动手。\n\n")
 	b.WriteString(message)
 	return b.String()
 }

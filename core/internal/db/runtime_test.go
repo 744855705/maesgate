@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // seedRuntimeTask 用最小 SQL 建组与任务，满足外键约束供运行态/问答表测试。
@@ -16,7 +16,7 @@ func seedRuntimeTask(t *testing.T, store *db.Store, groupID, taskID, status stri
 	t.Helper()
 	if _, err := store.DB().Exec(
 		`INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, status, dispatch_mode)
-		 VALUES (?, '/repo', 'base', ?, 't', 'running', 'gated')`, groupID, "taskhub/"+groupID); err != nil {
+		 VALUES (?, '/repo', 'base', ?, 't', 'running', 'gated')`, groupID, "maesgate/"+groupID); err != nil {
 		t.Fatalf("insert group: %v", err)
 	}
 	if _, err := store.DB().Exec(
@@ -29,7 +29,7 @@ func seedRuntimeTask(t *testing.T, store *db.Store, groupID, taskID, status stri
 // TestRuntimeStateSchemaAndPersistence 校验两表幂等建表、运行态 CRUD 与重开持久化。
 func TestRuntimeStateSchemaAndPersistence(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "taskhub.db")
+	path := filepath.Join(t.TempDir(), "maesgate.db")
 	store, err := db.Open(path)
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)

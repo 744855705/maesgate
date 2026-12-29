@@ -1,149 +1,160 @@
-# TaskHub / TaskHub-Agent 自动化安装执行指南（Agent 专用）
+# MaesGate 自动化安装指南（AI Agent & 人类通用）
 
-> **适用对象**：架构师/执行器智能体（AI Agent），用于读取后直接、确定性地完成 TaskHub 服务端或各宿主插件包的安装、升级、注册与连通性验证。  
-> **分发要求**：本文件（或精简裁剪版 `INSTALL_FOR_AGENT.md`）会随每个发布压缩包一并打包在压缩包根目录中。
-
----
-
-## 0. 执行红线（Agent 必须遵守）
-
-1. **禁止使用外部 shell 脚本**：所有安装、升级、注册、卸载操作一律通过包内自带的 `taskhub` 或 `taskhub-agent` 原生二进制命令执行。
-2. **禁止猜测关键参数**：若用户未明确指定安装角色（`architect` 或 `executor`）或目标 TaskHub 地址（URL），必须先向用户询问确认，禁止静默猜测。
-3. **禁止破坏已有配置**：升级 `taskhub-agent` 或新增宿主插件时，严禁删除、清空或覆盖已有 `hubs.json`、其他宿主插件目录及 `0600` 凭证文件。
-4. **禁止侵入用户 Git 仓库**：安装与配置全程不得修改任何本地仓库的 `.git/config`、`origin`、hooks 或全局 `insteadOf`。
-5. **必须执行安装后验证**：每一步完成后运行校验命令，并向用户回报实际安装路径、版本号与状态。
+> 适用对象：**空白环境全新安装**（若本机曾安装过旧版 TaskHub 1.x 或 TaskHub 2.0，请先按 [TASKHUB_UNINSTALL_GUIDE.md](./TASKHUB_UNINSTALL_GUIDE.md) 彻底卸载，再执行本指南）。
+> 架构原则：**服务端**（`maesgate`）与**节点端**（`maesgate-agent`）物理拆包；本地与远端走同一套认证与 API 链路；严禁调用任何外部 shell 安装脚本，所有安装动作均由原生二进制子命令完成。
 
 ---
 
-## 1. 第一步：识别当前压缩包类型与运行环境
+## 一、发布包清单
 
-在当前解压目录检查文件清单（如 `manifest.json` 及目录内可执行文件），确定包类型与平台：
+从发布目录（或 GitHub Release）按当前机器操作系统/架构（`linux-amd64` / `darwin-arm64` / `windows-amd64` 等）下载所需压缩包并先校验 `SHA256SUMS.txt`：
 
-| 识别特征 | 包类型 | 目标执行流程 |
+| 压缩包 | 安装机器 | 包含内容 |
 |---|---|---|
-| 目录包含 `taskhub` / `taskhub.exe`（且 `manifest.json` 中 `package_type: "server"`） | **TaskHub 中心服务端包** | 执行 **第 2 节** |
-| 目录包含 `taskhub-agent` / `taskhub-agent.exe` 与 `manifest.json`（`package_type: "plugin"`） | **宿主插件包**（Antigravity / DSH / Codex 等） | 执行 **第 3 节** |
+| `maesgate-server-<ver>-<os>-<arch>.*` | 中心服务端主机（仅需装一台） | `maesgate` 服务端二进制、`manifest.json`、`INSTALL_FOR_AGENT.md` |
+| `maesgate-plugin-antigravity-<ver>-<os>-<arch>.*` | Antigravity 架构师机器 | `maesgate-agent`、Antigravity 插件（`plugins/antigravity`）、MCP 配置清单 |
+| `maesgate-plugin-dsh-<ver>-<os>-<arch>.*` | DeepSeek Harness 执行器机器 | `maesgate-agent`、DSH 桥接插件与 Skill、profile 软链自动注册 |
+| `maesgate-plugin-codex-<ver>-<os>-<arch>.*` | Codex 执行器机器 | `maesgate-agent`、Codex 桥接插件、内置 `maesgate-executor-sdk` 与 Skill |
+| `maesgate-plugin-claude-code-<ver>-<os>-<arch>.*` | Claude Code 架构师机器 | `maesgate-agent`、Claude Code Skill 与 MCP 配置清单 |
 
-平台命令前缀说明：
-- **Linux / macOS**：使用 `./taskhub` 或 `./taskhub-agent`（若无执行权限，先执行 `chmod +x ./taskhub` 或 `chmod +x ./taskhub-agent`）。
-- **Windows (PowerShell / CMD)**：使用 `.\taskhub.exe` 或 `.\taskhub-agent.exe`。
+> 说明：若同一台机器同时运行多个宿主（例如同时装 Antigravity 架构师 + DSH/Codex 执行器），`maesgate-agent` 为系统级单份安装（`~/.local/bin/maesgate-agent`），重复安装不同宿主插件包会自动检测版本并幂等更新，各宿主凭据按 `agent_id` 独立隔离（`0600` 权限），互不干扰。
 
 ---
 
-## 2. 安装 TaskHub 中心服务端（`taskhub-server-*`）
+## 二、安装 MaesGate 服务端（中心主机）
 
-> 仅在充当 **TaskHub 中心主机** 的机器上执行；纯执行器/架构师机器**不要**执行本节。
+### 1. 解压并执行原生安装
 
-### 2.1 执行原生安装
-```text
+```bash
 # Linux / macOS
-./taskhub install
-
-# Windows
-.\taskhub.exe install
+mkdir -p /tmp/maesgate-server && tar -xzf maesgate-server-*.tar.gz -C /tmp/maesgate-server --strip-components=1
+cd /tmp/maesgate-server
+./maesgate install
 ```
-- 该命令自动将 `taskhub` 安装到标准用户/系统二进制目录并检查 `PATH`；若已安装旧版则原地无损升级（保留已有 SQLite 数据库与鉴权配置）。
 
-### 2.2 初始化管理员密钥（首次安装必须执行）
-```text
-taskhub auth init
+```powershell
+# Windows (PowerShell)
+Expand-Archive -Path maesgate-server-*.zip -DestinationPath $env:TEMP\maesgate-server -Force
+Set-Location (Get-ChildItem $env:TEMP\maesgate-server -Directory | Select-Object -First 1).FullName
+.\maesgate.exe install
 ```
-- 若本机已初始化过 `Admin Key`，请勿在未经用户确认的情况下重置。
 
-### 2.3 启动服务端并验证
-```text
-taskhub up
-taskhub status
-taskhub version
+### 2. 启动服务端并确认监听状态
+
+```bash
+maesgate up
+maesgate status
 ```
-- **验收**：确认服务已监听预期端口（本机默认 `127.0.0.1:7420`；若需局域网跨机访问，提醒用户配置 `--listen 0.0.0.0:7420`），向用户报告控制台访问地址（`http://127.0.0.1:<port>/` 或 `http://<主机IP>:<port>/`）与 `taskhub` 版本号。
+
+- 默认监听地址为 **`0.0.0.0:7420`**（同时支持本机与局域网/远端浏览器及节点接入；如需修改可通过 `MAESGATE_ADDR` 环境变量指定）。
+- 数据目录默认位于 `~/.maesgate/`（包含 `maesgate.db`、Managed Git 裸仓目录 `git/repos/`、Helper 留痕目录 `helper/runs/`）。
+
+### 3. 首次打开 Web 控制台设置唯一管理员密码
+
+1. 在本机或远端浏览器访问：`http://<中心机IP>:7420`（本机也可访问 `http://127.0.0.1:7420`）。
+2. 首次打开会自动弹出 **「首次初始化管理员密码」** 门禁：
+   - 用户名固定为唯一管理员 **`admin`**（不做多用户与菜单权限）；
+   - 输入 6 位以上密码并确认，点击 **「设置密码并登录」**。
+3. 初始化完成后自动进入控制台，后续每次从任意终端打开页面均需使用 `admin` + 密码登录。
 
 ---
 
-## 3. 安装宿主插件与 `taskhub-agent`（`taskhub-plugin-<host>-*`）
+## 三、安装节点插件（按宿主任选一个或多个）
 
-> 在 **架构师或执行器主机** 上执行；同一台机器支持先后安装多个不同宿主的插件包，彼此完全隔离。
+> AI Agent 执行规则：解压对应宿主的插件包后，进入解压根目录，**直接运行包内自带的 `./maesgate-agent install`**（不要手工复制文件或手工建软链）。
 
-### 3.1 读取包清单并确认参数
-1. 读取当前目录下的 `manifest.json`，提取 `host`（如 `antigravity`、`dsh`、`codex`、`claude-code`）及 `default_role`。
-2. 若用户未指定角色（`architect` 或 `executor`）且 `manifest.json` 未锁定唯一角色，向用户确认角色后再执行下一步。
+### 3.1 Antigravity（架构师）
 
-### 3.2 执行幂等安装 / 自动检测升级
-```text
-# Linux / macOS
-./taskhub-agent install --plugin . --role <architect|executor>
-
-# Windows
-.\taskhub-agent.exe install --plugin . --role <architect|executor>
+```bash
+mkdir -p /tmp/maesgate-antigravity && tar -xzf maesgate-plugin-antigravity-*.tar.gz -C /tmp/maesgate-antigravity --strip-components=1
+cd /tmp/maesgate-antigravity
+./maesgate-agent install --plugin . --role architect
 ```
-该命令内部自动完成以下全部逻辑（Agent 无需手动拷贝文件）：
-1. **检测本机 `taskhub-agent`**：
-   - 未安装 → 安装到标准目录（Linux/macOS `~/.local/bin/taskhub-agent`，Windows `%LOCALAPPDATA%\taskhub-agent\bin\taskhub-agent.exe`）并配置/提示 `PATH`；
-   - 已安装且旧版 → 原地原子升级，完整保留所有已有 Hub 列表、已注册身份与 `0600` 凭证；
-   - 已安装且同版或新版 → 跳过覆盖，不降级。
-2. **部署当前宿主插件与 MCP 入口**：仅写入 `manifest.json` 指定的宿主插件目录与配置目录（如 `~/.dsh/taskhub/`），并按清单安全接入 `taskhub-agent mcp`（不覆盖其他无关 MCP Server），不触碰其他宿主。
-3. **注册本机身份**：向 `taskhub-agent` 注册当前 `host + role` 身份。
 
-### 3.3 安装后验证
-```text
-taskhub-agent version
-taskhub-agent agents
+安装器自动完成：
+- 安装/更新 `~/.local/bin/maesgate-agent`；
+- 部署插件至 `~/.gemini/config/plugins/maesgate`；
+- 安全合并 `~/.gemini/settings.json` 中的 `maesgate` MCP 服务器条目；
+- 在 `~/.maesgate-agent/` 注册 `antigravity` 架构师身份。
+
+### 3.2 DeepSeek Harness / DSH（执行器）
+
+```bash
+mkdir -p /tmp/maesgate-dsh && tar -xzf maesgate-plugin-dsh-*.tar.gz -C /tmp/maesgate-dsh --strip-components=1
+cd /tmp/maesgate-dsh
+./maesgate-agent install --plugin . --role executor
 ```
-- **验收**：
-  - `taskhub-agent version` 输出的版本号 >= 包内版本；
-  - `taskhub-agent agents` 列表中已出现本次安装的 `host` 与 `role`（且同机原有其他已注册身份仍然完整存在）。
+
+安装器自动完成：
+- 安装/更新 `~/.local/bin/maesgate-agent`；
+- 部署 Skill 至 `~/.dsh/skills/maesgate`、桥接插件至 `~/.dsh/maesgate/dsh-maesgate-bridge`；
+- 自动向 `~/.dsh/profiles/web/package.json` 与 `~/.dsh/profiles/desktop/package.json` 写入 `dsh-maesgate-bridge` 依赖与 bundle；
+- **离线自动创建** `~/.dsh/profiles/<profile>/node_modules/dsh-maesgate-bridge` 本地软链（无需 `pnpm` 联网）；
+- 写入 `~/.dsh/maesgate/mcp.json` 并注册 `dsh` 执行器身份。
+- 安装后重启 DSH Web / Desktop 进程以加载桥接插件。
+
+### 3.3 Codex（执行器）
+
+```bash
+mkdir -p /tmp/maesgate-codex && tar -xzf maesgate-plugin-codex-*.tar.gz -C /tmp/maesgate-codex --strip-components=1
+cd /tmp/maesgate-codex
+./maesgate-agent install --plugin . --role executor
+```
+
+安装器自动完成：
+- 安装/更新 `~/.local/bin/maesgate-agent`；
+- 部署 Skill 至 `~/.codex/skills/maesgate-executor`；
+- 部署桥接至 `~/.codex/maesgate/codex-maesgate-bridge`，同时部署运行时依赖至 `~/.codex/packages/maesgate-executor-sdk`；
+- 自动建立 `~/.local/bin/codex-maesgate-bridge` 可执行软链；
+- 安全合并 `~/.codex/config.toml` 中的 `[mcp_servers.maesgate]`；
+- 注册 `codex` 执行器身份。
+
+### 3.4 Claude Code（架构师）
+
+```bash
+mkdir -p /tmp/maesgate-claude && tar -xzf maesgate-plugin-claude-code-*.tar.gz -C /tmp/maesgate-claude --strip-components=1
+cd /tmp/maesgate-claude
+./maesgate-agent install --plugin . --role architect
+```
+
+安装器自动完成：
+- 安装/更新 `~/.local/bin/maesgate-agent`；
+- 部署 Skill 至 `~/.claude/skills/maesgate`；
+- 安全合并 `~/.claude.json` 中的 `maesgate` MCP 服务器条目并注册 `claude-code` 架构师身份。
 
 ---
 
-## 4. 绑定 TaskHub 并完成授权（安装后可选继续执行）
+## 四、节点接入与管理员授权（一次性）
 
-若用户同时提供了目标 TaskHub URL（及可选的 `Pairing Code`），按以下顺序完成接入：
-
-1. **添加目标 Hub**（若该 URL 已存在则直接复用其 `alias`）：
-   ```text
-   taskhub-agent hub add <taskhub-url> --name <alias>
-   ```
-2. **完成节点鉴权（二选一）**：
-   - **用户提供了 Pairing Code（通道 B）**：
-     ```text
-     taskhub-agent hub pair <alias> --agent <agent-id> --code <pairing-code>
+1. **绑定中心服务端地址**：
+   - 架构师或执行器节点执行：
+     ```bash
+     maesgate-agent connect --url http://<中心机IP>:7420 --role <architect|executor>
      ```
-   - **用户选择在控制台一键授权（通道 A）**：
-     ```text
-     taskhub-agent hub wait-auth <alias> --agent <agent-id>
-     ```
-     同时提示用户在浏览器打开 `<taskhub-url>` 登录控制台并点击「一键授权」。
-3. **连通性与版本能力校验**：
-   ```text
-   taskhub-agent hub test <alias> --agent <agent-id>
-   ```
-4. **告知用户本机设置页入口**：
-   - 随时可运行 `taskhub-agent ui` 打开本机统一可视化设置页管理所有 Hub 与本机身份。
+   - 执行器桥接插件（DSH / Codex）启动后也会自动向 `POST /api/v1/nodes/hello` 报到，并在控制台显示为 **`🔒 未授权`**。
+2. **管理员一键授权**：
+   - 管理员登录 `http://<中心机IP>:7420`（用户名 `admin`）；
+   - 在顶部 **「节点与授权」** 页签（或看板执行器卡片的 **「未授权」** 标签）找到对应节点，点击 **「一键授权」**；
+   - 节点实时收到专属 `Node Token`（`mgn_...`）并以 `0600` 权限持久化至 `~/.maesgate-agent/credentials/`，自动变为在线状态。此后每次使用直接生效，无需重复授权。
 
 ---
 
-## 5. 卸载流程（仅在用户明确要求卸载时执行）
+## 五、安装后自检验收清单（AI Agent 必跑）
 
-- **卸载单个宿主插件**（不影响同机其他执行器/架构师）：
-  ```text
-  taskhub-agent uninstall --host <host>
-  ```
-- **彻底卸载 `taskhub-agent`**（仅当本机无其他已注册宿主时执行）：
-  ```text
-  taskhub-agent uninstall
-  ```
-- **卸载 TaskHub 中心服务端**：
-  ```text
-  taskhub uninstall
-  ```
+```bash
+# 1. 校验服务端（仅中心机）
+maesgate status
+# 期望：ok: true, running: true, addr: "0.0.0.0:7420"
 
----
+# 2. 校验节点端命令与已注册身份
+maesgate-agent --version
+maesgate-agent agents
 
-## 6. 常见异常与处理规则
+# 3. 若安装了 Codex 执行器，验证桥接零手工补链即可运行
+~/.local/bin/codex-maesgate-bridge --help
 
-| 异常现象 | Agent 处理动作 |
-|---|---|
-| 安装后直接调用 `taskhub` / `taskhub-agent` 提示 `command not found` | 检查标准安装目录是否在当前 Shell 的 `PATH` 中，使用绝对路径完成校验，并明确提示用户重启终端或将安装目录加入 `PATH`。 |
-| Linux/macOS 提示 `permission denied` | 对压缩包内二进制执行 `chmod +x` 后重试安装命令。 |
-| `taskhub-agent hub test` 报 `401 unauthorized` 或 `revoked` | 告知用户当前身份尚未授权或已被吊销，请管理员在控制台重新一键授权或生成新的 `Pairing Code`。 |
-| `taskhub-agent hub test` 报 `incompatible version` | 提示用户升级服务端或拉取新版插件压缩包重新运行 `install` 升级。 |
+# 4. 若安装了 DSH 执行器，验证 profile 本地软链就位
+ls -la ~/.dsh/profiles/*/node_modules/dsh-maesgate-bridge
+```
+
+全部命令退出码为 `0` 且输出符合预期，即表示 **MaesGate** 安装完成。

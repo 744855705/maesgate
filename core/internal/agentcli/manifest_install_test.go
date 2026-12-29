@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/agentcli"
 )
 
 func TestParseManifest(t *testing.T) {
 	serverJSON := `{
   "package_type": "server",
   "version": "1.2.3",
-  "files": ["taskhub", {"source": "web", "target": "web", "host": "dsh"}]
+  "files": ["maesgate", {"source": "web", "target": "web", "host": "dsh"}]
 }`
 	serverManifest, err := agentcli.ParseManifest([]byte(serverJSON))
 	if err != nil {
@@ -27,7 +27,7 @@ func TestParseManifest(t *testing.T) {
 	if len(serverManifest.Files) != 2 {
 		t.Fatalf("unexpected files %+v", serverManifest.Files)
 	}
-	if serverManifest.Files[0].Source != "taskhub" || serverManifest.Files[0].Target != "taskhub" {
+	if serverManifest.Files[0].Source != "maesgate" || serverManifest.Files[0].Target != "maesgate" {
 		t.Fatalf("string manifest file = %+v", serverManifest.Files[0])
 	}
 	if serverManifest.Files[1].Source != "web" || serverManifest.Files[1].Target != "web" || serverManifest.Files[1].Host != "dsh" {
@@ -41,8 +41,8 @@ func TestParseManifest(t *testing.T) {
   "default_role": "executor",
   "files": ["plugin"],
   "mcp_config": {
-    "server_name": "taskhub",
-    "entry": {"command": "taskhub-agent", "args": ["mcp"]}
+    "server_name": "maesgate",
+    "entry": {"command": "maesgate-agent", "args": ["mcp"]}
   }
 }`
 	pluginManifest, err := agentcli.ParseManifest([]byte(pluginJSON))
@@ -52,10 +52,10 @@ func TestParseManifest(t *testing.T) {
 	if pluginManifest.PackageType != "plugin" || pluginManifest.Host != "dsh" || pluginManifest.DefaultRole != "executor" {
 		t.Fatalf("unexpected plugin manifest %+v", pluginManifest)
 	}
-	if pluginManifest.MCPConfig == nil || pluginManifest.MCPConfig.ServerName != "taskhub" {
+	if pluginManifest.MCPConfig == nil || pluginManifest.MCPConfig.ServerName != "maesgate" {
 		t.Fatalf("unexpected mcp_config %+v", pluginManifest.MCPConfig)
 	}
-	if got, _ := pluginManifest.MCPConfig.Entry["command"].(string); got != "taskhub-agent" {
+	if got, _ := pluginManifest.MCPConfig.Entry["command"].(string); got != "maesgate-agent" {
 		t.Fatalf("mcp entry command = %v", pluginManifest.MCPConfig.Entry["command"])
 	}
 	args, ok := pluginManifest.MCPConfig.Entry["args"].([]any)
@@ -67,13 +67,13 @@ func TestParseManifest(t *testing.T) {
   "package_type": "plugin",
   "version": "1.0.0",
   "host": "dsh",
-  "mcp_config": {"command": "taskhub-agent", "args": ["mcp"]}
+  "mcp_config": {"command": "maesgate-agent", "args": ["mcp"]}
 }`
 	bareManifest, err := agentcli.ParseManifest([]byte(bareMCPJSON))
 	if err != nil {
 		t.Fatalf("ParseManifest bare mcp_config: %v", err)
 	}
-	if bareManifest.MCPConfig == nil || bareManifest.MCPConfig.ServerName != "taskhub" || bareManifest.MCPConfig.Entry["command"] != "taskhub-agent" {
+	if bareManifest.MCPConfig == nil || bareManifest.MCPConfig.ServerName != "maesgate" || bareManifest.MCPConfig.Entry["command"] != "maesgate-agent" {
 		t.Fatalf("bare mcp_config = %+v", bareManifest.MCPConfig)
 	}
 
@@ -163,18 +163,18 @@ func TestInstallBinaryIdempotent(t *testing.T) {
 		t.Fatalf("RegisterAgent: %v", err)
 	}
 	if _, err := store.SaveCredential(&agentcli.NodeCredential{
-		HubID: hub.HubID, AgentID: agent.AgentID, Role: "executor", Token: "thn_exec-token",
+		HubID: hub.HubID, AgentID: agent.AgentID, Role: "executor", Token: "mgn_exec-token",
 	}); err != nil {
 		t.Fatalf("SaveCredential: %v", err)
 	}
 	stateBefore := snapshotDir(t, store.StateDir())
 
 	srcDir := t.TempDir()
-	src2 := filepath.Join(srcDir, "taskhub-agent-2.0.0")
+	src2 := filepath.Join(srcDir, "maesgate-agent-2.0.0")
 	writeFakeBinary(t, src2, "2.0.0")
-	src3 := filepath.Join(srcDir, "taskhub-agent-3.0.0")
+	src3 := filepath.Join(srcDir, "maesgate-agent-3.0.0")
 	writeFakeBinary(t, src3, "3.0.0")
-	target := filepath.Join(t.TempDir(), "bin", "taskhub-agent")
+	target := filepath.Join(t.TempDir(), "bin", "maesgate-agent")
 
 	// 1. Not installed -> install.
 	result, err := agentcli.InstallBinaryIdempotent(src2, target, "2.0.0")

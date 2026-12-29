@@ -1,7 +1,7 @@
 /**
  * Cross-process E2E regression suite for multi-profile DeepSeek Harness bridges.
  *
- * Boots the real compiled taskhub binary, mounts two real DSH bridge instances with
+ * Boots the real compiled maesgate binary, mounts two real DSH bridge instances with
  * isolated temporary profile roots and mock llm services, and verifies profile-aware
  * registration, targeted launch routing, independent offline transitions and
  * reconnect hydration isolation. Uses Node built-ins only.
@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { apply } from '../plugins/dsh-taskhub-bridge/src/index.js';
+import { apply } from '../plugins/dsh-maesgate-bridge/src/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -44,16 +44,16 @@ let BIN_DIR = '';
 let BIN = '';
 
 before(() => {
-  BIN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'taskhub-multi-profile-e2e-bin-'));
-  BIN = path.join(BIN_DIR, process.platform === 'win32' ? 'taskhub.exe' : 'taskhub');
-  const result = spawnSync('go', ['build', '-o', BIN, './cmd/taskhub'], {
+  BIN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'maesgate-multi-profile-e2e-bin-'));
+  BIN = path.join(BIN_DIR, process.platform === 'win32' ? 'maesgate.exe' : 'maesgate');
+  const result = spawnSync('go', ['build', '-o', BIN, './cmd/maesgate'], {
     cwd: CORE,
     encoding: 'utf8',
     timeout: 240000,
   });
   if (result.error || result.status !== 0) {
     throw new Error(
-      'go build taskhub failed: '
+      'go build maesgate failed: '
         + (result.error ? result.error.message : '')
         + ' stdout: ' + (result.stdout || '')
         + ' stderr: ' + (result.stderr || ''),
@@ -149,14 +149,14 @@ function git(repoDir, args) {
 }
 
 function createTempRepo(ctx) {
-  const dir = ctx.tempDir('taskhub-multi-profile-repo-');
+  const dir = ctx.tempDir('maesgate-multi-profile-repo-');
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.gitignore'), '.tasks/');
   fs.writeFileSync(path.join(dir, 'README.md'), '# Multi-profile E2E repository');
   fs.writeFileSync(path.join(dir, 'src', 'sample.js'), 'export const answer = 42;');
   runSync('git', ['init', '-b', 'main'], { cwd: dir });
-  runSync('git', ['config', 'user.name', 'TaskHub E2E'], { cwd: dir });
-  runSync('git', ['config', 'user.email', 'taskhub-e2e@example.invalid'], { cwd: dir });
+  runSync('git', ['config', 'user.name', 'MaesGate E2E'], { cwd: dir });
+  runSync('git', ['config', 'user.email', 'maesgate-e2e@example.invalid'], { cwd: dir });
   runSync('git', ['add', '.'], { cwd: dir });
   runSync('git', ['commit', '-m', 'init multi-profile e2e repo'], { cwd: dir });
   return {
@@ -182,14 +182,14 @@ function getFreePort() {
 
 async function createServer(ctx) {
   const port = await getFreePort();
-  const homeDir = ctx.tempDir('taskhub-multi-profile-server-home-');
+  const homeDir = ctx.tempDir('maesgate-multi-profile-server-home-');
   const addr = '127.0.0.1:' + port;
   const baseUrl = 'http://' + addr;
   const env = Object.assign({}, process.env, {
-    TASKHUB_HOME: homeDir,
-    TASKHUB_ADDR: addr,
-    TASKHUB_URL: baseUrl,
-    TASKHUB_NO_AUTOSTART: '1',
+    MAESGATE_HOME: homeDir,
+    MAESGATE_ADDR: addr,
+    MAESGATE_URL: baseUrl,
+    MAESGATE_NO_AUTOSTART: '1',
   });
   const child = spawn(BIN, ['serve', '--addr', addr], {
     cwd: CORE,
@@ -219,12 +219,12 @@ async function createServer(ctx) {
       child.kill('SIGKILL');
       settled = await waitWithTimeout(exitPromise, 2000);
     }
-    if (!exited) throw new Error('taskhub serve did not exit after SIGKILL');
+    if (!exited) throw new Error('maesgate serve did not exit after SIGKILL');
   };
   ctx.defer(stop);
   await waitFor(async () => {
     if (exited) {
-      throw new Error('taskhub serve exited early ' + JSON.stringify(exitInfo) + ' stderr: ' + stderr);
+      throw new Error('maesgate serve exited early ' + JSON.stringify(exitInfo) + ' stderr: ' + stderr);
     }
     try {
       const response = await fetch(baseUrl + '/api/v1/health');
@@ -234,7 +234,7 @@ async function createServer(ctx) {
     } catch (err) {
       return false;
     }
-  }, { timeout: 15000, interval: 50, label: 'taskhub serve /api/v1/health' });
+  }, { timeout: 15000, interval: 50, label: 'maesgate serve /api/v1/health' });
   const architectToken = fs.readFileSync(path.join(homeDir, 'architect.token'), 'utf8').trim();
   const executorToken = fs.readFileSync(path.join(homeDir, 'executor.token'), 'utf8').trim();
   return {
@@ -243,7 +243,7 @@ async function createServer(ctx) {
     baseUrl,
     homeDir,
     env,
-    execEnv: Object.assign({}, env, { TASKHUB_ARCHITECT_ID: ARCHITECT }),
+    execEnv: Object.assign({}, env, { MAESGATE_ARCHITECT_ID: ARCHITECT }),
     architectToken,
     executorToken,
     stop,
@@ -297,7 +297,7 @@ function runCli(server, args, options = {}) {
 async function httpJson(server, method, pathname, options = {}) {
   const headers = { accept: 'application/json' };
   if (options.token !== null) headers.authorization = 'Bearer ' + (options.token || server.architectToken);
-  if (options.architect !== null) headers['x-taskhub-architect'] = options.architect || ARCHITECT;
+  if (options.architect !== null) headers['x-maesgate-architect'] = options.architect || ARCHITECT;
   if (options.body !== undefined) headers['content-type'] = 'application/json';
   const response = await fetch(server.baseUrl + pathname, {
     method,
@@ -585,7 +585,7 @@ test('two DSH profiles register concurrently, route targeted launches, go offlin
   const repo = createTempRepo(ctx);
   const server = await createServer(ctx);
 
-  const profileHome = ctx.tempDir('taskhub-multi-profile-profiles-');
+  const profileHome = ctx.tempDir('maesgate-multi-profile-profiles-');
   const neutralCwd = path.join(profileHome, 'runtime');
   fs.mkdirSync(neutralCwd, { recursive: true });
   const webProfileDir = writeProfileRoot(path.join(profileHome, '.dsh', 'profiles', 'web'), 'web');

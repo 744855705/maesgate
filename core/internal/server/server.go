@@ -1,4 +1,4 @@
-// Package server 组装 TaskHub 的本地 HTTP/SSE 控制面。
+// Package server 组装 MaesGate 的本地 HTTP/SSE 控制面。
 //
 // 职责边界：
 //   - 双 Token 角色鉴权（architect / executor 物理隔离，执行器访问写接口一律 403）；
@@ -23,21 +23,21 @@ import (
 	"sync"
 	"time"
 
-	clusterauth "github.com/744855705/agent-taskhub/core/internal/auth"
-	"github.com/744855705/agent-taskhub/core/internal/config"
-	"github.com/744855705/agent-taskhub/core/internal/daemon"
-	"github.com/744855705/agent-taskhub/core/internal/dag"
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
-	"github.com/744855705/agent-taskhub/core/internal/helper"
-	"github.com/744855705/agent-taskhub/core/internal/mgit"
-	"github.com/744855705/agent-taskhub/core/internal/model"
-	"github.com/744855705/agent-taskhub/core/internal/notify"
-	"github.com/744855705/agent-taskhub/core/web"
+	clusterauth "github.com/744855705/maesgate/core/internal/auth"
+	"github.com/744855705/maesgate/core/internal/config"
+	"github.com/744855705/maesgate/core/internal/daemon"
+	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/helper"
+	"github.com/744855705/maesgate/core/internal/mgit"
+	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/notify"
+	"github.com/744855705/maesgate/core/web"
 )
 
 const (
-	dbFileName      = "taskhub.db"
+	dbFileName      = "maesgate.db"
 	homeDirMode     = 0o700
 	maxRequestBody  = 1 << 20
 	shutdownTimeout = 5 * time.Second
@@ -56,7 +56,7 @@ type Options struct {
 	ArchitectToken string
 	ExecutorToken  string
 	Logger         *log.Logger
-	// v1.2 看门狗参数；0 值按 TASKHUB_* 环境变量再按默认值回退。
+	// v1.2 看门狗参数；0 值按 MAESGATE_* 环境变量再按默认值回退。
 	WatchdogTick         time.Duration
 	IdleGrace            time.Duration
 	NudgeCooldown        time.Duration
@@ -125,7 +125,7 @@ type Server struct {
 	recoveryClockMu   sync.RWMutex
 }
 
-// New 打开数据库并组装服务；homeDir 下同时落 taskhub.db 与 notifiers.json。
+// New 打开数据库并组装服务；homeDir 下同时落 maesgate.db 与 notifiers.json。
 func New(opts Options) (*Server, error) {
 	if strings.TrimSpace(opts.HomeDir) == "" {
 		return nil, errors.New("server: empty home dir")
@@ -153,7 +153,7 @@ func New(opts Options) (*Server, error) {
 	}
 	logger := opts.Logger
 	if logger == nil {
-		logger = log.New(os.Stderr, "taskhub: ", log.LstdFlags)
+		logger = log.New(os.Stderr, "maesgate: ", log.LstdFlags)
 	}
 	if strings.TrimSpace(opts.Version) == "" {
 		opts.Version = daemon.Version
@@ -195,9 +195,9 @@ func New(opts Options) (*Server, error) {
 	s.recoveryTick = opts.RecoveryTick
 	s.recoveryGrace = opts.RecoveryAttemptGrace
 	s.recoveryProbe = opts.RecoveryProbe
-	// 用真实 taskhub 二进制运行时让裸仓 hook 指向自身绝对路径，避免依赖 PATH；
-	// 测试二进制不满足命名条件，保留 mgit 默认的 "taskhub git hook pre-receive"。
-	if exe, exeErr := os.Executable(); exeErr == nil && isTaskhubExecutable(exe) {
+	// 用真实 maesgate 二进制运行时让裸仓 hook 指向自身绝对路径，避免依赖 PATH；
+	// 测试二进制不满足命名条件，保留 mgit 默认的 "maesgate git hook pre-receive"。
+	if exe, exeErr := os.Executable(); exeErr == nil && isMaesgateExecutable(exe) {
 		_ = s.mgitStore.SetHookCommand(exe, "git", "hook", "pre-receive")
 	}
 	s.authorizer = StrictOwnerAuthorizer{}
@@ -398,7 +398,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/tasks/{id}/diff", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleTaskDiff)))
 
 	// v2.2 Helper 打杂控制面：路由配置、同步运行、回调与留痕读取。
-	// Helper 控制面（无全局/默认路由配置：每次调用必须显式传入执行器/模型/推理强度，经 TaskHub 派发与留痕）。
+	// Helper 控制面（无全局/默认路由配置：每次调用必须显式传入执行器/模型/推理强度，经 MaesGate 派发与留痕）。
 	mux.HandleFunc("POST /api/v1/helper/runs", s.guard(roleArchitect, s.handleHelperCreateRun))
 	mux.HandleFunc("GET /api/v1/helper/runs", s.guardWithUICookie(roleAny, s.handleHelperListRuns))
 	mux.HandleFunc("GET /api/v1/helper/runs/{run_id}", s.guardWithUICookie(roleAny, s.handleHelperGetRun))

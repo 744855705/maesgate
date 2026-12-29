@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // PruneOptions 控制一次过期数据清理的判定窗口与是否演练。
@@ -65,7 +65,7 @@ func (s *Store) BackupTo(ctx context.Context, destPath string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("db: create backup parent dir %q: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".taskhub-backup-*")
+	tmp, err := os.CreateTemp(dir, ".maesgate-backup-*")
 	if err != nil {
 		return fmt.Errorf("db: create backup temp file: %w", err)
 	}

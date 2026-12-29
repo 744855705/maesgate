@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // sessionStateRequest 是 POST /api/v1/tasks/{id}/session-state 的请求体。

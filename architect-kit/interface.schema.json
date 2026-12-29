@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://taskhub.local/schemas/architect-client-adapter.schema.json",
-  "title": "TaskHub ArchitectClientAdapter",
-  "description": "统一架构师客户端适配器契约。每个客户端只需在 architect-kit/adapters/<id>.json 提供一份满足本 Schema 的声明，即可复用 architect-kit/core 的唯一核心协议，无需改动核心协议或 TaskHub 核心。",
+  "$id": "https://maesgate.local/schemas/architect-client-adapter.schema.json",
+  "title": "MaesGate ArchitectClientAdapter",
+  "description": "统一架构师客户端适配器契约。每个客户端只需在 architect-kit/adapters/<id>.json 提供一份满足本 Schema 的声明，即可复用 architect-kit/core 的唯一核心协议，无需改动核心协议或 MaesGate 核心。",
   "type": "object",
   "required": [
     "id",
@@ -26,7 +26,7 @@
     "architect_id": {
       "type": "string",
       "minLength": 1,
-      "description": "写入 owner_architect / --architect / TASKHUB_ARCHITECT_ID 的架构师身份；建组后永久锁定，不可跨架构师转移。"
+      "description": "写入 owner_architect / --architect / MAESGATE_ARCHITECT_ID 的架构师身份；建组后永久锁定，不可跨架构师转移。"
     },
     "event_loop_mode": {
       "type": "string",
@@ -34,7 +34,7 @@
         "async_background_watch",
         "sync_watch_or_pending_actions"
       ],
-      "description": "async_background_watch：后台 watch-group 自动唤醒；sync_watch_or_pending_actions：分段前台 watch-group + taskhub pending-actions 一键续办。"
+      "description": "async_background_watch：后台 watch-group 自动唤醒；sync_watch_or_pending_actions：分段前台 watch-group + maesgate pending-actions 一键续办。"
     },
     "skill_target": {
       "type": "object",
@@ -94,7 +94,7 @@
         "server_name": {
           "type": "string",
           "minLength": 1,
-          "description": "建议注册的 MCP server 名称（如 taskhub）。"
+          "description": "建议注册的 MCP server 名称（如 maesgate）。"
         },
         "format": {
           "type": "string",

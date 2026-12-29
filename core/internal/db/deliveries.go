@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // RecordDelivery 写入一条出站投递台账，并把台账裁剪到最近 maxDeliveries 条。

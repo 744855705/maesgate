@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/agentcli"
-	"github.com/744855705/agent-taskhub/core/internal/agentui"
+	"github.com/744855705/maesgate/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/agentui"
 )
 
 func newTestUI(t *testing.T) (*agentcli.Store, string) {

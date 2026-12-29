@@ -3,7 +3,7 @@
 ## 1. 身份传递（三选一，优先级从高到低）
 
 1. 命令级 `--architect <architect_id>`（任意子命令任意位置可带）；
-2. 环境变量 `TASKHUB_ARCHITECT_ID=<architect_id>`（推荐在会话开头 `export`）；
+2. 环境变量 `MAESGATE_ARCHITECT_ID=<architect_id>`（推荐在会话开头 `export`）；
 3. `group.json` 里的 `owner_architect`（仅 `create-group` 时可省略 flag 声明，服务端要求与调用身份一致）。
 
 ## 2. 归属锁定
@@ -14,7 +14,7 @@
 
 ## 3. 严禁接盘
 
-- TaskHub v2.0 明确**不提供跨架构师接盘/归属转移接口**；不要寻找、构造或建议绕过方案；
+- MaesGate v2.0 明确**不提供跨架构师接盘/归属转移接口**；不要寻找、构造或建议绕过方案；
 - 需要新架构师继续某任务组时，正确做法是由原架构师收口或由用户重新建组，而不是转移归属。
 
 ## 4. 历史兼容
@@ -24,5 +24,5 @@
 
 ## 5. 身份与凭据分离
 
-- `owner_architect` 是逻辑归属，不等于凭据：本机仍共用 `~/.taskhub/architect.token`；
+- `owner_architect` 是逻辑归属，不等于凭据：本机仍共用 `~/.maesgate/architect.token`；
 - 凭据不进版本库、不进日志、不回显；技能文本只写 `<architect_id>` 占位符。

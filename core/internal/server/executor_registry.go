@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // ExecutorRegistry 统一封装执行器注册、心跳续活、断连下线与在线查询。

@@ -20,7 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 const (
@@ -31,8 +31,8 @@ const (
 	maxCompactAnswerBytes   = 12 * 1024
 	maxAccessSummaryEntries = 30
 	promptExcerptBytes      = 512
-	envClaimTimeoutMS       = "TASKHUB_HELPER_CLAIM_TIMEOUT_MS"
-	envMaxConcurrency       = "TASKHUB_HELPER_MAX_CONCURRENCY"
+	envClaimTimeoutMS       = "MAESGATE_HELPER_CLAIM_TIMEOUT_MS"
+	envMaxConcurrency       = "MAESGATE_HELPER_MAX_CONCURRENCY"
 	dispatchTimeout         = 3 * time.Second
 	failurePersistTimeout   = 5 * time.Second
 
@@ -332,7 +332,7 @@ func (b *Broker) ReadArtifact(repoPath, relDir, relPath string) ([]byte, error) 
 }
 
 // Run 执行一次同步 Helper 调用：强制校验本次显式传入的执行器/模型/推理强度（绝不使用默认或持久化路由）、
-// 经 TaskHub 派发 SSE、等待认领与回传、落盘并返回紧凑结果。
+// 经 MaesGate 派发 SSE、等待认领与回传、落盘并返回紧凑结果。
 func (b *Broker) Run(ctx context.Context, architectID string, req model.HelperRunRequest) (*model.HelperRunResponse, error) {
 	if b == nil || b.store == nil || b.executors == nil || b.dispatcher == nil {
 		return nil, errors.New("helper: broker is not initialized")

@@ -14,8 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // fakeExecutors 是 ExecutorLookup 的测试替身。
@@ -129,7 +129,7 @@ type brokerFixture struct {
 
 func newBrokerFixture(t *testing.T, tweak func(*Options)) *brokerFixture {
 	t.Helper()
-	store, err := db.Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	store, err := db.Open(filepath.Join(t.TempDir(), "maesgate.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

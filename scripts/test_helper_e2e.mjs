@@ -1,8 +1,8 @@
 /**
  * Cross-process E2E regression suite for G261226-006 (Helper + cancelled terminal).
  *
- * Every test boots the real compiled taskhub binary (real HTTP/SSE/CLI/MCP), mounts
- * the real taskhub-executor-sdk createBridgeRuntime with the real DSHHelperExecutor
+ * Every test boots the real compiled maesgate binary (real HTTP/SSE/CLI/MCP), mounts
+ * the real maesgate-executor-sdk createBridgeRuntime with the real DSHHelperExecutor
  * or CodexHelperExecutor classes behind mock host transports, and uses isolated
  * temporary git repos / homes / loopback ports. No third-party dependencies.
  */
@@ -15,9 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createBridgeRuntime } from '../packages/taskhub-executor-sdk/src/index.js';
-import { DSHHelperExecutor } from '../plugins/dsh-taskhub-bridge/src/helper-executor.js';
-import { CodexHelperExecutor } from '../plugins/codex-taskhub-bridge/src/helper-executor.js';
+import { createBridgeRuntime } from '../packages/maesgate-executor-sdk/src/index.js';
+import { DSHHelperExecutor } from '../plugins/dsh-maesgate-bridge/src/helper-executor.js';
+import { CodexHelperExecutor } from '../plugins/codex-maesgate-bridge/src/helper-executor.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -44,16 +44,16 @@ let BIN_DIR = '';
 let BIN = '';
 
 before(() => {
-  BIN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'taskhub-e2e-bin-'));
-  BIN = path.join(BIN_DIR, process.platform === 'win32' ? 'taskhub.exe' : 'taskhub');
-  const result = spawnSync('go', ['build', '-o', BIN, './cmd/taskhub'], {
+  BIN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'maesgate-e2e-bin-'));
+  BIN = path.join(BIN_DIR, process.platform === 'win32' ? 'maesgate.exe' : 'maesgate');
+  const result = spawnSync('go', ['build', '-o', BIN, './cmd/maesgate'], {
     cwd: CORE,
     encoding: 'utf8',
     timeout: 240000,
   });
   if (result.error || result.status !== 0) {
     throw new Error(
-      'go build taskhub failed: '
+      'go build maesgate failed: '
         + (result.error ? result.error.message : '')
         + '\nstdout:\n' + (result.stdout || '')
         + '\nstderr:\n' + (result.stderr || ''),
@@ -154,7 +154,7 @@ function gitStatus(repoDir) {
 }
 
 function createTempRepo(ctx) {
-  const dir = ctx.tempDir('taskhub-e2e-repo-');
+  const dir = ctx.tempDir('maesgate-e2e-repo-');
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
@@ -167,8 +167,8 @@ function createTempRepo(ctx) {
   );
   fs.writeFileSync(path.join(dir, 'logs', 'error.log'), 'ERROR sample failure line\n');
   runSync('git', ['init', '-b', 'main'], { cwd: dir });
-  runSync('git', ['config', 'user.name', 'TaskHub E2E'], { cwd: dir });
-  runSync('git', ['config', 'user.email', 'taskhub-e2e@example.invalid'], { cwd: dir });
+  runSync('git', ['config', 'user.name', 'MaesGate E2E'], { cwd: dir });
+  runSync('git', ['config', 'user.email', 'maesgate-e2e@example.invalid'], { cwd: dir });
   runSync('git', ['add', '.'], { cwd: dir });
   runSync('git', ['commit', '-m', 'init e2e repo'], { cwd: dir });
   const headSha = git(dir, ['rev-parse', 'HEAD']);
@@ -192,14 +192,14 @@ function getFreePort() {
 
 async function createServer(ctx) {
   const port = await getFreePort();
-  const homeDir = ctx.tempDir('taskhub-e2e-home-');
+  const homeDir = ctx.tempDir('maesgate-e2e-home-');
   const addr = '127.0.0.1:' + port;
   const baseUrl = 'http://' + addr;
   const env = Object.assign({}, process.env, {
-    TASKHUB_HOME: homeDir,
-    TASKHUB_ADDR: addr,
-    TASKHUB_URL: baseUrl,
-    TASKHUB_NO_AUTOSTART: '1',
+    MAESGATE_HOME: homeDir,
+    MAESGATE_ADDR: addr,
+    MAESGATE_URL: baseUrl,
+    MAESGATE_NO_AUTOSTART: '1',
   });
   const child = spawn(BIN, ['serve', '--addr', addr], {
     cwd: CORE,
@@ -230,12 +230,12 @@ async function createServer(ctx) {
       settled = await waitWithTimeout(exitPromise, 2000);
     }
     if (!exited) {
-      throw new Error('taskhub serve did not exit after SIGKILL');
+      throw new Error('maesgate serve did not exit after SIGKILL');
     }
   };
   ctx.defer(stop);
   await waitFor(async () => {
-    if (exited) throw new Error('taskhub serve exited early ' + JSON.stringify(exitInfo) + ': ' + stderr);
+    if (exited) throw new Error('maesgate serve exited early ' + JSON.stringify(exitInfo) + ': ' + stderr);
     try {
       const res = await fetch(baseUrl + '/api/v1/health');
       if (!res.ok) return false;
@@ -244,10 +244,10 @@ async function createServer(ctx) {
     } catch (err) {
       return false;
     }
-  }, { timeout: 15000, interval: 50, label: 'taskhub serve health' });
+  }, { timeout: 15000, interval: 50, label: 'maesgate serve health' });
   const architectToken = fs.readFileSync(path.join(homeDir, 'architect.token'), 'utf8').trim();
   const executorToken = fs.readFileSync(path.join(homeDir, 'executor.token'), 'utf8').trim();
-  const execEnv = Object.assign({}, env, { TASKHUB_ARCHITECT_ID: ARCHITECT });
+  const execEnv = Object.assign({}, env, { MAESGATE_ARCHITECT_ID: ARCHITECT });
   return {
     port,
     addr,
@@ -296,7 +296,7 @@ function runCli(server, args, options = {}) {
       const result = { code: child.exitCode, signal: child.signalCode, stdout: out, stderr: err, json };
       if (!allowFailure && result.code !== 0) {
         reject(new Error(
-          'taskhub ' + args.join(' ') + ' exited ' + result.code
+          'maesgate ' + args.join(' ') + ' exited ' + result.code
             + (result.signal ? ' (' + result.signal + ')' : '')
             + '\nstdout:\n' + out + '\nstderr:\n' + err,
         ));
@@ -318,7 +318,7 @@ function runCli(server, args, options = {}) {
 function helperHeaders(server, architect, token) {
   const headers = { 'content-type': 'application/json', accept: 'application/json' };
   headers.authorization = 'Bearer ' + (token || server.architectToken);
-  if (architect) headers['x-taskhub-architect'] = architect;
+  if (architect) headers['x-maesgate-architect'] = architect;
   return headers;
 }
 
@@ -327,7 +327,7 @@ async function httpJson(server, method, pathname, options = {}) {
   const architect = options.architect === undefined ? ARCHITECT : options.architect;
   const headers = { accept: 'application/json' };
   if (token) headers.authorization = 'Bearer ' + token;
-  if (architect) headers['x-taskhub-architect'] = architect;
+  if (architect) headers['x-maesgate-architect'] = architect;
   if (options.body !== undefined) headers['content-type'] = 'application/json';
   const response = await fetch(server.baseUrl + pathname, {
     method,
@@ -432,7 +432,7 @@ async function startBridge(ctx, server, options) {
   });
   try {
     await waitFor(
-      () => logs.some((line) => line.includes('subscribed to TaskHub launcher stream')),
+      () => logs.some((line) => line.includes('subscribed to MaesGate launcher stream')),
       { timeout: 8000, interval: 20, label: options.adapter.id + ' launcher subscription' },
     );
   } catch (err) {
@@ -720,7 +720,7 @@ async function startCodexBridge(ctx, server, options = {}) {
 
 function startMcp(ctx, server, options = {}) {
   const architect = options.architect || ARCHITECT;
-  const env = Object.assign({}, server.env, { TASKHUB_ARCHITECT_ID: architect });
+  const env = Object.assign({}, server.env, { MAESGATE_ARCHITECT_ID: architect });
   const child = spawn(BIN, ['mcp', '--role', 'architect', '--architect', architect], {
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -808,7 +808,7 @@ function startMcp(ctx, server, options = {}) {
       child.kill('SIGKILL');
       settled = await waitWithTimeout(closePromise, 1000);
     }
-    if (settled.timedOut) throw new Error('taskhub mcp did not exit');
+    if (settled.timedOut) throw new Error('maesgate mcp did not exit');
   }
   ctx.defer(close);
   async function callTool(name, args) {
@@ -969,7 +969,7 @@ test('cancelled task converges group to abandoned terminal state and leaves acti
   const repo = createTempRepo(ctx);
   const server = await createServer(ctx);
   await registerExecutor(server, { executorId: 'dsh', displayName: 'DSH', kind: 'dsh', helper: false });
-  const groupDir = ctx.tempDir('taskhub-e2e-groups-');
+  const groupDir = ctx.tempDir('maesgate-e2e-groups-');
 
   const groupA = buildGroup(repo, {
     groupId: 'G261226-E901',
@@ -1152,7 +1152,7 @@ test('helper route isolation and helper_not_configured gate', async (t) => {
   assert.notEqual(unconfiguredArch.code, 0, 'route must be per-architect');
   assert.match(unconfiguredArch.stdout + unconfiguredArch.stderr, /helper_not_configured/);
 
-  const groupDir = ctx.tempDir('taskhub-e2e-groups-');
+  const groupDir = ctx.tempDir('maesgate-e2e-groups-');
   const groupId = 'G261226-E920';
   const taskId = groupId + '-T01';
   const formalGroup = buildGroup(repo, {
@@ -1186,7 +1186,7 @@ test('helper route isolation and helper_not_configured gate', async (t) => {
   assert.ok(allRoutes.body.routes.every((route) => route.executor_id === 'dsh'), 'formal routing must not leak into helper routes');
 });
 
-test('DSHHelperExecutor end-to-end via real taskhub serve + SDK + CLI for inspect/review/test/triage', async (t) => {
+test('DSHHelperExecutor end-to-end via real maesgate serve + SDK + CLI for inspect/review/test/triage', async (t) => {
   const ctx = createCleanup(t);
   const repo = createTempRepo(ctx);
   const server = await createServer(ctx);
@@ -1267,7 +1267,7 @@ test('DSHHelperExecutor end-to-end via real taskhub serve + SDK + CLI for inspec
   assert.equal(gitStatus(repo.dir), '', 'helper runs must keep the repo working tree clean');
 });
 
-test('CodexHelperExecutor end-to-end via real taskhub serve + SDK + MCP architect tools', async (t) => {
+test('CodexHelperExecutor end-to-end via real maesgate serve + SDK + MCP architect tools', async (t) => {
   const ctx = createCleanup(t);
   const repo = createTempRepo(ctx);
   const server = await createServer(ctx);
@@ -1277,7 +1277,7 @@ test('CodexHelperExecutor end-to-end via real taskhub serve + SDK + MCP architec
   const initialized = await mcp.request('initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},
-    clientInfo: { name: 'taskhub-helper-e2e', version: '1.0.0' },
+    clientInfo: { name: 'maesgate-helper-e2e', version: '1.0.0' },
   });
   assert.equal(initialized.role, 'architect');
   mcp.notify('notifications/initialized', {});
@@ -1385,7 +1385,7 @@ test('CodexHelperExecutor end-to-end via real taskhub serve + SDK + MCP architec
   }
   for (const call of turnStarts) {
     assert.equal(call.params.effort, 'low');
-    assert.ok(call.params.input[0].text.includes('TaskHub Helper'));
+    assert.ok(call.params.input[0].text.includes('MaesGate Helper'));
   }
   assert.equal(codex.adapterCalls.createSession.length, 0, 'helper threads must stay isolated from formal sessions');
 
@@ -1515,7 +1515,7 @@ test('Broker full artifact persistence, path traversal protection, git cleanline
   assert.equal(missingPath.status, 400, missingPath.text);
   assert.equal(missingPath.body.error.code, 'bad_request');
 
-  const secretDir = ctx.tempDir('taskhub-e2e-secret-');
+  const secretDir = ctx.tempDir('maesgate-e2e-secret-');
   const secretFile = path.join(secretDir, 'outside.txt');
   fs.writeFileSync(secretFile, 'TOP_SECRET_E2E_CONTENT\n');
   const traversalPaths = [

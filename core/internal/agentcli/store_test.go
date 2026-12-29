@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/agentcli"
 )
 
 func TestHubsCRUDAndDefault(t *testing.T) {
@@ -75,13 +75,13 @@ func TestHubsCRUDAndDefault(t *testing.T) {
 
 	updated, err := store.UpdateHub("remote", agentcli.HubUpdate{
 		Alias:  "lab",
-		URL:    "https://Example.COM:443/taskhub/",
+		URL:    "https://Example.COM:443/maesgate/",
 		Status: "authorized",
 	})
 	if err != nil {
 		t.Fatalf("UpdateHub: %v", err)
 	}
-	if updated.Alias != "lab" || updated.URL != "https://example.com/taskhub" || updated.Status != "authorized" {
+	if updated.Alias != "lab" || updated.URL != "https://example.com/maesgate" || updated.Status != "authorized" {
 		t.Fatalf("unexpected updated hub %+v", updated)
 	}
 	def, err = store.DefaultHub()
@@ -147,7 +147,7 @@ func TestHubsCRUDAndDefault(t *testing.T) {
 
 func TestAgentsRegistrationDeclarationAndUnregister(t *testing.T) {
 	store := newTestStore(t)
-	hostConfigDir := filepath.Join(t.TempDir(), ".dsh", "taskhub")
+	hostConfigDir := filepath.Join(t.TempDir(), ".dsh", "maesgate")
 	executor, err := store.RegisterAgent(agentcli.AgentIdentity{
 		Host:          "dsh",
 		Role:          "executor",
@@ -193,7 +193,7 @@ func TestAgentsRegistrationDeclarationAndUnregister(t *testing.T) {
 		AgentID:       "arch-1",
 		Host:          "claude-code",
 		Role:          "architect",
-		HostConfigDir: filepath.Join(t.TempDir(), ".claude", "taskhub"),
+		HostConfigDir: filepath.Join(t.TempDir(), ".claude", "maesgate"),
 	})
 	if err != nil {
 		t.Fatalf("RegisterAgent architect: %v", err)
@@ -237,10 +237,10 @@ func TestAgentsRegistrationDeclarationAndUnregister(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddHub: %v", err)
 	}
-	if _, err := store.SaveCredential(&agentcli.NodeCredential{HubID: hub.HubID, AgentID: executor.AgentID, Role: "executor", Token: "thn_exec"}); err != nil {
+	if _, err := store.SaveCredential(&agentcli.NodeCredential{HubID: hub.HubID, AgentID: executor.AgentID, Role: "executor", Token: "mgn_exec"}); err != nil {
 		t.Fatalf("SaveCredential executor: %v", err)
 	}
-	if _, err := store.SaveCredential(&agentcli.NodeCredential{HubID: hub.HubID, AgentID: "arch-1", Role: "architect", Token: "thn_arch"}); err != nil {
+	if _, err := store.SaveCredential(&agentcli.NodeCredential{HubID: hub.HubID, AgentID: "arch-1", Role: "architect", Token: "mgn_arch"}); err != nil {
 		t.Fatalf("SaveCredential architect: %v", err)
 	}
 

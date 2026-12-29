@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/gitwt"
 )
 
 func newScopeWorktree(t *testing.T) (repo, worktree, base string) {
@@ -59,13 +59,13 @@ func TestInspectScopeAndGuardrailsDetectsOutOfScopeAndGuardrails(t *testing.T) {
 
 func TestInspectScopeUsesRepoConfigGuardrails(t *testing.T) {
 	repo, worktree, base := newScopeWorktree(t)
-	writeFile(t, filepath.Join(repo, ".taskhub.yml"), "guardrails:\n  protected_paths:\n    - shared.txt\n")
+	writeFile(t, filepath.Join(repo, ".maesgate.yml"), "guardrails:\n  protected_paths:\n    - shared.txt\n")
 	writeFile(t, filepath.Join(worktree, "shared.txt"), "changed\n")
 
 	report, err := gitwt.InspectScopeAndGuardrails(context.Background(), worktree, base, []string{"shared.txt"}, nil)
 	requireNoError(t, err)
 	if !slices.Equal(report.GuardrailViolations, []string{"shared.txt"}) {
-		t.Fatalf("GuardrailViolations = %v, want shared.txt from .taskhub.yml", report.GuardrailViolations)
+		t.Fatalf("GuardrailViolations = %v, want shared.txt from .maesgate.yml", report.GuardrailViolations)
 	}
 	if len(report.OutOfScopeFiles) != 0 {
 		t.Fatalf("OutOfScopeFiles = %v, want none", report.OutOfScopeFiles)

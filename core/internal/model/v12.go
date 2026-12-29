@@ -45,7 +45,7 @@ const (
 	// QuestionSourceBridgeModal 表示桥接拦截宿主 user-questions/request 弹窗转交架构师。
 	QuestionSourceBridgeModal = "bridge_modal"
 
-	// QuestionSourceCLIAsk 表示执行端主动调用 taskhub ask 或 MCP ask_question。
+	// QuestionSourceCLIAsk 表示执行端主动调用 maesgate ask 或 MCP ask_question。
 	QuestionSourceCLIAsk = "cli_ask"
 )
 

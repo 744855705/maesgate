@@ -1,4 +1,4 @@
-# TaskHub / Agent local artifacts
+# MaesGate / Agent local artifacts
 .tasks/
 .dsh/
 .dsh-code-index/
@@ -8,8 +8,8 @@
 /bin/
 dist/
 *.exe
-core/taskhub
-core/taskhub.exe
+core/maesgate
+core/maesgate.exe
 
 # Runtime / DB / Secrets
 *.db

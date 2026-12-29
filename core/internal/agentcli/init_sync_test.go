@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/agentcli"
 )
 
 func TestInitWorkspaceWithRealRemote(t *testing.T) {
@@ -71,7 +71,7 @@ func TestInitWorkspaceManagedGitFallback(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir project: %v", err)
 	}
-	token := "thn_managed-bootstrap-token"
+	token := "mgn_managed-bootstrap-token"
 	if err := agentcli.InitWorkspace(ctx, dir, "", true, managedRemote, token); err != nil {
 		t.Fatalf("InitWorkspace managed fallback: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestSyncWorkspaceBaseline(t *testing.T) {
 	runGit(t, src, "add", "-A")
 	runGit(t, src, "commit", "-m", "initial")
 	srcHead := runGit(t, src, "rev-parse", "HEAD")
-	baseRef := "refs/heads/taskhub/G261229-002/base"
+	baseRef := "refs/heads/maesgate/G261229-002/base"
 	runGit(t, src, "push", managedRemote, "HEAD:"+baseRef)
 	_ = managedParent
 
@@ -144,7 +144,7 @@ func TestSyncWorkspaceBaseline(t *testing.T) {
 	if err := os.MkdirAll(archDir, 0o755); err != nil {
 		t.Fatalf("mkdir architect project: %v", err)
 	}
-	token := "thn_sync-token"
+	token := "mgn_sync-token"
 	if err := agentcli.SyncWorkspaceBaseline(ctx, archDir, managedRemote, token, baseRef); err != nil {
 		t.Fatalf("SyncWorkspaceBaseline: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestSyncWorkspaceBaseline(t *testing.T) {
 	if !info.IsGitRepo || info.HeadCommit != srcHead {
 		t.Fatalf("sync head = %q, want %q (info=%+v)", info.HeadCommit, srcHead, info)
 	}
-	if info.CurrentBranch != "taskhub/G261229-002/base" {
+	if info.CurrentBranch != "maesgate/G261229-002/base" {
 		t.Fatalf("sync branch = %q", info.CurrentBranch)
 	}
 	if info.IsDirty {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/gitwt"
 )
 
 func TestBootstrapWorktreeCopiesAndLinks(t *testing.T) {
@@ -20,7 +20,7 @@ func TestBootstrapWorktreeCopiesAndLinks(t *testing.T) {
 	writeFile(t, filepath.Join(repo, "config", "local.json"), "{\"a\":1}\n")
 	requireNoError(t, os.MkdirAll(filepath.Join(repo, "node_modules", "pkg"), 0o755))
 	writeFile(t, filepath.Join(repo, "node_modules", "pkg", "index.js"), "module.exports = 1\n")
-	writeFile(t, filepath.Join(repo, ".taskhub.yml"), `worktree:
+	writeFile(t, filepath.Join(repo, ".maesgate.yml"), `worktree:
   copy_files:
     - .env.local
     - config
@@ -88,7 +88,7 @@ func TestBootstrapRejectsPathTraversalAndAbsolutePaths(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
 			wt := t.TempDir()
-			writeFile(t, filepath.Join(repo, ".taskhub.yml"), tc.config)
+			writeFile(t, filepath.Join(repo, ".maesgate.yml"), tc.config)
 			if _, err := gitwt.NewManager().BootstrapWorktree(context.Background(), repo, wt); err == nil {
 				t.Fatalf("config %q must be rejected", tc.config)
 			}
@@ -108,7 +108,7 @@ func TestBootstrapPostCreateCommand(t *testing.T) {
 
 	repo := t.TempDir()
 	wt := t.TempDir()
-	writeFile(t, filepath.Join(repo, ".taskhub.yml"), "worktree:\n  post_create_cmd: \"echo boot-ok && touch created.marker\"\n  post_create_timeout_sec: 5\n")
+	writeFile(t, filepath.Join(repo, ".maesgate.yml"), "worktree:\n  post_create_cmd: \"echo boot-ok && touch created.marker\"\n  post_create_timeout_sec: 5\n")
 	report, err := mgr.BootstrapWorktree(ctx, repo, wt)
 	requireNoError(t, err)
 	if !report.PostCreateRan {
@@ -123,7 +123,7 @@ func TestBootstrapPostCreateCommand(t *testing.T) {
 
 	failRepo := t.TempDir()
 	failWT := t.TempDir()
-	writeFile(t, filepath.Join(failRepo, ".taskhub.yml"), "worktree:\n  post_create_cmd: \"echo failing >&2; exit 7\"\n")
+	writeFile(t, filepath.Join(failRepo, ".maesgate.yml"), "worktree:\n  post_create_cmd: \"echo failing >&2; exit 7\"\n")
 	failReport, err := mgr.BootstrapWorktree(ctx, failRepo, failWT)
 	if err == nil {
 		t.Fatal("failing post_create_cmd must return an error")
@@ -142,7 +142,7 @@ func TestBootstrapPostCreateTimeoutAndOutputCap(t *testing.T) {
 
 	repo := t.TempDir()
 	wt := t.TempDir()
-	writeFile(t, filepath.Join(repo, ".taskhub.yml"), "worktree:\n  post_create_cmd: \"echo started; sleep 30\"\n  post_create_timeout_sec: 1\n")
+	writeFile(t, filepath.Join(repo, ".maesgate.yml"), "worktree:\n  post_create_cmd: \"echo started; sleep 30\"\n  post_create_timeout_sec: 1\n")
 	start := time.Now()
 	report, err := mgr.BootstrapWorktree(ctx, repo, wt)
 	elapsed := time.Since(start)
@@ -158,7 +158,7 @@ func TestBootstrapPostCreateTimeoutAndOutputCap(t *testing.T) {
 
 	capRepo := t.TempDir()
 	capWT := t.TempDir()
-	writeFile(t, filepath.Join(capRepo, ".taskhub.yml"), "worktree:\n  post_create_cmd: \"yes x | head -n 40000\"\n  post_create_timeout_sec: 10\n")
+	writeFile(t, filepath.Join(capRepo, ".maesgate.yml"), "worktree:\n  post_create_cmd: \"yes x | head -n 40000\"\n  post_create_timeout_sec: 10\n")
 	capReport, err := mgr.BootstrapWorktree(ctx, capRepo, capWT)
 	requireNoError(t, err)
 	if len(capReport.PostCreateOut) > 16*1024 {
@@ -169,7 +169,7 @@ func TestBootstrapPostCreateTimeoutAndOutputCap(t *testing.T) {
 func TestCreateWorktreeRunsBootstrapFromRepoConfig(t *testing.T) {
 	repo := newRepo(t)
 	writeFile(t, filepath.Join(repo, ".env.local"), "A=1\n")
-	writeFile(t, filepath.Join(repo, ".taskhub.yml"), "worktree:\n  copy_files:\n    - .env.local\n")
+	writeFile(t, filepath.Join(repo, ".maesgate.yml"), "worktree:\n  copy_files:\n    - .env.local\n")
 	ctx := context.Background()
 	mgr := gitwt.NewManager()
 	base := shortHead(t, repo)
@@ -185,7 +185,7 @@ func TestCreateWorktreeRunsBootstrapFromRepoConfig(t *testing.T) {
 
 func TestCreateWorktreeBootstrapFailureCleansUp(t *testing.T) {
 	repo := newRepo(t)
-	writeFile(t, filepath.Join(repo, ".taskhub.yml"), "worktree:\n  post_create_cmd: \"exit 3\"\n")
+	writeFile(t, filepath.Join(repo, ".maesgate.yml"), "worktree:\n  post_create_cmd: \"exit 3\"\n")
 	ctx := context.Background()
 	mgr := gitwt.NewManager()
 	base := shortHead(t, repo)

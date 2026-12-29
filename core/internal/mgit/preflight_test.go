@@ -61,8 +61,8 @@ func TestComputeRepoFingerprint(t *testing.T) {
 func TestEvaluateK1(t *testing.T) {
 	base := K1Request{
 		FolderExists:   true,
-		FolderName:     "/home/user/agent-taskhub/",
-		ExpectedFolder: "agent-taskhub",
+		FolderName:     "/home/user/maesgate/",
+		ExpectedFolder: "maesgate",
 		IsGitRepo:      false,
 	}
 
@@ -142,8 +142,8 @@ func TestEvaluateK2(t *testing.T) {
 	notContains := false
 	base := K1Request{
 		FolderExists:   true,
-		FolderName:     "agent-taskhub",
-		ExpectedFolder: "agent-taskhub",
+		FolderName:     "maesgate",
+		ExpectedFolder: "maesgate",
 		IsGitRepo:      false,
 	}
 	okReq := K2Request{

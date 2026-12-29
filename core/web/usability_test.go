@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/server"
-	"github.com/744855705/agent-taskhub/core/web"
+	"github.com/744855705/maesgate/core/internal/server"
+	"github.com/744855705/maesgate/core/web"
 )
 
 // TestUsabilityModulesEmbeddedAndOffline 验证 4 个离线模块已内嵌、非空且无外链/console 调用。

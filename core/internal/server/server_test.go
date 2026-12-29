@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 const testWakeSessionID = "sess-wake"
@@ -94,8 +94,8 @@ func newGitRepo(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	runGit(t, dir, "init", "-b", "main")
-	runGit(t, dir, "config", "user.name", "TaskHub Test")
-	runGit(t, dir, "config", "user.email", "test@taskhub.local")
+	runGit(t, dir, "config", "user.name", "MaesGate Test")
+	runGit(t, dir, "config", "user.email", "test@maesgate.local")
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatalf("write README: %v", err)
 	}

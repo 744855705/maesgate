@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 func createGroupWithTaskCount(t *testing.T, h *harness, groupID string, count int) []string {
@@ -283,7 +283,7 @@ func TestInterveneAuthAdminSessionUICookieAndNodeToken(t *testing.T) {
 			t.Fatalf("node approve %s: %d %v", role, code, approved)
 		}
 		token, _ := approved["node_token"].(string)
-		if !strings.HasPrefix(token, "thn_") {
+		if !strings.HasPrefix(token, "mgn_") {
 			t.Fatalf("approve %s returned invalid node token: %v", role, approved)
 		}
 		return token

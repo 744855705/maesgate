@@ -1,5 +1,5 @@
 // Package agentcli implements the cross-platform core library behind
-// taskhub-agent: multi-Hub profiles, role-isolated credential storage,
+// maesgate-agent: multi-Hub profiles, role-isolated credential storage,
 // zero-intrusion workspace/Git primitives and idempotent native installation.
 package agentcli
 
@@ -20,10 +20,10 @@ import (
 )
 
 const (
-	// DefaultStateDirName is the per-user state directory for taskhub-agent.
-	DefaultStateDirName = ".taskhub-agent"
+	// DefaultStateDirName is the per-user state directory for maesgate-agent.
+	DefaultStateDirName = ".maesgate-agent"
 	// StateDirEnvVar overrides the state directory for isolated profiles/tests.
-	StateDirEnvVar = "TASKHUB_AGENT_STATE_DIR"
+	StateDirEnvVar = "MAESGATE_AGENT_STATE_DIR"
 	// HubsFileName stores the shared multi-Hub profile list.
 	HubsFileName = "hubs.json"
 	// AgentsFileName stores the locally registered host identities.
@@ -65,7 +65,7 @@ var (
 	ErrInvalidRef              = errors.New("agentcli: invalid git ref")
 )
 
-// Store owns the taskhub-agent state directory. All config files live under a
+// Store owns the maesgate-agent state directory. All config files live under a
 // single directory so upgrades never touch user repositories.
 type Store struct {
 	mu       sync.Mutex
@@ -73,7 +73,7 @@ type Store struct {
 }
 
 // ResolveStateDir resolves the state directory: explicit override, then the
-// TASKHUB_AGENT_STATE_DIR environment variable, then ~/.taskhub-agent.
+// MAESGATE_AGENT_STATE_DIR environment variable, then ~/.maesgate-agent.
 func ResolveStateDir(override string) (string, error) {
 	candidate := strings.TrimSpace(override)
 	if candidate == "" {
@@ -100,7 +100,7 @@ func ResolveStateDir(override string) (string, error) {
 // DefaultStateDir returns the default per-user state directory.
 func DefaultStateDir() (string, error) { return ResolveStateDir("") }
 
-// NewStore opens (and creates) the taskhub-agent state directory.
+// NewStore opens (and creates) the maesgate-agent state directory.
 func NewStore(stateDir string) (*Store, error) {
 	abs, err := ResolveStateDir(stateDir)
 	if err != nil {
@@ -127,7 +127,7 @@ func (s *Store) AgentsPath() string { return filepath.Join(s.stateDir, AgentsFil
 // CredentialsDir returns the directory holding isolated credential files.
 func (s *Store) CredentialsDir() string { return filepath.Join(s.stateDir, CredentialsDirName) }
 
-// HubProfile is one TaskHub connection definition. It deliberately carries no
+// HubProfile is one MaesGate connection definition. It deliberately carries no
 // token or secret field: Node Tokens live only in credential files.
 type HubProfile struct {
 	HubID     string `json:"hub_id"`

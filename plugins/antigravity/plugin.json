@@ -1,12 +1,12 @@
 {
-  "name": "plan-and-verify",
+  "name": "maesgate",
   "version": "2.0.0",
-  "description": "Single-entry /taskhub Architect orchestrator for agent-taskhub v2.0.0: ROI split check, dated group IDs (G<YYMMDD>-<NNN>), zero-context persistent staging, conflict-aware start & background dual-gate supervision, independent verification, and dev-branch delivery.",
+  "description": "Single-entry /maesgate Architect orchestrator for MaesGate v2.0.0: pure HTTP API + Managed Git + maesgate-agent, dual-gate plan & delivery verification, and graded intervention.",
   "author": "744855705",
   "license": "MIT",
-  "repository": "https://github.com/744855705/agent-taskhub",
+  "repository": "https://github.com/744855705/maesgate",
   "keywords": [
-    "taskhub",
+    "maesgate",
     "planning",
     "dag",
     "verification",
@@ -15,7 +15,7 @@
     "cost-optimization"
   ],
   "suggestedPrompts": [
-    "/taskhub 按刚才定稿的方案拆包并决定立即执行或暂存",
-    "/taskhub"
+    "/maesgate 按刚才定稿的方案拆包并决定立即执行或暂存",
+    "/maesgate"
   ]
 }

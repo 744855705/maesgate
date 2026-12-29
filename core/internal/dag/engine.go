@@ -1,11 +1,11 @@
-// Package dag 实现 TaskHub 的任务组依赖图（Kahn 环检测）、双闸门审批状态机
+// Package dag 实现 MaesGate 的任务组依赖图（Kahn 环检测）、双闸门审批状态机
 // 与 >3 次打回/返工的升级熔断。
 //
 // 所有写操作都在单个 SQLite 事务内完成「状态跃迁 + 事件追加」，断电不留半态。
 package dag
 
 import (
-	"github.com/744855705/agent-taskhub/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/db"
 )
 
 // 默认阈值：打回/返工「超过」该次数即熔断转 escalated（即第 4 次触发）。

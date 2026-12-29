@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/helper"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/helper"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // maxHelperResultBody 是 /runs/{run_id}/result 回调的请求体上限（全量留痕与转录可能较大）。

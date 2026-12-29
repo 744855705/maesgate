@@ -7,28 +7,28 @@ import (
 	"testing"
 )
 
-// clearConfigEnv 清空所有会被 Load 读取的 TASKHUB_* 变量，避免宿主机环境污染测试。
+// clearConfigEnv 清空所有会被 Load 读取的 MAESGATE_* 变量，避免宿主机环境污染测试。
 func clearConfigEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
-		"TASKHUB_ADDR",
-		"TASKHUB_DEFAULT_DISPATCH_MODE",
-		"TASKHUB_SCOPE_ENFORCEMENT",
-		"TASKHUB_MAX_PARALLEL_TASKS",
-		"TASKHUB_AUTO_RESTART_ON_VERSION_DRIFT",
-		"TASKHUB_WATCHDOG_TICK_MS",
-		"TASKHUB_IDLE_GRACE_MS",
-		"TASKHUB_NUDGE_COOLDOWN_MS",
-		"TASKHUB_MAX_AUTO_NUDGES",
-		"TASKHUB_BRIDGE_SILENCE_MS",
-		"TASKHUB_RUNNING_STALL_MS",
-		"TASKHUB_HELPER_CLAIM_TIMEOUT_MS",
-		"TASKHUB_HELPER_MAX_CONCURRENCY",
-		"TASKHUB_HELPER_ARTIFACT_RETENTION_DAYS",
-		"TASKHUB_HELPER_ARTIFACT_MAX_KEEP",
-		"TASKHUB_LOG_MAX_SIZE_MB",
-		"TASKHUB_LOG_MAX_BACKUPS",
-		"TASKHUB_EVENT_RETENTION_DAYS",
+		"MAESGATE_ADDR",
+		"MAESGATE_DEFAULT_DISPATCH_MODE",
+		"MAESGATE_SCOPE_ENFORCEMENT",
+		"MAESGATE_MAX_PARALLEL_TASKS",
+		"MAESGATE_AUTO_RESTART_ON_VERSION_DRIFT",
+		"MAESGATE_WATCHDOG_TICK_MS",
+		"MAESGATE_IDLE_GRACE_MS",
+		"MAESGATE_NUDGE_COOLDOWN_MS",
+		"MAESGATE_MAX_AUTO_NUDGES",
+		"MAESGATE_BRIDGE_SILENCE_MS",
+		"MAESGATE_RUNNING_STALL_MS",
+		"MAESGATE_HELPER_CLAIM_TIMEOUT_MS",
+		"MAESGATE_HELPER_MAX_CONCURRENCY",
+		"MAESGATE_HELPER_ARTIFACT_RETENTION_DAYS",
+		"MAESGATE_HELPER_ARTIFACT_MAX_KEEP",
+		"MAESGATE_LOG_MAX_SIZE_MB",
+		"MAESGATE_LOG_MAX_BACKUPS",
+		"MAESGATE_EVENT_RETENTION_DAYS",
 	} {
 		t.Setenv(name, "")
 	}
@@ -76,13 +76,13 @@ func TestLoadMissingFileUsesDefaultAndEnvOverrides(t *testing.T) {
 		t.Fatalf("missing file should equal Default: %+v", cfg)
 	}
 
-	t.Setenv("TASKHUB_ADDR", "127.0.0.1:7500")
-	t.Setenv("TASKHUB_SCOPE_ENFORCEMENT", "strict")
-	t.Setenv("TASKHUB_MAX_PARALLEL_TASKS", "4")
-	t.Setenv("TASKHUB_AUTO_RESTART_ON_VERSION_DRIFT", "true")
-	t.Setenv("TASKHUB_HELPER_MAX_CONCURRENCY", "6")
-	t.Setenv("TASKHUB_LOG_MAX_SIZE_MB", "25")
-	t.Setenv("TASKHUB_EVENT_RETENTION_DAYS", "7")
+	t.Setenv("MAESGATE_ADDR", "127.0.0.1:7500")
+	t.Setenv("MAESGATE_SCOPE_ENFORCEMENT", "strict")
+	t.Setenv("MAESGATE_MAX_PARALLEL_TASKS", "4")
+	t.Setenv("MAESGATE_AUTO_RESTART_ON_VERSION_DRIFT", "true")
+	t.Setenv("MAESGATE_HELPER_MAX_CONCURRENCY", "6")
+	t.Setenv("MAESGATE_LOG_MAX_SIZE_MB", "25")
+	t.Setenv("MAESGATE_EVENT_RETENTION_DAYS", "7")
 	cfg, err = Load(home)
 	if err != nil {
 		t.Fatalf("Load with env: %v", err)
@@ -98,9 +98,9 @@ func TestLoadMissingFileUsesDefaultAndEnvOverrides(t *testing.T) {
 func TestLoadEnvInvalidReturnsError(t *testing.T) {
 	clearConfigEnv(t)
 	home := t.TempDir()
-	t.Setenv("TASKHUB_HELPER_MAX_CONCURRENCY", "not-a-number")
+	t.Setenv("MAESGATE_HELPER_MAX_CONCURRENCY", "not-a-number")
 	if _, err := Load(home); err == nil {
-		t.Fatal("Load must reject non-numeric TASKHUB_HELPER_MAX_CONCURRENCY")
+		t.Fatal("Load must reject non-numeric MAESGATE_HELPER_MAX_CONCURRENCY")
 	}
 }
 
@@ -113,7 +113,7 @@ func TestEnvOverridesFile(t *testing.T) {
 	if err := Save(home, cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	t.Setenv("TASKHUB_SCOPE_ENFORCEMENT", "warn")
+	t.Setenv("MAESGATE_SCOPE_ENFORCEMENT", "warn")
 	loaded, err := Load(home)
 	if err != nil {
 		t.Fatalf("Load: %v", err)

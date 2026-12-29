@@ -356,7 +356,7 @@ type columnMigration struct {
 // columnMigrations 是 v1.1 起新增列的回填清单。
 //
 // CREATE TABLE IF NOT EXISTS 对已存在的旧表是空操作，不会补列；因此每次打开库都要对照
-// PRAGMA table_info 把缺失的列 ALTER 进来，才能让 v1.0 建出的 taskhub.db 平滑升级。
+// PRAGMA table_info 把缺失的列 ALTER 进来，才能让 v1.0 建出的 maesgate.db 平滑升级。
 var columnMigrations = []columnMigration{
 	{table: "groups", column: "dispatch_mode", ddl: "TEXT NOT NULL DEFAULT 'gated'"},
 	{table: "groups", column: "notes", ddl: "TEXT NOT NULL DEFAULT ''"},

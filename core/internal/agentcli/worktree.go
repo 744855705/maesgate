@@ -44,7 +44,7 @@ func MergeWorktreePath(repoDir, mergeTaskID string) (string, error) {
 }
 
 // TaskBranchName derives the durable task branch name for a task. It uses the
-// group encoded in baseBranch (taskhub/<group>/base) or in the task id itself.
+// group encoded in baseBranch (maesgate/<group>/base) or in the task id itself.
 func TaskBranchName(baseBranch, taskID string) (string, error) {
 	taskID = strings.TrimSpace(taskID)
 	if err := validateID("task id", taskID); err != nil {
@@ -55,8 +55,8 @@ func TaskBranchName(baseBranch, taskID string) (string, error) {
 	if strings.HasPrefix(base, "refs/heads/") {
 		base = strings.TrimPrefix(base, "refs/heads/")
 	}
-	if strings.HasPrefix(base, "taskhub/") && strings.HasSuffix(base, "/base") {
-		group = strings.TrimSuffix(strings.TrimPrefix(base, "taskhub/"), "/base")
+	if strings.HasPrefix(base, "maesgate/") && strings.HasSuffix(base, "/base") {
+		group = strings.TrimSuffix(strings.TrimPrefix(base, "maesgate/"), "/base")
 	}
 	if group == "" {
 		if idx := strings.LastIndex(taskID, "-T"); idx > 0 && allDigits(taskID[idx+2:]) {
@@ -65,9 +65,9 @@ func TaskBranchName(baseBranch, taskID string) (string, error) {
 	}
 	var branch string
 	if group != "" {
-		branch = "taskhub/" + group + "/task/" + taskID
+		branch = "maesgate/" + group + "/task/" + taskID
 	} else {
-		branch = "taskhub/tasks/" + taskID
+		branch = "maesgate/tasks/" + taskID
 	}
 	if err := validateBranchName(branch); err != nil {
 		return "", err
@@ -81,7 +81,7 @@ func MergeBranchName(mergeTaskID string) (string, error) {
 	if err := validateID("merge task id", mergeTaskID); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidWorktree, err)
 	}
-	branch := "taskhub/merge/" + mergeTaskID
+	branch := "maesgate/merge/" + mergeTaskID
 	if err := validateBranchName(branch); err != nil {
 		return "", err
 	}

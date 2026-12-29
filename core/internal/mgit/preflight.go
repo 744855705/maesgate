@@ -139,7 +139,7 @@ type K3Request struct {
 	TaskID      string `json:"task_id"`
 	GroupID     string `json:"group_id"`
 
-	// Expected identity recorded by TaskHub when the task was dispatched.
+	// Expected identity recorded by MaesGate when the task was dispatched.
 	ExpectedNodeID      string `json:"expected_node_id,omitempty"`
 	ExpectedWorkspaceID string `json:"expected_workspace_id,omitempty"`
 	ExpectedTaskID      string `json:"expected_task_id,omitempty"`

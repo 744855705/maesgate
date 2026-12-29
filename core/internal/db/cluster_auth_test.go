@@ -8,7 +8,7 @@ import (
 
 func TestClusterAuthTablesAndCRUD(t *testing.T) {
 	ctx := context.Background()
-	store, err := Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	store, err := Open(filepath.Join(t.TempDir(), "maesgate.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -38,11 +38,11 @@ func TestClusterAuthTablesAndCRUD(t *testing.T) {
 
 	// Workspaces
 	if err := store.UpsertNodeWorkspace(ctx, NodeWorkspace{
-		WorkspaceID: "ws1", NodeID: "n1", FolderName: "agent-taskhub", WorkspacePath: "/work/agent-taskhub", IsGitRepo: true,
+		WorkspaceID: "ws1", NodeID: "n1", FolderName: "maesgate", WorkspacePath: "/work/maesgate", IsGitRepo: true,
 	}); err != nil {
 		t.Fatalf("UpsertNodeWorkspace: %v", err)
 	}
-	wsList, err := store.ListNodeWorkspaces(ctx, "n1", "agent-taskhub")
+	wsList, err := store.ListNodeWorkspaces(ctx, "n1", "maesgate")
 	if err != nil || len(wsList) != 1 || !wsList[0].IsGitRepo {
 		t.Fatalf("ListNodeWorkspaces = (%+v, %v)", wsList, err)
 	}
@@ -50,7 +50,7 @@ func TestClusterAuthTablesAndCRUD(t *testing.T) {
 	// Merge tasks
 	if err := store.CreateMergeTask(ctx, MergeTask{
 		MergeTaskID: "mt1", SourceTaskID: "T1", GroupID: "G1",
-		SourceTaskBranch: "taskhub/G1/task/T1", TargetBaseBranch: "main", TaskBaseCommit: "abc1234",
+		SourceTaskBranch: "maesgate/G1/task/T1", TargetBaseBranch: "main", TaskBaseCommit: "abc1234",
 		ExecutorID: "n1",
 	}); err != nil {
 		t.Fatalf("CreateMergeTask: %v", err)

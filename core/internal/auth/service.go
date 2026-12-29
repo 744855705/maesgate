@@ -1,5 +1,5 @@
-// Package auth implements TaskHub's domain-free cluster authentication engine:
-// Admin Key + Admin Session (with CSRF), Node Token (thn_<id>.<secret>),
+// Package auth implements MaesGate's domain-free cluster authentication engine:
+// Admin Key + Admin Session (with CSRF), Node Token (mgn_<id>.<secret>),
 // one-time Pairing Codes, scoped one-time merge grants, memory rate limiting,
 // and audit logging using only the Go standard library and SQLite.
 package auth
@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/db"
 )
 
 const (
@@ -27,10 +27,10 @@ const (
 	DefaultSessionTTL  = 24 * time.Hour
 	DefaultPairingTTL  = 10 * time.Minute
 	hashIterations     = 60000
-	nodeTokenPrefix    = "thn_"
-	pairingCodePrefix  = "thp_"
-	mergeGrantPrefix   = "thg_"
-	pendingTokenPrefix = "thw_"
+	nodeTokenPrefix    = "mgn_"
+	pairingCodePrefix  = "mgp_"
+	mergeGrantPrefix   = "mgg_"
+	pendingTokenPrefix = "mgw_"
 )
 
 var (
@@ -142,7 +142,7 @@ func (s *Service) InitAdminKey(ctx context.Context, rawKey string) (string, erro
 		if err != nil {
 			return "", err
 		}
-		key = "tha_" + gen
+		key = "mga_" + gen
 	}
 	hash, err := hashSecretSalted(key)
 	if err != nil {

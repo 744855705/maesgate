@@ -3,8 +3,8 @@ package server
 import (
 	"context"
 
-	"github.com/744855705/agent-taskhub/core/internal/daemon"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/daemon"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // ReconcileResult 是一次容灾对账的可观测结果（纯数据库与运行态对账，绝不访问节点文件系统）。

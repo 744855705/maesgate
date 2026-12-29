@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // ClaimTask 认领任务：blocked 直接拒绝，被其他会话占用拒绝，ready 转 planning。

@@ -17,13 +17,13 @@ import (
 	"github.com/coder/websocket"
 	"github.com/skip2/go-qrcode"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 const (
 	qrGeneratePath = "/ai/qc/generate"
 	qrQueryPath    = "/ai/qc/query_result"
-	qrSource       = "agent-taskhub"
+	qrSource       = "maesgate"
 
 	qrStatusPending = "pending"
 	qrStatusSuccess = "success"
@@ -684,7 +684,7 @@ func (e *Engine) sendWecomAIBot(ctx context.Context, text string) model.Notifica
 	target := pickTarget(cfg)
 	if target == "" {
 		return failedDelivery(channel, "", "no_target",
-			"wecom-aibot 尚未学习到默认会话：企微扫码接口仅返回机器人凭据、不返回您的账号 ID；请在企业微信打开该机器人窗口随便发一句（如 hi），TaskHub 会自动记住您的默认推送会话（无需手填 default_targets，且不会回复任何消息）")
+			"wecom-aibot 尚未学习到默认会话：企微扫码接口仅返回机器人凭据、不返回您的账号 ID；请在企业微信打开该机器人窗口随便发一句（如 hi），MaesGate 会自动记住您的默认推送会话（无需手填 default_targets，且不会回复任何消息）")
 	}
 	if cfg.BotID == "" || cfg.Secret == "" {
 		return failedDelivery(channel, target, "not_configured", "wecom-aibot 未配置 bot_id 或 secret")

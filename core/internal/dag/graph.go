@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // nextGroupID 按当天本地日期推算下一个 G<YYMMDD>-<NNN> 组号（例如 G261225-001）。

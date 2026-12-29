@@ -14,7 +14,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/procutil"
+	"github.com/744855705/maesgate/core/internal/procutil"
 )
 
 // ErrNotGitRepository reports a folder that is not the root of a git work tree.

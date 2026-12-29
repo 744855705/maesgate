@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>taskhub-agent 本机设置</title>
+<title>maesgate-agent 本机设置</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -87,7 +87,7 @@
 </head>
 <body>
 <main>
-  <h1>taskhub-agent 本机设置</h1>
+  <h1>maesgate-agent 本机设置</h1>
   <p class="sub">仅监听 127.0.0.1，关闭本页或按 Ctrl+C 即停止，不驻留后台。</p>
   <div id="status" role="status" aria-live="polite"></div>
 
@@ -214,7 +214,7 @@
     if (!overview.agents || overview.agents.length === 0) {
       var empty = document.createElement("div");
       empty.className = "card muted";
-      empty.textContent = "尚未注册任何本机身份，请运行 taskhub-agent register。";
+      empty.textContent = "尚未注册任何本机身份，请运行 maesgate-agent register。";
       container.appendChild(empty);
       return;
     }

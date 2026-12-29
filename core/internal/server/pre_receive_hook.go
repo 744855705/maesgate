@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	clusterauth "github.com/744855705/agent-taskhub/core/internal/auth"
-	"github.com/744855705/agent-taskhub/core/internal/daemon"
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/mgit"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	clusterauth "github.com/744855705/maesgate/core/internal/auth"
+	"github.com/744855705/maesgate/core/internal/daemon"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/mgit"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // PreReceiveHookOptions 是 Go pre-receive hook 的运行参数。
@@ -23,7 +23,7 @@ type PreReceiveHookOptions struct {
 	Getenv  func(string) string
 }
 
-// RunPreReceiveHook 实现 `taskhub git hook pre-receive` 的全部 ACL 逻辑：
+// RunPreReceiveHook 实现 `maesgate git hook pre-receive` 的全部 ACL 逻辑：
 //   - 按环境变量识别推送来源与仓库；
 //   - 调用 mgit.EvaluateRefUpdate 校验任务分支归属与 base 保护；
 //   - 对携带一次性 merge_grant 的 base 更新，在校验通过后消费授权并推进合并任务状态。
@@ -40,14 +40,14 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 	}
 	home := strings.TrimSpace(opts.HomeDir)
 	if home == "" {
-		home = strings.TrimSpace(getenv("TASKHUB_HOME"))
+		home = strings.TrimSpace(getenv("MAESGATE_HOME"))
 	}
 	if home == "" {
 		home = daemon.HomeDir()
 	}
-	dbStore, err := db.Open(filepath.Join(home, "taskhub.db"))
+	dbStore, err := db.Open(filepath.Join(home, "maesgate.db"))
 	if err != nil {
-		return fmt.Errorf("open taskhub database: %w", err)
+		return fmt.Errorf("open maesgate database: %w", err)
 	}
 	defer func() { _ = dbStore.Close() }()
 	gitStore, err := mgit.NewStore(filepath.Join(home, "git", "repos"))

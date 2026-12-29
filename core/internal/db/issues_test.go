@@ -9,12 +9,12 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // legacyV10DDL 是 v1.0 的建表语句快照：groups 无 dispatch_mode，tasks 无 v1.1 三列，
-// 也没有 task_issues 表。用它建出的库等价于线上已有的旧 taskhub.db。
+// 也没有 task_issues 表。用它建出的库等价于线上已有的旧 maesgate.db。
 var legacyV10DDL = []string{
 	`CREATE TABLE groups (
 		group_id TEXT PRIMARY KEY,

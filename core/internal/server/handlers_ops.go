@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/config"
-	"github.com/744855705/agent-taskhub/core/internal/daemon"
-	"github.com/744855705/agent-taskhub/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/config"
+	"github.com/744855705/maesgate/core/internal/daemon"
+	"github.com/744855705/maesgate/core/internal/db"
 )
 
 // ---- v2.3 统一配置快照与热更新 ----
@@ -182,7 +182,7 @@ func (s *Server) handleOpsPrune(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "report": report})
 }
 
-// handleOpsBackup 执行在线热备份；dest_path 留空时默认写入 <home>/backups/taskhub-<timestamp>.db。
+// handleOpsBackup 执行在线热备份；dest_path 留空时默认写入 <home>/backups/maesgate-<timestamp>.db。
 func (s *Server) handleOpsBackup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DestPath string `json:"dest_path"`
@@ -193,7 +193,7 @@ func (s *Server) handleOpsBackup(w http.ResponseWriter, r *http.Request) {
 	dest := strings.TrimSpace(req.DestPath)
 	if dest == "" {
 		stamp := time.Now().UTC().Format("20060102-150405")
-		dest = filepath.Join(s.opts.HomeDir, "backups", "taskhub-"+stamp+".db")
+		dest = filepath.Join(s.opts.HomeDir, "backups", "maesgate-"+stamp+".db")
 	}
 	if err := s.store.BackupTo(r.Context(), dest); err != nil {
 		s.writeErr(w, err)
@@ -230,7 +230,7 @@ func (s *Server) handleGroupMetrics(w http.ResponseWriter, r *http.Request) {
 
 // ---- v2.3 Patch Diff 与交付收口 ----
 
-// handleGroupDiff 仅从 TaskHub Managed Git 返回任务组的变更摘要，绝不访问节点文件系统。
+// handleGroupDiff 仅从 MaesGate Managed Git 返回任务组的变更摘要，绝不访问节点文件系统。
 func (s *Server) handleGroupDiff(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID := strings.TrimSpace(r.PathValue("id"))
@@ -252,7 +252,7 @@ func (s *Server) handleGroupDiff(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleTaskDiff 仅从 TaskHub Managed Git 返回单任务代码改动摘要，绝不访问节点工作树。
+// handleTaskDiff 仅从 MaesGate Managed Git 返回单任务代码改动摘要，绝不访问节点工作树。
 func (s *Server) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
@@ -284,5 +284,5 @@ func (s *Server) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFinishGroup(w http.ResponseWriter, r *http.Request) {
 	groupID := strings.TrimSpace(r.PathValue("id"))
 	writeError(w, http.StatusGone, "use_managed_git_merge",
-		"server-side local git finish has been removed in TaskHub 2.0; dispatch a merge task via POST /api/v1/groups/"+groupID+"/git/merge instead")
+		"server-side local git finish has been removed in MaesGate 2.0; dispatch a merge task via POST /api/v1/groups/"+groupID+"/git/merge instead")
 }

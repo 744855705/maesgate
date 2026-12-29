@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
-	store, err := Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	store, err := Open(filepath.Join(t.TempDir(), "maesgate.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestBackupToCreatesAtomicReadableBackup(t *testing.T) {
 		model.Now(), model.Now()); err != nil {
 		t.Fatalf("seed group: %v", err)
 	}
-	dest := filepath.Join(t.TempDir(), "backups", "taskhub-backup.db")
+	dest := filepath.Join(t.TempDir(), "backups", "maesgate-backup.db")
 	if err := store.BackupTo(context.Background(), dest); err != nil {
 		t.Fatalf("BackupTo: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestBackupToCreatesAtomicReadableBackup(t *testing.T) {
 	if mode := info.Mode().Perm(); mode != 0o600 {
 		t.Fatalf("backup mode = %o, want 0600", mode)
 	}
-	leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(dest), ".taskhub-backup-*"))
+	leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(dest), ".maesgate-backup-*"))
 	if err != nil {
 		t.Fatalf("glob leftovers: %v", err)
 	}

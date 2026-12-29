@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
-	"github.com/744855705/agent-taskhub/core/internal/procutil"
+	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/procutil"
 )
 
 const systemNotifyTimeout = 10 * time.Second
@@ -39,7 +39,7 @@ func (e *Engine) sendSystem(ctx context.Context, ev NotificationEvent) model.Not
 		script := fmt.Sprintf("display notification %s with title %s", appleScriptString(body), appleScriptString(title))
 		name, args = "osascript", []string{"-e", script}
 	case "windows":
-		script := fmt.Sprintf(`[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; $t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $n=$t.GetElementsByTagName("text"); $n.Item(0).AppendChild($t.CreateTextNode(%s)) > $null; $n.Item(1).AppendChild($t.CreateTextNode(%s)) > $null; [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("agent-taskhub").Show([Windows.UI.Notifications.ToastNotification]::new($t))`, powerShellString(title), powerShellString(body))
+		script := fmt.Sprintf(`[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; $t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $n=$t.GetElementsByTagName("text"); $n.Item(0).AppendChild($t.CreateTextNode(%s)) > $null; $n.Item(1).AppendChild($t.CreateTextNode(%s)) > $null; [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("maesgate").Show([Windows.UI.Notifications.ToastNotification]::new($t))`, powerShellString(title), powerShellString(body))
 		name, args = "powershell", []string{"-NoProfile", "-NonInteractive", "-Command", script}
 	default:
 		return failedDelivery(channel, runtime.GOOS, "unsupported_os", fmt.Sprintf("系统通知不支持的操作系统：%s", runtime.GOOS))

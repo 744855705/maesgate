@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var root = (window.TaskHubModules = window.TaskHubModules || {});
+  var root = (window.MaesGateModules = window.MaesGateModules || {});
   var env = null;
   var currentConfig = null;
   var EVENT_OPTIONS = [

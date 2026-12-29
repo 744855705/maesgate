@@ -1,0 +1,20 @@
+{
+  "name": "codex-maesgate-bridge",
+  "version": "2.0.0",
+  "description": "Zero-dependency MaesGate ExecutorAdapter for Codex app-server proxy/daemon.",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "codex-maesgate-bridge": "./bin/codex-maesgate-bridge.mjs"
+  },
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node ./bin/codex-maesgate-bridge.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {}
+}

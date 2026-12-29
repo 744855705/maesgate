@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/server"
-	"github.com/744855705/agent-taskhub/core/web"
+	"github.com/744855705/maesgate/core/internal/server"
+	"github.com/744855705/maesgate/core/web"
 )
 
 // TestAuthNodesPanelEmbeddedAndOffline 验证节点授权面板模块已内嵌、无外链且页面挂载点齐全。

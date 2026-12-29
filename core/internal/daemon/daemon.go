@@ -1,7 +1,7 @@
-// Package daemon 负责 TaskHub 守护进程的跨平台引导。
+// Package daemon 负责 MaesGate 守护进程的跨平台引导。
 //
 // 关注点集中在一处：
-//   - TASKHUB_HOME / TASKHUB_ADDR / TASKHUB_URL / TASKHUB_NO_AUTOSTART 的唯一解析口径；
+//   - MAESGATE_HOME / MAESGATE_ADDR / MAESGATE_URL / MAESGATE_NO_AUTOSTART 的唯一解析口径；
 //   - 双 Token（architect.token / executor.token）的首次生成与读写；
 //   - 150ms 探活 → 排他文件锁 → 二次探活 → 脱离父进程组拉起 → 等 /health 就绪；
 //   - daemon.json 运维元数据，以及 CLI 与 MCP 复用的 HTTP 客户端。
@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/config"
+	"github.com/744855705/maesgate/core/internal/config"
 )
 
 // Version 是当前二进制版本号，/api/v1/health 与 daemon.json 共用同一口径。
@@ -40,7 +40,7 @@ const (
 	LogFileName  = "daemon.log"
 
 	// DBFileName 是 SQLite 真值源的文件名（与 server 包保持同一口径）。
-	DBFileName = "taskhub.db"
+	DBFileName = "maesgate.db"
 
 	tokenBytes = 32
 	dirMode    = 0o700
@@ -51,9 +51,9 @@ const (
 	lockTimeout   = 10 * time.Second
 	probeInterval = 25 * time.Millisecond
 
-	noAutoStartEnv = "TASKHUB_NO_AUTOSTART"
+	noAutoStartEnv = "MAESGATE_NO_AUTOSTART"
 
-	autoRestartEnv = "TASKHUB_AUTO_RESTART_DAEMON"
+	autoRestartEnv = "MAESGATE_AUTO_RESTART_DAEMON"
 )
 
 // Info 是 daemon.json 的内容：看板与 status 子命令据此展示守护进程身份。
@@ -79,9 +79,9 @@ type HealthInfo struct {
 // probeClient 专门用于毫秒级探活：超时极短，避免 CLI 启动路径被拖慢。
 var probeClient = &http.Client{Timeout: probeTimeout}
 
-// HomeDir 解析 TASKHUB_HOME，缺省为 ~/.taskhub。
+// HomeDir 解析 MAESGATE_HOME，缺省为 ~/.maesgate。
 func HomeDir() string {
-	if raw := strings.TrimSpace(os.Getenv("TASKHUB_HOME")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("MAESGATE_HOME")); raw != "" {
 		if resolved, err := expandHome(raw); err == nil {
 			return resolved
 		}
@@ -91,20 +91,20 @@ func HomeDir() string {
 	if err != nil || strings.TrimSpace(base) == "" {
 		base = "."
 	}
-	return filepath.Join(base, ".taskhub")
+	return filepath.Join(base, ".maesgate")
 }
 
-// Addr 解析 TASKHUB_ADDR，缺省为 0.0.0.0:7420。
+// Addr 解析 MAESGATE_ADDR，缺省为 0.0.0.0:7420。
 func Addr() string {
-	if raw := strings.TrimSpace(os.Getenv("TASKHUB_ADDR")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("MAESGATE_ADDR")); raw != "" {
 		return raw
 	}
 	return DefaultAddr
 }
 
-// BaseURL 解析 TASKHUB_URL，缺省由 Addr() 推导（0.0.0.0 / :: 自动映射为 127.0.0.1 供本机探活）。
+// BaseURL 解析 MAESGATE_URL，缺省由 Addr() 推导（0.0.0.0 / :: 自动映射为 127.0.0.1 供本机探活）。
 func BaseURL() string {
-	if raw := strings.TrimSpace(os.Getenv("TASKHUB_URL")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("MAESGATE_URL")); raw != "" {
 		return strings.TrimSuffix(raw, "/")
 	}
 	addr := Addr()
@@ -284,7 +284,7 @@ func EnsureDaemon(ctx context.Context, homeDir, addr string) error {
 }
 
 // autoRestartEnabled 判断版本漂移时是否允许自动重启守护进程：
-// 环境变量 TASKHUB_AUTO_RESTART_DAEMON=1 或 config.json 开启 auto_restart_on_version_drift。
+// 环境变量 MAESGATE_AUTO_RESTART_DAEMON=1 或 config.json 开启 auto_restart_on_version_drift。
 func autoRestartEnabled(homeDir string) bool {
 	if strings.TrimSpace(os.Getenv(autoRestartEnv)) == "1" {
 		return true
@@ -356,7 +356,7 @@ func RestartDaemon(ctx context.Context, homeDir, addr string) (prevVersion strin
 	return prevVersion, saved, nil
 }
 
-// spawnServe 以脱离父进程组的方式拉起 taskhub serve，并把输出重定向到 daemon.log。
+// spawnServe 以脱离父进程组的方式拉起 maesgate serve，并把输出重定向到 daemon.log。
 func spawnServe(homeDir, addr string) (Info, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -382,10 +382,10 @@ func spawnServe(homeDir, addr string) (Info, error) {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Env = append(os.Environ(),
-		"TASKHUB_HOME="+homeDir,
-		"TASKHUB_ADDR="+addr,
-		"TASKHUB_URL=http://"+addr,
-		"TASKHUB_DAEMON=1",
+		"MAESGATE_HOME="+homeDir,
+		"MAESGATE_ADDR="+addr,
+		"MAESGATE_URL=http://"+addr,
+		"MAESGATE_DAEMON=1",
 	)
 	cmd.SysProcAttr = detachSysProcAttr()
 	if err := cmd.Start(); err != nil {

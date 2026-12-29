@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
-	"github.com/744855705/agent-taskhub/core/internal/mgit"
-	"github.com/744855705/agent-taskhub/core/internal/model"
-	"github.com/744855705/agent-taskhub/core/internal/notify"
+	"github.com/744855705/maesgate/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/mgit"
+	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/notify"
 )
 
 // leaseTTL 是开窗租约的有效期：同一实例可无限续租，异实例在该窗口内只会被拒一次。
@@ -56,7 +56,7 @@ func (l *leaseStore) release(taskID string) {
 
 // taskBranch 返回任务分支的逻辑名 <integration>/<TaskID>。
 //
-// gitwt 内部会把嵌套名折叠成 taskhub/G001--G001-T01 再建 ref；建树与合并必须传同一个
+// gitwt 内部会把嵌套名折叠成 maesgate/G001--G001-T01 再建 ref；建树与合并必须传同一个
 // 逻辑名，映射才能落到同一条分支上。
 func (s *Server) taskBranch(group *model.Group, taskID string) string {
 	return strings.TrimSuffix(group.IntegrationBranch, "/") + "/" + taskID
@@ -67,7 +67,7 @@ func (s *Server) worktreeDir(repoPath, taskID string) string {
 	return filepath.Join(repoPath, ".worktrees", taskID)
 }
 
-// resolveIsolationMode 解析组级隔离模式（纯控制面配置，绝不读取节点磁盘 .taskhub.yml）。
+// resolveIsolationMode 解析组级隔离模式（纯控制面配置，绝不读取节点磁盘 .maesgate.yml）。
 func resolveIsolationMode(_ string, requested string) string {
 	if mode := strings.TrimSpace(requested); mode != "" {
 		return mode
@@ -253,24 +253,24 @@ func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
 	if repoName == "" || repoName == "." {
 		repoName = group.GroupID
 	}
-	gitHint := "Git 提交身份约定：请在隔离 worktree（`.worktrees/" + task.TaskID + "`）中使用你本机真实 Git 身份（`user.name` / `user.email`）提交代码，严禁使用虚构假身份；若未配置请立即通过 `taskhub-agent ask` 向架构师说明。"
+	gitHint := "Git 提交身份约定：请在隔离 worktree（`.worktrees/" + task.TaskID + "`）中使用你本机真实 Git 身份（`user.name` / `user.email`）提交代码，严禁使用虚构假身份；若未配置请立即通过 `maesgate-agent ask` 向架构师说明。"
 	if ov := s.groupGitOverride(group.GroupID); ov.Valid() {
 		gitHint = fmt.Sprintf("Git 提交身份约定（本次临时指定）：请在隔离 worktree 中使用 `git -c user.name=%q -c user.email=%q commit ...` 提交代码（不修改全局 git 配置）。", ov.Name, ov.Email)
 	}
-	return fmt.Sprintf("你是 TaskHub 2.0 托管的执行器会话，负责任务 %s（组 %s｜%s）。\n\n"+
+	return fmt.Sprintf("你是 MaesGate 2.0 托管的执行器会话，负责任务 %s（组 %s｜%s）。\n\n"+
 		"任务上下文（纯 API + Managed Git，无共享 .tasks/ 文件）：\n"+
 		"- 匹配项目目录名 repo_name: %s\n"+
 		"- 目标逻辑分支 branch_name: %s\n"+
 		"- Effective Base Commit: %s\n"+
 		"- 推荐本地隔离目录: .worktrees/%s（完成后随合并销毁，严禁直接污染主分支）\n\n"+
-		"请先加载 taskhub skill，然后通过 `taskhub-agent` 依次执行：\n"+
-		"1. `taskhub-agent status %s` 读取完整任务目标、目的与影响面\n"+
-		"2. `taskhub-agent claim %s --executor <你的名字> --session <本会话ID>`\n"+
+		"请先加载 maesgate skill，然后通过 `maesgate-agent` 依次执行：\n"+
+		"1. `maesgate-agent status %s` 读取完整任务目标、目的与影响面\n"+
+		"2. `maesgate-agent claim %s --executor <你的名字> --session <本会话ID>`\n"+
 		"3. 只读规划：确认改动文件清单、构建/测试命令与回滚方式\n"+
-		"4. `taskhub-agent submit-plan %s --files <csv> --commands <csv> --summary <摘要> --rollback <回滚方式>`\n"+
-		"5. `taskhub-agent watch %s --since-seq <seq>` 等待 Architect 裁决\n\n"+
+		"4. `maesgate-agent submit-plan %s --files <csv> --commands <csv> --summary <摘要> --rollback <回滚方式>`\n"+
+		"5. `maesgate-agent watch %s --since-seq <seq>` 等待 Architect 裁决\n\n"+
 		"未拿到 status=approved 与一次性 approval_id 之前，绝不修改任何代码。\n"+
-		"施工完成后，将变更提交并推送到 TaskHub Managed Git（`%s`），然后调用 `taskhub-agent submit-verify %s --summary <交付摘要>` 上报终验。\n\n"+
+		"施工完成后，将变更提交并推送到 MaesGate Managed Git（`%s`），然后调用 `maesgate-agent submit-verify %s --summary <交付摘要>` 上报终验。\n\n"+
 		"%s",
 		task.TaskID, group.GroupID, firstNonEmpty(group.Title, "-"),
 		repoName,

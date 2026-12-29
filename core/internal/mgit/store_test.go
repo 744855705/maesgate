@@ -74,17 +74,17 @@ func TestStoreQueriesWithRealGit(t *testing.T) {
 	work := t.TempDir()
 	initWorkRepo(t, work)
 	c1 := strings.TrimSpace(gitOK(t, work, "rev-parse", "HEAD"))
-	gitOK(t, work, "push", repoDir, "refs/heads/main:refs/heads/taskhub/G1/task/T1")
+	gitOK(t, work, "push", repoDir, "refs/heads/main:refs/heads/maesgate/G1/task/T1")
 
 	gitOK(t, work, "checkout", "-b", "feature")
 	c2 := commitFile(t, work, "feature.txt", "feature\n", "feature commit")
-	gitOK(t, work, "push", repoDir, "refs/heads/feature:refs/heads/taskhub/G1/task/T2")
+	gitOK(t, work, "push", repoDir, "refs/heads/feature:refs/heads/maesgate/G1/task/T2")
 
 	// EnsureRepo remains idempotent on a repository that already has objects.
 	if _, err := store.EnsureRepo(ctx, "proj"); err != nil {
 		t.Fatalf("EnsureRepo on populated repo: %v", err)
 	}
-	if tip := storeBranchTip(t, store, "proj", "refs/heads/taskhub/G1/task/T1"); tip != c1 {
+	if tip := storeBranchTip(t, store, "proj", "refs/heads/maesgate/G1/task/T1"); tip != c1 {
 		t.Fatalf("tip after re-EnsureRepo = %q, want %q", tip, c1)
 	}
 
@@ -100,21 +100,21 @@ func TestStoreQueriesWithRealGit(t *testing.T) {
 		t.Fatalf("IsAncestor with bad sha error = %v, want ErrInvalidSHA", err)
 	}
 
-	stat, err := store.DiffStat(ctx, "proj", "refs/heads/taskhub/G1/task/T1", "refs/heads/taskhub/G1/task/T2")
+	stat, err := store.DiffStat(ctx, "proj", "refs/heads/maesgate/G1/task/T1", "refs/heads/maesgate/G1/task/T2")
 	if err != nil {
 		t.Fatalf("DiffStat: %v", err)
 	}
 	if !strings.Contains(stat, "feature.txt") {
 		t.Fatalf("DiffStat output missing changed file:\n%s", stat)
 	}
-	if _, err := store.DiffStat(ctx, "proj", "--stat", "refs/heads/taskhub/G1/task/T2"); !errors.Is(err, ErrInvalidRef) {
+	if _, err := store.DiffStat(ctx, "proj", "--stat", "refs/heads/maesgate/G1/task/T2"); !errors.Is(err, ErrInvalidRef) {
 		t.Fatalf("DiffStat with option-like ref error = %v, want ErrInvalidRef", err)
 	}
 
-	if tip, err := store.ResolveRef(ctx, "proj", "refs/heads/taskhub/G1/task/T2"); err != nil || tip != c2 {
+	if tip, err := store.ResolveRef(ctx, "proj", "refs/heads/maesgate/G1/task/T2"); err != nil || tip != c2 {
 		t.Fatalf("ResolveRef(T2) = %q, %v; want %q", tip, err, c2)
 	}
-	if tip, err := store.BranchTip(ctx, "proj", "refs/heads/taskhub/G1/task/T1"); err != nil || tip != c1 {
+	if tip, err := store.BranchTip(ctx, "proj", "refs/heads/maesgate/G1/task/T1"); err != nil || tip != c1 {
 		t.Fatalf("BranchTip(T1) = %q, %v; want %q", tip, err, c1)
 	}
 	if _, err := store.ResolveRef(ctx, "proj", "refs/heads/does-not-exist"); !errors.Is(err, ErrRefNotFound) {
@@ -135,35 +135,35 @@ func TestStoreQueriesWithRealGit(t *testing.T) {
 	for _, branch := range branches {
 		found[branch.Ref] = branch.Commit
 	}
-	if found["refs/heads/taskhub/G1/task/T1"] != c1 || found["refs/heads/taskhub/G1/task/T2"] != c2 {
+	if found["refs/heads/maesgate/G1/task/T1"] != c1 || found["refs/heads/maesgate/G1/task/T2"] != c2 {
 		t.Fatalf("ListBranches = %+v", branches)
 	}
 
-	if base, err := store.MergeBase(ctx, "proj", "refs/heads/taskhub/G1/task/T1", "refs/heads/taskhub/G1/task/T2"); err != nil || base != c1 {
+	if base, err := store.MergeBase(ctx, "proj", "refs/heads/maesgate/G1/task/T1", "refs/heads/maesgate/G1/task/T2"); err != nil || base != c1 {
 		t.Fatalf("MergeBase(T1, T2) = %q, %v; want %q", base, err, c1)
 	}
-	if root, err := store.RootCommit(ctx, "proj", "refs/heads/taskhub/G1/task/T2"); err != nil || root != c1 {
+	if root, err := store.RootCommit(ctx, "proj", "refs/heads/maesgate/G1/task/T2"); err != nil || root != c1 {
 		t.Fatalf("RootCommit(T2) = %q, %v; want %q", root, err, c1)
 	}
 
 	// Deleting an archived task branch works; protected refs are refused.
-	if err := store.DeleteBranchRef(ctx, "proj", "refs/heads/taskhub/G1/task/T2"); err != nil {
+	if err := store.DeleteBranchRef(ctx, "proj", "refs/heads/maesgate/G1/task/T2"); err != nil {
 		t.Fatalf("DeleteBranchRef(task/T2): %v", err)
 	}
-	if _, err := store.ResolveRef(ctx, "proj", "refs/heads/taskhub/G1/task/T2"); !errors.Is(err, ErrRefNotFound) {
+	if _, err := store.ResolveRef(ctx, "proj", "refs/heads/maesgate/G1/task/T2"); !errors.Is(err, ErrRefNotFound) {
 		t.Fatalf("T2 still resolves after delete: %v", err)
 	}
 	for _, ref := range []string{
-		"refs/heads/taskhub/G1/base",
+		"refs/heads/maesgate/G1/base",
 		"refs/heads/main",
 		"refs/tags/v1",
-		"refs/heads/taskhub/G1/task/",
+		"refs/heads/maesgate/G1/task/",
 	} {
 		if err := store.DeleteBranchRef(ctx, "proj", ref); !errors.Is(err, ErrRefNotAllowed) {
 			t.Errorf("DeleteBranchRef(%q) error = %v, want ErrRefNotAllowed", ref, err)
 		}
 	}
-	if err := store.DeleteBranchRef(ctx, "missing", "refs/heads/taskhub/G1/task/T1"); !errors.Is(err, ErrRepoNotFound) {
+	if err := store.DeleteBranchRef(ctx, "missing", "refs/heads/maesgate/G1/task/T1"); !errors.Is(err, ErrRepoNotFound) {
 		t.Fatalf("DeleteBranchRef on missing repo error = %v, want ErrRepoNotFound", err)
 	}
 }
@@ -183,8 +183,8 @@ func TestEvaluateRefUpdateComputesBaseAncestry(t *testing.T) {
 	c1 := strings.TrimSpace(gitOK(t, work, "rev-parse", "HEAD"))
 	c2 := commitFile(t, work, "two.txt", "two\n", "second commit")
 	gitOK(t, work, "push", repoDir,
-		"refs/heads/main:refs/heads/taskhub/G1/base",
-		"refs/heads/main:refs/heads/taskhub/G1/task/T1")
+		"refs/heads/main:refs/heads/maesgate/G1/base",
+		"refs/heads/main:refs/heads/maesgate/G1/task/T1")
 
 	baseRef := GroupBaseRef("G1")
 	if err := store.EvaluateRefUpdate(ctx, "proj", RefUpdateInput{

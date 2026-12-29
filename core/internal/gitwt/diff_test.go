@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/gitwt"
 )
 
 func newTrackedRepo(t *testing.T) string {

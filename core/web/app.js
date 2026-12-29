@@ -318,9 +318,9 @@
       if (response.status === 401 && String(path || "").indexOf("/api/v1/auth/") !== 0) {
         state.adminAuthenticated = false;
         state.adminCsrfToken = "";
-        if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
-            typeof window.TaskHubModules.authNodesPanel.openLogin === "function") {
-          window.TaskHubModules.authNodesPanel.openLogin("登录已过期，请重新登录");
+        if (window.MaesGateModules && window.MaesGateModules.authNodesPanel &&
+            typeof window.MaesGateModules.authNodesPanel.openLogin === "function") {
+          window.MaesGateModules.authNodesPanel.openLogin("登录已过期，请重新登录");
         }
       }
       throw httpError;
@@ -544,8 +544,8 @@
       var payload = await api("/api/v1/metrics");
       if (seq !== requestSeq.metrics) { return; }
       var metrics = payload && payload.metrics ? payload.metrics : null;
-      if (window.TaskHubModules && typeof window.TaskHubModules.renderOverviewMetrics === "function") {
-        window.TaskHubModules.renderOverviewMetrics(box, metrics);
+      if (window.MaesGateModules && typeof window.MaesGateModules.renderOverviewMetrics === "function") {
+        window.MaesGateModules.renderOverviewMetrics(box, metrics);
       } else {
         box.innerHTML = `<p class="muted">效能度量模块未加载。</p>`;
       }
@@ -560,8 +560,8 @@
     var tasks = Array.isArray(detail.tasks) ? detail.tasks : [];
     var dagBox = byId("group-page-dag-body");
     if (dagBox) {
-      if (window.TaskHubModules && typeof window.TaskHubModules.renderGroupDagSvg === "function") {
-        window.TaskHubModules.renderGroupDagSvg(dagBox, group, tasks, function (taskId) {
+      if (window.MaesGateModules && typeof window.MaesGateModules.renderGroupDagSvg === "function") {
+        window.MaesGateModules.renderGroupDagSvg(dagBox, group, tasks, function (taskId) {
           openTaskPage(taskId, true);
         });
       } else {
@@ -571,16 +571,16 @@
     var metricsBox = byId("group-page-metrics-body");
     if (metricsBox) {
       var metrics = state.groupMetricsData || detail.metrics || null;
-      if (window.TaskHubModules && typeof window.TaskHubModules.renderGroupMetrics === "function") {
-        window.TaskHubModules.renderGroupMetrics(metricsBox, metrics);
+      if (window.MaesGateModules && typeof window.MaesGateModules.renderGroupMetrics === "function") {
+        window.MaesGateModules.renderGroupMetrics(metricsBox, metrics);
       } else {
         metricsBox.innerHTML = `<p class="muted">度量模块未加载。</p>`;
       }
     }
     var diffBox = byId("group-page-diff-body");
     if (diffBox) {
-      if (window.TaskHubModules && typeof window.TaskHubModules.renderPatchDiff === "function") {
-        window.TaskHubModules.renderPatchDiff(diffBox, state.groupDiffData, aggregateScopeCheck(tasks));
+      if (window.MaesGateModules && typeof window.MaesGateModules.renderPatchDiff === "function") {
+        window.MaesGateModules.renderPatchDiff(diffBox, state.groupDiffData, aggregateScopeCheck(tasks));
       } else {
         diffBox.innerHTML = `<p class="muted">Diff 模块未加载。</p>`;
       }
@@ -898,7 +898,7 @@
 
   async function approveExecutorFromCard(nodeId, displayName, button) {
     if (!nodeId) { return; }
-    var panel = window.TaskHubModules && window.TaskHubModules.authNodesPanel;
+    var panel = window.MaesGateModules && window.MaesGateModules.authNodesPanel;
     if (panel && typeof panel.isAuthenticated === "function" && !panel.isAuthenticated()) {
       if (typeof panel.openLogin === "function") {
         panel.openLogin("请先使用 Admin Key 登录管理员后再授权执行器");
@@ -2339,7 +2339,7 @@
     ];
     var contentHtml = "";
     if (active === "design") {
-      contentHtml = renderRichDoc(designDoc, "该任务组尚未落盘总需求设计文档（DESIGN.md）。后续经 /taskhub 拆包时会自动生成并展示在这里。", "group-design");
+      contentHtml = renderRichDoc(designDoc, "该任务组尚未落盘总需求设计文档（DESIGN.md）。后续经 /maesgate 拆包时会自动生成并展示在这里。", "group-design");
     } else if (active === "manifest") {
       contentHtml = renderRichDoc(manifest, "暂无 MANIFEST.md 架构师交接单。", "group-manifest");
     } else if (active === "git") {
@@ -2661,8 +2661,8 @@
     byId("detail-approvals").innerHTML = renderApprovals(detail.approvals);
     var taskDiffBox = byId("task-page-diff-body");
     if (taskDiffBox) {
-      if (window.TaskHubModules && typeof window.TaskHubModules.renderPatchDiff === "function") {
-        window.TaskHubModules.renderPatchDiff(taskDiffBox, diffData || null, detail.scope_check || null);
+      if (window.MaesGateModules && typeof window.MaesGateModules.renderPatchDiff === "function") {
+        window.MaesGateModules.renderPatchDiff(taskDiffBox, diffData || null, detail.scope_check || null);
       } else {
         taskDiffBox.innerHTML = `<p class="muted">Diff 模块未加载。</p>`;
       }
@@ -2818,15 +2818,15 @@
     var events = detail && Array.isArray(detail.events) ? detail.events : [];
     var info = deriveTaskMergeInfo(task, events);
     var baseCommit = String(task.effective_base_commit || (group && group.base_commit) || "").trim() || "—";
-    var managedBaseBranch = group && group.group_id ? "refs/heads/taskhub/" + group.group_id + "/base" : "";
+    var managedBaseBranch = group && group.group_id ? "refs/heads/maesgate/" + group.group_id + "/base" : "";
     var baseBranch = String(info.targetBaseBranch || managedBaseBranch || (group && group.integration_branch) || "").trim() || "—";
     var taskBranch = String(info.sourceTaskBranch || task.branch_name || "").trim() || "—";
     var preflight = deriveTaskPreflight(task, events, baseCommit);
     var taskStatus = String(task.status || "");
     var canMerge = !info.branchDeleted && !info.active && taskStatus !== "staged" && taskStatus !== "blocked" && taskStatus !== "ready";
     var canDelete = !info.branchDeleted && taskBranch !== "—";
-    var rawLabel = window.TaskHubModules && typeof window.TaskHubModules.mergeStatusLabel === "function"
-      ? window.TaskHubModules.mergeStatusLabel(info.status)
+    var rawLabel = window.MaesGateModules && typeof window.MaesGateModules.mergeStatusLabel === "function"
+      ? window.MaesGateModules.mergeStatusLabel(info.status)
       : "";
     box.innerHTML = `
       <div class="task-git-grid">
@@ -2845,8 +2845,8 @@
       <div id="task-page-git-merge" class="merge-progress-container"></div>
     `;
     var mergeBox = byId("task-page-git-merge");
-    if (mergeBox && window.TaskHubModules && typeof window.TaskHubModules.renderMergeProgress === "function") {
-      window.TaskHubModules.renderMergeProgress(mergeBox, Object.assign({}, info, {
+    if (mergeBox && window.MaesGateModules && typeof window.MaesGateModules.renderMergeProgress === "function") {
+      window.MaesGateModules.renderMergeProgress(mergeBox, Object.assign({}, info, {
         updatedAt: info.updatedAt ? formatTime(info.updatedAt) : ""
       }));
     }
@@ -2864,7 +2864,7 @@
       showToast("任务缺少所属任务组，无法发起合并", "error");
       return;
     }
-    var authPanel = window.TaskHubModules && window.TaskHubModules.authNodesPanel;
+    var authPanel = window.MaesGateModules && window.MaesGateModules.authNodesPanel;
     if (!authPanel || typeof authPanel.adminRequest !== "function") {
       showToast("节点与授权模块未加载，无法发起合并", "error");
       return;
@@ -2899,12 +2899,12 @@
       showToast("任务缺少所属任务组，无法删除分支", "error");
       return;
     }
-    var authPanel = window.TaskHubModules && window.TaskHubModules.authNodesPanel;
+    var authPanel = window.MaesGateModules && window.MaesGateModules.authNodesPanel;
     if (!authPanel || typeof authPanel.adminRequest !== "function") {
       showToast("节点与授权模块未加载，无法删除任务分支", "error");
       return;
     }
-    if (!window.confirm("确认删除任务 " + taskId + " 的留档分支？\n该操作仅删除 TaskHub Managed Git 中的任务分支 ref，任务历史与合并提交保留，删除后不可恢复。")) {
+    if (!window.confirm("确认删除任务 " + taskId + " 的留档分支？\n该操作仅删除 MaesGate Managed Git 中的任务分支 ref，任务历史与合并提交保留，删除后不可恢复。")) {
       return;
     }
     if (button) { button.disabled = true; }
@@ -2943,7 +2943,7 @@
     ];
     var bodyHtml = "";
     if (active === "design") {
-      bodyHtml = renderRichDoc(designDoc, "所属任务组尚未落盘原始总需求设计文档（DESIGN.md）。后续经 /taskhub 拆包时会自动生成并同步展示在每个子任务详情页中。", "task-design");
+      bodyHtml = renderRichDoc(designDoc, "所属任务组尚未落盘原始总需求设计文档（DESIGN.md）。后续经 /maesgate 拆包时会自动生成并同步展示在每个子任务详情页中。", "task-design");
     } else if (active === "task_md") {
       bodyHtml = renderRichDoc(taskMd, "暂无 TASK.md", "task-md");
     } else if (active === "report") {
@@ -3699,8 +3699,8 @@
       var el = byId("event-" + key);
       if (el) { el.checked = !!events[key]; }
     });
-    if (window.TaskHubModules && typeof window.TaskHubModules.renderShellHooks === "function") {
-      window.TaskHubModules.renderShellHooks(Array.isArray(cfg.shell_hooks) ? cfg.shell_hooks : []);
+    if (window.MaesGateModules && typeof window.MaesGateModules.renderShellHooks === "function") {
+      window.MaesGateModules.renderShellHooks(Array.isArray(cfg.shell_hooks) ? cfg.shell_hooks : []);
     }
   }
 
@@ -3738,8 +3738,8 @@
     base.wecom_aibot = aibot;
     system.enabled = byId("system-enabled").checked;
     base.system = system;
-    if (window.TaskHubModules && typeof window.TaskHubModules.collectShellHooks === "function") {
-      base.shell_hooks = window.TaskHubModules.collectShellHooks();
+    if (window.MaesGateModules && typeof window.MaesGateModules.collectShellHooks === "function") {
+      base.shell_hooks = window.MaesGateModules.collectShellHooks();
     }
     return base;
   }
@@ -3959,15 +3959,15 @@
       void loadDeliveries();
     } else if (name === "disaster") {
       void loadHealth();
-      if (window.TaskHubModules && window.TaskHubModules.opsPanel) {
-        window.TaskHubModules.opsPanel.load();
+      if (window.MaesGateModules && window.MaesGateModules.opsPanel) {
+        window.MaesGateModules.opsPanel.load();
       }
     } else if (name === "helper") {
       void loadHelperTab();
     } else if (name === "nodes") {
-      if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
-          typeof window.TaskHubModules.authNodesPanel.onShow === "function") {
-        void window.TaskHubModules.authNodesPanel.onShow();
+      if (window.MaesGateModules && window.MaesGateModules.authNodesPanel &&
+          typeof window.MaesGateModules.authNodesPanel.onShow === "function") {
+        void window.MaesGateModules.authNodesPanel.onShow();
       }
     } else {
       void loadBoard();
@@ -4022,8 +4022,8 @@
         void loadDeliveries();
       } else if (state.activeTab === "disaster") {
         void loadHealth();
-        if (window.TaskHubModules && window.TaskHubModules.opsPanel) {
-          window.TaskHubModules.opsPanel.reload();
+        if (window.MaesGateModules && window.MaesGateModules.opsPanel) {
+          window.MaesGateModules.opsPanel.reload();
         }
       } else if (state.activeTab === "group-detail" && state.selectedGroupId) {
         void refreshGroupDrawer(state.selectedGroupId, false);
@@ -4032,9 +4032,9 @@
       } else if (state.activeTab === "helper") {
         void loadHelperTab();
       } else if (state.activeTab === "nodes") {
-        if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
-            typeof window.TaskHubModules.authNodesPanel.onShow === "function") {
-          void window.TaskHubModules.authNodesPanel.onShow();
+        if (window.MaesGateModules && window.MaesGateModules.authNodesPanel &&
+            typeof window.MaesGateModules.authNodesPanel.onShow === "function") {
+          void window.MaesGateModules.authNodesPanel.onShow();
         }
       } else if (state.activeTab === "board") {
         void loadOverviewMetrics();
@@ -4575,9 +4575,9 @@
       state.adminAuthenticated = false;
       state.adminCsrfToken = "";
     }
-    if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
-        typeof window.TaskHubModules.authNodesPanel.syncAuthStatus === "function") {
-      window.TaskHubModules.authNodesPanel.syncAuthStatus({
+    if (window.MaesGateModules && window.MaesGateModules.authNodesPanel &&
+        typeof window.MaesGateModules.authNodesPanel.syncAuthStatus === "function") {
+      window.MaesGateModules.authNodesPanel.syncAuthStatus({
         initialized: state.adminInitialized,
         authenticated: state.adminAuthenticated,
         admin_id: "admin",
@@ -4590,17 +4590,17 @@
   }
 
   function initModules() {
-    if (window.TaskHubModules && window.TaskHubModules.opsPanel &&
-        typeof window.TaskHubModules.opsPanel.init === "function") {
-      window.TaskHubModules.opsPanel.init({
+    if (window.MaesGateModules && window.MaesGateModules.opsPanel &&
+        typeof window.MaesGateModules.opsPanel.init === "function") {
+      window.MaesGateModules.opsPanel.init({
         api: api,
         showToast: showToast,
         escapeHtml: escapeHtml
       });
     }
-    if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
-        typeof window.TaskHubModules.authNodesPanel.init === "function") {
-      void window.TaskHubModules.authNodesPanel.init({
+    if (window.MaesGateModules && window.MaesGateModules.authNodesPanel &&
+        typeof window.MaesGateModules.authNodesPanel.init === "function") {
+      void window.MaesGateModules.authNodesPanel.init({
         api: api,
         showToast: showToast,
         escapeHtml: escapeHtml,

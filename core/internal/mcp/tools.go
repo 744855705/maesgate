@@ -284,13 +284,13 @@ func (s *Server) getTaskTool() tool {
 func (s *Server) createGroupTool() tool {
 	return tool{
 		Name:        "create_group",
-		Description: "注册一个 staged 任务组并建立集成枝 taskhub/<GroupID>（主分支零改动）。",
+		Description: "注册一个 staged 任务组并建立集成枝 maesgate/<GroupID>（主分支零改动）。",
 		InputSchema: jsonObject(map[string]any{
 			"group_id":           strProp("任务组 ID，例如 G001"),
 			"repo_path":          strProp("仓库绝对路径"),
 			"base_commit":        strProp("基准提交（短哈希或分支名）"),
 			"title":              strProp("任务组标题"),
-			"integration_branch":       strProp("可选：集成枝名，默认 taskhub/<GroupID>"),
+			"integration_branch":       strProp("可选：集成枝名，默认 maesgate/<GroupID>"),
 			"default_executor":         strProp("可选：组级默认目标执行器 ID（仅暂存时留空）"),
 			"default_model":            strProp("可选：组级默认目标模型 ID（仅暂存时留空）"),
 			"default_model_provider":   strProp("可选：组级默认模型提供方 ID"),

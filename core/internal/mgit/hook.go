@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	// TaskHubRefPrefix is the namespace that may be written through Managed Git.
-	TaskHubRefPrefix = "refs/heads/taskhub/"
+	// MaesGateRefPrefix is the namespace that may be written through Managed Git.
+	MaesGateRefPrefix = "refs/heads/maesgate/"
 )
 
 var (
@@ -34,7 +34,7 @@ var (
 // RefUpdateInput is one pre-receive ref update together with the identity and
 // authorization facts the Go hook collected for it.
 type RefUpdateInput struct {
-	// Ref is the full ref name, e.g. refs/heads/taskhub/<group>/task/<task>.
+	// Ref is the full ref name, e.g. refs/heads/maesgate/<group>/task/<task>.
 	Ref string
 	// OldSHA is the current tip (all zeros for a new ref).
 	OldSHA string
@@ -48,7 +48,7 @@ type RefUpdateInput struct {
 	// Role is optional; when set it must be "executor".
 	Role string
 
-	// MergeGrantValid must be true to update refs/heads/taskhub/<g>/base.
+	// MergeGrantValid must be true to update refs/heads/maesgate/<g>/base.
 	MergeGrantValid bool
 	// MergeGrantGroup and MergeGrantRef, when non-empty, further scope the
 	// grant and must match the ref being updated.
@@ -63,20 +63,20 @@ type RefUpdateInput struct {
 
 // GroupBaseRef returns the group integration base ref name.
 func GroupBaseRef(groupID string) string {
-	return TaskHubRefPrefix + groupID + "/base"
+	return MaesGateRefPrefix + groupID + "/base"
 }
 
 // TaskBranchRef returns the per-task development branch ref name.
 func TaskBranchRef(groupID, taskID string) string {
-	return TaskHubRefPrefix + groupID + "/task/" + taskID
+	return MaesGateRefPrefix + groupID + "/task/" + taskID
 }
 
-// ParseTaskRef parses refs/heads/taskhub/<group>/task/<task>.
+// ParseTaskRef parses refs/heads/maesgate/<group>/task/<task>.
 func ParseTaskRef(ref string) (groupID, taskID string, ok bool) {
-	if !strings.HasPrefix(ref, TaskHubRefPrefix) {
+	if !strings.HasPrefix(ref, MaesGateRefPrefix) {
 		return "", "", false
 	}
-	parts := strings.Split(strings.TrimPrefix(ref, TaskHubRefPrefix), "/")
+	parts := strings.Split(strings.TrimPrefix(ref, MaesGateRefPrefix), "/")
 	if len(parts) != 3 || parts[1] != "task" {
 		return "", "", false
 	}
@@ -86,12 +86,12 @@ func ParseTaskRef(ref string) (groupID, taskID string, ok bool) {
 	return parts[0], parts[2], true
 }
 
-// ParseBaseRef parses refs/heads/taskhub/<group>/base.
+// ParseBaseRef parses refs/heads/maesgate/<group>/base.
 func ParseBaseRef(ref string) (groupID string, ok bool) {
-	if !strings.HasPrefix(ref, TaskHubRefPrefix) {
+	if !strings.HasPrefix(ref, MaesGateRefPrefix) {
 		return "", false
 	}
-	parts := strings.Split(strings.TrimPrefix(ref, TaskHubRefPrefix), "/")
+	parts := strings.Split(strings.TrimPrefix(ref, MaesGateRefPrefix), "/")
 	if len(parts) != 2 || parts[1] != "base" || !validRefComponent(parts[0]) {
 		return "", false
 	}
@@ -135,9 +135,9 @@ func IsZeroSHA(sha string) bool {
 }
 
 // ValidateRefUpdate enforces the Managed Git ref ACL:
-//   - executors may only update refs/heads/taskhub/<g>/task/<t> for the task
+//   - executors may only update refs/heads/maesgate/<g>/task/<t> for the task
 //     they are bound to;
-//   - refs/heads/taskhub/<g>/base may only be updated (fast-forward) with a
+//   - refs/heads/maesgate/<g>/base may only be updated (fast-forward) with a
 //     valid one-time merge grant;
 //   - other namespaces, ref deletions and non-executor roles are rejected.
 //
@@ -178,7 +178,7 @@ func ValidateRefUpdate(in RefUpdateInput) error {
 		return nil
 	}
 
-	return fmt.Errorf("%w: only refs/heads/taskhub/<group>/task/<task> (or base with a merge grant) may be written: %q", ErrRefNotAllowed, in.Ref)
+	return fmt.Errorf("%w: only refs/heads/maesgate/<group>/task/<task> (or base with a merge grant) may be written: %q", ErrRefNotAllowed, in.Ref)
 }
 
 // EvaluateRefUpdate validates one ref update and, for base refs with both tips

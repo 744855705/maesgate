@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 const taskColumns = `task_id, group_id, title, notes, purpose, goal, impact_scope, task_dir, status,

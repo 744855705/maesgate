@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/daemon"
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
-	"github.com/744855705/agent-taskhub/core/internal/model"
-	"github.com/744855705/agent-taskhub/core/web"
+	"github.com/744855705/maesgate/core/internal/daemon"
+	"github.com/744855705/maesgate/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/web"
 )
 
 // inlinePreview 从 SQLite 持久化字段构造只读预览对象，绝不访问节点文件系统。

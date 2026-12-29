@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	// PackageTypeServer marks a taskhub server release package.
+	// PackageTypeServer marks a maesgate server release package.
 	PackageTypeServer = "server"
 	// PackageTypePlugin marks a host plugin release package.
 	PackageTypePlugin = "plugin"
@@ -184,7 +184,7 @@ func normalizeAndValidateManifest(manifest *Manifest) error {
 		}
 		manifest.MCPConfig.ServerName = strings.TrimSpace(manifest.MCPConfig.ServerName)
 		if manifest.MCPConfig.ServerName == "" {
-			manifest.MCPConfig.ServerName = "taskhub"
+			manifest.MCPConfig.ServerName = "maesgate"
 		}
 		if len(manifest.MCPConfig.Entry) == 0 {
 			return fmt.Errorf("%w: mcp_config.entry must not be empty", ErrInvalidManifest)

@@ -14,7 +14,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/daemon"
+	"github.com/744855705/maesgate/core/internal/daemon"
 )
 
 // Role 决定暴露哪一套工具集。
@@ -25,7 +25,7 @@ const (
 	RoleExecutor  Role = "executor"
 
 	protocolVersion = "2024-11-05"
-	serverName      = "taskhub-mcp"
+	serverName      = "maesgate-mcp"
 
 	jsonrpcParseError     = -32700
 	jsonrpcMethodNotFound = -32601
@@ -91,7 +91,7 @@ func NewWithArchitect(role Role, baseURL, token, architect string, in io.Reader,
 	return server, nil
 }
 
-// architectTransport 为 MCP 后端调用附加 X-Taskhub-Architect 头。
+// architectTransport 为 MCP 后端调用附加 X-Maesgate-Architect 头。
 type architectTransport struct {
 	base      http.RoundTripper
 	architect string
@@ -99,7 +99,7 @@ type architectTransport struct {
 
 func (t *architectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
-	clone.Header.Set("X-Taskhub-Architect", t.architect)
+	clone.Header.Set("X-Maesgate-Architect", t.architect)
 	base := t.base
 	if base == nil {
 		base = http.DefaultTransport

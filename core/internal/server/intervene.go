@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/dag"
-	"github.com/744855705/agent-taskhub/core/internal/mgit"
-	"github.com/744855705/agent-taskhub/core/internal/model"
-	"github.com/744855705/agent-taskhub/core/internal/notify"
+	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/mgit"
+	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/notify"
 )
 
 // 5 档统一分级介入动作。
@@ -344,7 +344,7 @@ func actualTaskBranchName(integrationBranch, taskBranch string) string {
 	return base + "--" + rest
 }
 
-// destroyTaskWorktree 在 2.0 架构下仅清理 TaskHub Managed Git 中的未合入任务分支 ref，
+// destroyTaskWorktree 在 2.0 架构下仅清理 MaesGate Managed Git 中的未合入任务分支 ref，
 // 绝不访问节点磁盘 worktree（节点侧 .worktrees/<task_id> 由执行器智能体负责销毁）。
 func (s *Server) destroyTaskWorktree(ctx context.Context, group *model.Group, task *model.Task, preserve bool) error {
 	if preserve || group == nil || task == nil || s.mgitStore == nil {

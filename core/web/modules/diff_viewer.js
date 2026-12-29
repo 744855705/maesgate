@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var root = (window.TaskHubModules = window.TaskHubModules || {});
+  var root = (window.MaesGateModules = window.MaesGateModules || {});
 
   function escapeHtml(value) {
     return String(value == null ? "" : value)

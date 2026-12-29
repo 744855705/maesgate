@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 var (
@@ -20,7 +20,7 @@ var (
 	ErrArtifactNotFound = errors.New("helper: artifact not found")
 )
 
-// helperRunsRelDir 是留痕相对目录（POSIX 形式，统一存放在 TaskHub 服务端 home 下，绝不写入用户仓库 .tasks/）。
+// helperRunsRelDir 是留痕相对目录（POSIX 形式，统一存放在 MaesGate 服务端 home 下，绝不写入用户仓库 .tasks/）。
 const helperRunsRelDir = "helper/runs"
 
 // ArtifactBundle 是写入一次运行全部留痕所需的数据。
@@ -48,7 +48,7 @@ type fileArtifactWriter struct {
 // NewArtifactWriter 构造默认留痕写入器。
 func NewArtifactWriter() ArtifactWriter { return fileArtifactWriter{} }
 
-// NewArtifactWriterAt 构造固定落盘到服务端指定目录（如 ~/.taskhub）的留痕写入器，彻底不访问用户仓库路径。
+// NewArtifactWriterAt 构造固定落盘到服务端指定目录（如 ~/.maesgate）的留痕写入器，彻底不访问用户仓库路径。
 func NewArtifactWriterAt(rootDir string) ArtifactWriter {
 	return fileArtifactWriter{rootDir: strings.TrimSpace(rootDir)}
 }

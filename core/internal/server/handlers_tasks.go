@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/dag"
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
-	"github.com/744855705/agent-taskhub/core/internal/model"
-	"github.com/744855705/agent-taskhub/core/internal/notify"
+	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/notify"
 )
 
 // createGroupRequest 是 POST /api/v1/groups 的请求体（与 .tasks 的 group.json 同构）。
@@ -106,14 +106,14 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	ownerArchitect := s.authorizer.NormalizeID(req.OwnerArchitect)
 	if caller != "" {
 		if ownerArchitect != "" && ownerArchitect != caller {
-			writeFlatError(w, http.StatusBadRequest, "bad_request", "owner_architect must match X-Taskhub-Architect")
+			writeFlatError(w, http.StatusBadRequest, "bad_request", "owner_architect must match X-Maesgate-Architect")
 			return
 		}
 		ownerArchitect = caller
 	}
 	branch := strings.TrimSpace(req.IntegrationBranch)
 	if branch == "" && groupID != "" {
-		branch = "taskhub/" + groupID
+		branch = "maesgate/" + groupID
 	}
 	isolationMode := strings.TrimSpace(req.IsolationMode)
 	effectiveIsolation := resolveIsolationMode(req.RepoPath, isolationMode)
@@ -205,7 +205,7 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 	caller := s.callerArchitect(r)
 	architectFilter := strings.TrimSpace(q.Get("architect"))
 	if caller != "" {
-		// 携带 X-Taskhub-Architect 时强制锁定自身，绝不能靠 ?architect=other 越权看别人的组。
+		// 携带 X-Maesgate-Architect 时强制锁定自身，绝不能靠 ?architect=other 越权看别人的组。
 		architectFilter = caller
 		groups = s.authorizer.FilterGroups(caller, groups)
 	}

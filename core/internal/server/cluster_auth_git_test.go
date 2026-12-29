@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/mgit"
+	"github.com/744855705/maesgate/core/internal/mgit"
 )
 
 const testClusterAdminKey = "cluster-test-admin-key"
@@ -168,13 +168,13 @@ func waitClusterSSE(t *testing.T, events <-chan clusterSSEEvent, want string) cl
 }
 
 // setupClusterHookHelper 让 Managed Git 裸仓的 pre-receive shim 调用本测试二进制的
-// Go hook 子进程（生产环境由 taskhub git hook pre-receive 承担同一逻辑）。
+// Go hook 子进程（生产环境由 maesgate git hook pre-receive 承担同一逻辑）。
 func setupClusterHookHelper(t *testing.T, h *harness) {
 	t.Helper()
 	binary := os.Args[0]
 	quoted := "'" + strings.ReplaceAll(binary, "'", `'\''`) + "'"
 	script := filepath.Join(t.TempDir(), "pre-receive-helper.sh")
-	content := "#!/bin/sh\nTASKHUB_TEST_PRE_RECEIVE_HELPER=1 exec " + quoted + " -test.run='^TestPreReceiveHookSubprocess$'\n"
+	content := "#!/bin/sh\nMAESGATE_TEST_PRE_RECEIVE_HELPER=1 exec " + quoted + " -test.run='^TestPreReceiveHookSubprocess$'\n"
 	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
 		t.Fatalf("write hook helper script: %v", err)
 	}
@@ -185,7 +185,7 @@ func setupClusterHookHelper(t *testing.T, h *harness) {
 
 // TestPreReceiveHookSubprocess 是测试用 hook 子进程入口；正常测试轮直接返回。
 func TestPreReceiveHookSubprocess(t *testing.T) {
-	if os.Getenv("TASKHUB_TEST_PRE_RECEIVE_HELPER") != "1" {
+	if os.Getenv("MAESGATE_TEST_PRE_RECEIVE_HELPER") != "1" {
 		return
 	}
 	if err := RunPreReceiveHook(context.Background(), PreReceiveHookOptions{Stdin: os.Stdin}); err != nil {
@@ -217,7 +217,7 @@ func createExecutorNode(t *testing.T, h *harness, nodeID, agentID string) string
 		t.Fatalf("node approve: got %d (%v)", code, approved)
 	}
 	token, _ := approved["node_token"].(string)
-	if !strings.HasPrefix(token, "thn_") {
+	if !strings.HasPrefix(token, "mgn_") {
 		t.Fatalf("approve returned invalid node token: %v", approved)
 	}
 	return token
@@ -307,7 +307,7 @@ func TestClusterNodeChannelAChannelBPairingAndRevoke(t *testing.T) {
 		t.Fatalf("node hello: got %d (%v)", code, hello)
 	}
 	pendingToken, _ := hello["pending_token"].(string)
-	if !strings.HasPrefix(pendingToken, "thw_") {
+	if !strings.HasPrefix(pendingToken, "mgw_") {
 		t.Fatalf("hello returned invalid pending_token: %v", hello)
 	}
 	if hello["status"] != "pending" {
@@ -324,7 +324,7 @@ func TestClusterNodeChannelAChannelBPairingAndRevoke(t *testing.T) {
 		t.Fatalf("approve node: got %d (%v)", code, approved)
 	}
 	token1, _ := approved["node_token"].(string)
-	if !strings.HasPrefix(token1, "thn_") {
+	if !strings.HasPrefix(token1, "mgn_") {
 		t.Fatalf("approve returned invalid token: %v", approved)
 	}
 	if pushed, _ := approved["pushed"].(bool); !pushed {
@@ -352,7 +352,7 @@ func TestClusterNodeChannelAChannelBPairingAndRevoke(t *testing.T) {
 		t.Fatalf("pairing-code: got %d (%v)", code, pairing)
 	}
 	pairingCode, _ := pairing["pairing_code"].(string)
-	if !strings.HasPrefix(pairingCode, "thp_") {
+	if !strings.HasPrefix(pairingCode, "mgp_") {
 		t.Fatalf("invalid pairing code: %v", pairing)
 	}
 	code, exchanged := clusterRequest(t, h, http.MethodPost, "/api/v1/nodes/exchange", nil, map[string]any{
@@ -363,7 +363,7 @@ func TestClusterNodeChannelAChannelBPairingAndRevoke(t *testing.T) {
 		t.Fatalf("pairing-code exchange: got %d (%v)", code, exchanged)
 	}
 	token2, _ := exchanged["node_token"].(string)
-	if !strings.HasPrefix(token2, "thn_") {
+	if !strings.HasPrefix(token2, "mgn_") {
 		t.Fatalf("exchange returned invalid token: %v", exchanged)
 	}
 	// 配对码只能消费一次。
@@ -491,8 +491,8 @@ func TestClusterSmartHTTPPushAndHookPolicy(t *testing.T) {
 
 	work := t.TempDir()
 	runGit(t, work, "init", "-b", "main")
-	runGit(t, work, "config", "user.name", "TaskHub Test")
-	runGit(t, work, "config", "user.email", "test@taskhub.local")
+	runGit(t, work, "config", "user.name", "MaesGate Test")
+	runGit(t, work, "config", "user.email", "test@maesgate.local")
 	if err := os.WriteFile(filepath.Join(work, "push.txt"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatalf("write push file: %v", err)
 	}
@@ -513,17 +513,17 @@ func TestClusterSmartHTTPPushAndHookPolicy(t *testing.T) {
 	}
 
 	// 合法任务分支推送成功。
-	out, err := gitPushHTTP(work, gitURL, "HEAD:refs/heads/taskhub/G080/task/G080-T01", authConfig)
+	out, err := gitPushHTTP(work, gitURL, "HEAD:refs/heads/maesgate/G080/task/G080-T01", authConfig)
 	if err != nil {
 		t.Fatalf("push task branch failed: %v\n%s", err, out)
 	}
-	tip, err := h.server.mgitStore.BranchTip(context.Background(), "G080", "refs/heads/taskhub/G080/task/G080-T01")
+	tip, err := h.server.mgitStore.BranchTip(context.Background(), "G080", "refs/heads/maesgate/G080/task/G080-T01")
 	if err != nil || tip != headSHA {
 		t.Fatalf("task branch tip = %q err=%v, want %q", tip, err, headSHA)
 	}
 
 	// base 无 merge_grant 必须被 hook 拒绝。
-	out, err = gitPushHTTP(work, gitURL, "HEAD:refs/heads/taskhub/G080/base", authConfig)
+	out, err = gitPushHTTP(work, gitURL, "HEAD:refs/heads/maesgate/G080/base", authConfig)
 	if err == nil {
 		t.Fatalf("base push without grant unexpectedly succeeded:\n%s", out)
 	}
@@ -532,7 +532,7 @@ func TestClusterSmartHTTPPushAndHookPolicy(t *testing.T) {
 	}
 
 	// 写入他人任务分支必须被拒绝。
-	out, err = gitPushHTTP(work, gitURL, "HEAD:refs/heads/taskhub/G080/task/G080-T02", authConfig)
+	out, err = gitPushHTTP(work, gitURL, "HEAD:refs/heads/maesgate/G080/task/G080-T02", authConfig)
 	if err == nil {
 		t.Fatalf("cross-task push unexpectedly succeeded:\n%s", out)
 	}
@@ -555,8 +555,8 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 	// 造一个真实合并提交，并把 base/任务分支预置到托管裸仓（--no-verify 仅用于测试夹具）。
 	work := t.TempDir()
 	runGit(t, work, "init", "-b", "main")
-	runGit(t, work, "config", "user.name", "TaskHub Test")
-	runGit(t, work, "config", "user.email", "test@taskhub.local")
+	runGit(t, work, "config", "user.name", "MaesGate Test")
+	runGit(t, work, "config", "user.email", "test@maesgate.local")
 	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("a\n"), 0o644); err != nil {
 		t.Fatalf("write a.txt: %v", err)
 	}
@@ -579,8 +579,8 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 		t.Fatalf("ensure managed repo: %v", err)
 	}
 	// 直接向裸仓 fetch 注入夹具 ref，绕过 hook（只用于准备 base/任务分支历史）。
-	runGit(t, bareDir, "fetch", work, "main:refs/heads/taskhub/G090/base")
-	runGit(t, bareDir, "fetch", work, "task-branch:refs/heads/taskhub/G090/task/"+taskID)
+	runGit(t, bareDir, "fetch", work, "main:refs/heads/maesgate/G090/base")
+	runGit(t, bareDir, "fetch", work, "task-branch:refs/heads/maesgate/G090/task/"+taskID)
 
 	code, created := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/G090/git/merge",
 		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{
@@ -608,11 +608,11 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 		t.Fatalf("merge context: got %d (%v)", code, ctxBody)
 	}
 	grant, _ := ctxBody["merge_grant"].(string)
-	if !strings.HasPrefix(grant, "thg_") {
+	if !strings.HasPrefix(grant, "mgg_") {
 		t.Fatalf("context returned invalid merge_grant: %v", ctxBody)
 	}
-	if ctxBody["target_base_branch"] != "refs/heads/taskhub/G090/base" ||
-		ctxBody["source_task_branch"] != "refs/heads/taskhub/G090/task/"+taskID {
+	if ctxBody["target_base_branch"] != "refs/heads/maesgate/G090/base" ||
+		ctxBody["source_task_branch"] != "refs/heads/maesgate/G090/task/"+taskID {
 		t.Fatalf("merge context refs mismatch: %v", ctxBody)
 	}
 	if ctxBody["requirement_summary"] != "add b.txt to the repository" {
@@ -621,14 +621,14 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 
 	// 持一次性 grant 推送 base：hook 校验并消费授权，状态推进到 pushing。
 	gitURL := h.http.URL + "/git/G090.git"
-	out, err := gitPushHTTP(work, gitURL, mergeCommit+":refs/heads/taskhub/G090/base",
+	out, err := gitPushHTTP(work, gitURL, mergeCommit+":refs/heads/maesgate/G090/base",
 		"http.extraHeader=Authorization: Bearer "+nodeToken,
 		"http.extraHeader="+mergeGrantHeader+": "+grant,
 		"http.extraHeader="+mergeTaskHeader+": "+mergeTaskID)
 	if err != nil {
 		t.Fatalf("merge base push failed: %v\n%s", err, out)
 	}
-	if tip, tipErr := h.server.mgitStore.BranchTip(context.Background(), "G090", "refs/heads/taskhub/G090/base"); tipErr != nil || tip != mergeCommit {
+	if tip, tipErr := h.server.mgitStore.BranchTip(context.Background(), "G090", "refs/heads/maesgate/G090/base"); tipErr != nil || tip != mergeCommit {
 		t.Fatalf("base tip after merge push = %q err=%v, want %q", tip, tipErr, mergeCommit)
 	}
 
@@ -698,7 +698,7 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 	if code != http.StatusOK || deleted["deleted"] != true {
 		t.Fatalf("delete archived branch: got %d (%v)", code, deleted)
 	}
-	if _, err := h.server.mgitStore.ResolveRef(context.Background(), "G090", "refs/heads/taskhub/G090/task/"+taskID); !errors.Is(err, mgit.ErrRefNotFound) {
+	if _, err := h.server.mgitStore.ResolveRef(context.Background(), "G090", "refs/heads/maesgate/G090/task/"+taskID); !errors.Is(err, mgit.ErrRefNotFound) {
 		t.Fatalf("task branch should be gone, ResolveRef err=%v", err)
 	}
 }

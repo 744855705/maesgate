@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // TestTaskStatusValues 状态字面量必须与架构文档、DB 列值完全一致。

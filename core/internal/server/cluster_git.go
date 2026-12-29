@@ -10,24 +10,24 @@ import (
 	"strings"
 	"sync"
 
-	clusterauth "github.com/744855705/agent-taskhub/core/internal/auth"
-	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/mgit"
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	clusterauth "github.com/744855705/maesgate/core/internal/auth"
+	"github.com/744855705/maesgate/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/mgit"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 const (
 	// EnvGitRepoID 告诉 pre-receive hook 当前裸仓的 repo_id（服务端可信注入）。
-	EnvGitRepoID = "TASKHUB_GIT_REPO_ID"
+	EnvGitRepoID = "MAESGATE_GIT_REPO_ID"
 	// EnvMergeGrant / EnvMergeTaskID 把一次性合并授权透传给 Go hook。
-	EnvMergeGrant  = "TASKHUB_GIT_MERGE_GRANT"
-	EnvMergeTaskID = "TASKHUB_GIT_MERGE_TASK_ID"
+	EnvMergeGrant  = "MAESGATE_GIT_MERGE_GRANT"
+	EnvMergeTaskID = "MAESGATE_GIT_MERGE_TASK_ID"
 
 	// mergeGrantHeader / mergeTaskHeader 是执行器推送 base 时携带的授权头。
-	mergeGrantHeader = "X-Taskhub-Merge-Grant"
-	mergeTaskHeader  = "X-Taskhub-Merge-Task-Id"
-	groupIDHeader    = "X-Taskhub-Group-Id"
-	taskIDHeader     = "X-Taskhub-Task-Id"
+	mergeGrantHeader = "X-Maesgate-Merge-Grant"
+	mergeTaskHeader  = "X-Maesgate-Merge-Task-Id"
+	groupIDHeader    = "X-Maesgate-Group-Id"
+	taskIDHeader     = "X-Maesgate-Task-Id"
 )
 
 // mergeTaskActiveStatuses 是同一任务组内不允许再次创建合并任务的活跃状态。
@@ -48,10 +48,10 @@ func mergeTaskClosed(status string) bool {
 	return false
 }
 
-// isTaskhubExecutable 判断当前进程是否以 taskhub 二进制身份运行。
-func isTaskhubExecutable(path string) bool {
+// isMaesgateExecutable 判断当前进程是否以 maesgate 二进制身份运行。
+func isMaesgateExecutable(path string) bool {
 	base := strings.ToLower(filepath.Base(strings.TrimSpace(path)))
-	return base == "taskhub" || base == "taskhub.exe"
+	return base == "maesgate" || base == "maesgate.exe"
 }
 
 // basicTokenFromHeader 从 HTTP Basic 凭证中提取 Node Token（兼容 git 客户端）。
@@ -69,10 +69,10 @@ func basicTokenFromHeader(header string) string {
 	if len(parts) != 2 {
 		return ""
 	}
-	if strings.HasPrefix(strings.TrimSpace(parts[1]), "thn_") {
+	if strings.HasPrefix(strings.TrimSpace(parts[1]), "mgn_") {
 		return strings.TrimSpace(parts[1])
 	}
-	if strings.HasPrefix(strings.TrimSpace(parts[0]), "thn_") {
+	if strings.HasPrefix(strings.TrimSpace(parts[0]), "mgn_") {
 		return strings.TrimSpace(parts[0])
 	}
 	return ""
@@ -110,7 +110,7 @@ func (s *Server) authenticateGitRequest(r *http.Request, repoID string) (*mgit.A
 		taskID = value
 	}
 	env := map[string]string{
-		"TASKHUB_HOME": s.opts.HomeDir,
+		"MAESGATE_HOME": s.opts.HomeDir,
 		EnvGitRepoID:   repoID,
 	}
 	grant := strings.TrimSpace(r.Header.Get(mergeGrantHeader))

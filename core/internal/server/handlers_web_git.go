@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/744855705/agent-taskhub/core/internal/mgit"
+	"github.com/744855705/maesgate/core/internal/mgit"
 )
 
 // gitCommitBrief 是只读 Git 脉络卡片展示的单条提交摘要。
@@ -14,7 +14,7 @@ type gitCommitBrief struct {
 	AuthorDate string `json:"author_date"`
 }
 
-// gitGroupSummary 汇总任务组在 TaskHub Managed Git 中的代码变更（绝不访问节点文件系统）。
+// gitGroupSummary 汇总任务组在 MaesGate Managed Git 中的代码变更（绝不访问节点文件系统）。
 type gitGroupSummary struct {
 	Available    bool             `json:"available"`
 	BaseCommit   string           `json:"base_commit"`
@@ -25,7 +25,7 @@ type gitGroupSummary struct {
 	DiffStat     string           `json:"diff_stat"`
 }
 
-// gitTaskDiff 汇总单个子任务在 TaskHub Managed Git 中的代码改动。
+// gitTaskDiff 汇总单个子任务在 MaesGate Managed Git 中的代码改动。
 type gitTaskDiff struct {
 	Available     bool   `json:"available"`
 	RefLabel      string `json:"ref_label"`
@@ -35,7 +35,7 @@ type gitTaskDiff struct {
 	DirtyStatus   string `json:"dirty_status"`
 }
 
-// collectGroupGitSummary 仅从 TaskHub 自有 Managed Git 裸存储查询任务组变更，不访问任何节点目录。
+// collectGroupGitSummary 仅从 MaesGate 自有 Managed Git 裸存储查询任务组变更，不访问任何节点目录。
 func (s *Server) collectGroupGitSummary(ctx context.Context, groupID, baseCommit, targetRef string) gitGroupSummary {
 	summary := gitGroupSummary{
 		BaseCommit: strings.TrimSpace(baseCommit),
@@ -59,7 +59,7 @@ func (s *Server) collectGroupGitSummary(ctx context.Context, groupID, baseCommit
 	return summary
 }
 
-// collectTaskGitDiff 仅从 TaskHub 自有 Managed Git 裸存储查询单任务代码改动，不访问任何节点工作树。
+// collectTaskGitDiff 仅从 MaesGate 自有 Managed Git 裸存储查询单任务代码改动，不访问任何节点工作树。
 func (s *Server) collectTaskGitDiff(ctx context.Context, groupID, taskID, effectiveBase, mergeCommit string) gitTaskDiff {
 	diff := gitTaskDiff{}
 	if s == nil || s.mgitStore == nil {

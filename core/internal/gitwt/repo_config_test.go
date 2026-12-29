@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/gitwt"
 )
 
 func TestLoadRepoConfigYAMLSubset(t *testing.T) {
@@ -27,7 +27,7 @@ guardrails:
   - .tasks/**
   - "verify_*.py"
 `
-	writeFile(t, filepath.Join(dir, ".taskhub.yml"), content)
+	writeFile(t, filepath.Join(dir, ".maesgate.yml"), content)
 
 	cfg, err := gitwt.LoadRepoConfig(dir)
 	requireNoError(t, err)
@@ -65,14 +65,14 @@ func TestLoadRepoConfigDiscoveryOrderAndDefaults(t *testing.T) {
 		t.Fatalf("default config should be empty: %+v", cfg)
 	}
 
-	writeFile(t, filepath.Join(dir, ".taskhub.json"), `{"isolation_mode":"none","worktree":{"copy_files":[".env"],"post_create_timeout_sec":30},"guardrails":{"protected_paths":["a.txt"]}}`)
+	writeFile(t, filepath.Join(dir, ".maesgate.json"), `{"isolation_mode":"none","worktree":{"copy_files":[".env"],"post_create_timeout_sec":30},"guardrails":{"protected_paths":["a.txt"]}}`)
 	cfg, err = gitwt.LoadRepoConfig(dir)
 	requireNoError(t, err)
 	if cfg.IsolationMode != "none" || cfg.Worktree.PostCreateTimeoutSec != 30 || !slices.Equal(cfg.Worktree.CopyFiles, []string{".env"}) {
 		t.Fatalf("json config = %+v", cfg)
 	}
 
-	writeFile(t, filepath.Join(dir, ".taskhub.yaml"), "isolation_mode: worktree\n")
+	writeFile(t, filepath.Join(dir, ".maesgate.yaml"), "isolation_mode: worktree\n")
 	cfg, err = gitwt.LoadRepoConfig(dir)
 	requireNoError(t, err)
 	if cfg.IsolationMode != "worktree" {
@@ -82,11 +82,11 @@ func TestLoadRepoConfigDiscoveryOrderAndDefaults(t *testing.T) {
 		t.Fatalf("yaml default timeout = %d, want 120", cfg.Worktree.PostCreateTimeoutSec)
 	}
 
-	writeFile(t, filepath.Join(dir, ".taskhub.yml"), "isolation_mode: none\n")
+	writeFile(t, filepath.Join(dir, ".maesgate.yml"), "isolation_mode: none\n")
 	cfg, err = gitwt.LoadRepoConfig(dir)
 	requireNoError(t, err)
 	if cfg.IsolationMode != "none" {
-		t.Fatalf(".taskhub.yml must win over .taskhub.yaml, got %q", cfg.IsolationMode)
+		t.Fatalf(".maesgate.yml must win over .maesgate.yaml, got %q", cfg.IsolationMode)
 	}
 }
 
@@ -103,7 +103,7 @@ func TestLoadRepoConfigRejectsMalformedValues(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, ".taskhub.yml"), tc.content)
+			writeFile(t, filepath.Join(dir, ".maesgate.yml"), tc.content)
 			if _, err := gitwt.LoadRepoConfig(dir); err == nil {
 				t.Fatalf("malformed config must fail: %q", tc.content)
 			}

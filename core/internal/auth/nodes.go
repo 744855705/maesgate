@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/db"
+	"github.com/744855705/maesgate/core/internal/db"
 )
 
 func validRole(role string) bool {
@@ -189,7 +189,7 @@ func (s *Service) ExchangePairingCode(ctx context.Context, plainCode, nodeID str
 	return plainToken, cred, nil
 }
 
-// AuthenticateNodeToken verifies a thn_<credID>.<secret> token against the DB.
+// AuthenticateNodeToken verifies a mgn_<credID>.<secret> token against the DB.
 func (s *Service) AuthenticateNodeToken(ctx context.Context, plainToken string) (db.NodeCredential, db.AgentNode, error) {
 	plainToken = strings.TrimSpace(plainToken)
 	if !strings.HasPrefix(plainToken, nodeTokenPrefix) {

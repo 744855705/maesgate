@@ -25,10 +25,10 @@ const (
 	// EnvNodeID, EnvRole, EnvGroupID and EnvTaskID are exported to the
 	// git-http-backend process and therefore inherited by the pre-receive
 	// hook. The hook command uses them to bind a push to an executor identity.
-	EnvNodeID  = "TASKHUB_GIT_NODE_ID"
-	EnvRole    = "TASKHUB_GIT_ROLE"
-	EnvGroupID = "TASKHUB_GIT_GROUP_ID"
-	EnvTaskID  = "TASKHUB_GIT_TASK_ID"
+	EnvNodeID  = "MAESGATE_GIT_NODE_ID"
+	EnvRole    = "MAESGATE_GIT_ROLE"
+	EnvGroupID = "MAESGATE_GIT_GROUP_ID"
+	EnvTaskID  = "MAESGATE_GIT_TASK_ID"
 )
 
 // AuthIdentity describes the authenticated caller of a Managed Git request and
@@ -200,7 +200,7 @@ func (h *httpHandler) backendEnv(r *http.Request, pathInfo string, ident *AuthId
 		"REMOTE_ADDR":         remoteHost(r.RemoteAddr),
 		"SERVER_PROTOCOL":     r.Proto,
 		"GATEWAY_INTERFACE":   "CGI/1.1",
-		"SERVER_SOFTWARE":     "taskhub-mgit",
+		"SERVER_SOFTWARE":     "maesgate-mgit",
 	}
 	if r.ContentLength >= 0 {
 		core["CONTENT_LENGTH"] = strconv.FormatInt(r.ContentLength, 10)
@@ -250,7 +250,7 @@ func validEnvKey(key string) bool {
 }
 
 func unauthorized(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", `Basic realm="TaskHub Managed Git"`)
+	w.Header().Set("WWW-Authenticate", `Basic realm="MaesGate Managed Git"`)
 	http.Error(w, "authentication required", http.StatusUnauthorized)
 }
 

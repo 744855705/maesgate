@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TaskHub 脚本自测：build-all.sh 交叉编译与 install.sh 干跑隔离。"""
+"""MaesGate 脚本自测：build-all.sh 交叉编译与 install.sh 干跑隔离。"""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-all.sh"
 INSTALL_SCRIPT = REPO_ROOT / "scripts" / "install.sh"
 BINARIES = (
-    "taskhub-linux-amd64",
-    "taskhub-windows-amd64.exe",
-    "taskhub-darwin-arm64",
-    "taskhub-darwin-amd64",
+    "maesgate-linux-amd64",
+    "maesgate-windows-amd64.exe",
+    "maesgate-darwin-arm64",
+    "maesgate-darwin-amd64",
 )
 
 
@@ -68,7 +68,7 @@ def verify_checksum_manifest(out_dir: pathlib.Path) -> None:
 
 class BuildScriptTests(unittest.TestCase):
     def test_build_all_into_temp_output_dir(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="taskhub-build-all-test-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-build-all-test-") as tmp:
             out_dir = pathlib.Path(tmp) / "out"
             proc = run_script(BUILD_SCRIPT, "--out-dir", str(out_dir))
             self.assertEqual(
@@ -78,10 +78,10 @@ class BuildScriptTests(unittest.TestCase):
             )
             verify_checksum_manifest(out_dir)
             expected_magics = {
-                "taskhub-linux-amd64": b"\x7fELF",
-                "taskhub-windows-amd64.exe": b"MZ",
-                "taskhub-darwin-arm64": b"\xcf\xfa\xed\xfe",
-                "taskhub-darwin-amd64": b"\xcf\xfa\xed\xfe",
+                "maesgate-linux-amd64": b"\x7fELF",
+                "maesgate-windows-amd64.exe": b"MZ",
+                "maesgate-darwin-arm64": b"\xcf\xfa\xed\xfe",
+                "maesgate-darwin-amd64": b"\xcf\xfa\xed\xfe",
             }
             for name in BINARIES:
                 binary = out_dir / name
@@ -95,7 +95,7 @@ class BuildScriptTests(unittest.TestCase):
                 )
 
     def test_checksum_verifier_rejects_tampered_manifest(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="taskhub-checksum-bad-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-checksum-bad-") as tmp:
             out_dir = pathlib.Path(tmp)
             for name in BINARIES:
                 (out_dir / name).write_bytes(b"not-a-real-binary")
@@ -109,7 +109,7 @@ class BuildScriptTests(unittest.TestCase):
 
 class InstallScriptTests(unittest.TestCase):
     def test_install_dry_run_plans_without_touching_home(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="taskhub-install-dryrun-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-install-dryrun-") as tmp:
             fake_home = pathlib.Path(tmp) / "home"
             fake_home.mkdir()
             env = os.environ.copy()
@@ -124,24 +124,24 @@ class InstallScriptTests(unittest.TestCase):
                 "dsh plugin --profile web add",
                 "dsh plugin --profile desktop add",
                 "dsh.profile.bundles",
-                "taskhub ui",
+                "maesgate ui",
                 "http://127.0.0.1:7420",
                 ".gemini/config/plugins/plan-and-verify",
                 "plugins/antigravity",
-                ".dsh/skills/taskhub",
-                "dsh-kit/skills/taskhub",
+                ".dsh/skills/maesgate",
+                "dsh-kit/skills/maesgate",
             ):
                 self.assertIn(expected, proc.stdout)
             self.assertEqual(list(fake_home.iterdir()), [])
 
     def test_install_rejects_symlink_at_binary_path_without_changes(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="taskhub-install-binsymlink-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-install-binsymlink-") as tmp:
             fake_home = pathlib.Path(tmp) / "home"
             bin_dir = fake_home / ".local" / "bin"
             bin_dir.mkdir(parents=True)
             target_dir = pathlib.Path(tmp) / "target-dir"
             target_dir.mkdir()
-            bin_link = bin_dir / "taskhub"
+            bin_link = bin_dir / "maesgate"
             bin_link.symlink_to(target_dir, target_is_directory=True)
             env = os.environ.copy()
             env["HOME"] = str(fake_home)
@@ -152,9 +152,9 @@ class InstallScriptTests(unittest.TestCase):
             self.assertEqual(list(target_dir.iterdir()), [])
 
     def test_install_rejects_real_dir_at_dsh_skill_path_without_changes(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="taskhub-install-skilldir-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-install-skilldir-") as tmp:
             fake_home = pathlib.Path(tmp) / "home"
-            skill_dir = fake_home / ".dsh" / "skills" / "taskhub"
+            skill_dir = fake_home / ".dsh" / "skills" / "maesgate"
             skill_dir.mkdir(parents=True)
             sentinel = skill_dir / "keep.txt"
             sentinel.write_text("user-owned", encoding="utf-8")
@@ -164,10 +164,10 @@ class InstallScriptTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("不是软链", proc.stderr)
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "user-owned")
-            self.assertFalse((fake_home / ".local" / "bin" / "taskhub").exists())
+            self.assertFalse((fake_home / ".local" / "bin" / "maesgate").exists())
 
     def test_install_rejects_unknown_option_without_touching_home(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="taskhub-install-bad-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-install-bad-") as tmp:
             fake_home = pathlib.Path(tmp) / "home"
             fake_home.mkdir()
             env = os.environ.copy()
@@ -177,7 +177,7 @@ class InstallScriptTests(unittest.TestCase):
             self.assertEqual(list(fake_home.iterdir()), [])
 
     def test_install_dry_run_architects_lists_all_targets_without_touching_home(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="taskhub-install-architects-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-install-architects-") as tmp:
             fake_home = pathlib.Path(tmp) / "home"
             fake_home.mkdir()
             env = os.environ.copy()
@@ -201,9 +201,9 @@ class InstallScriptTests(unittest.TestCase):
             for expected in (
                 ".gemini/config/plugins/plan-and-verify",
                 "plugins/antigravity",
-                ".claude/skills/taskhub",
-                ".codex/skills/taskhub",
-                ".dsh/skills/taskhub",
+                ".claude/skills/maesgate",
+                ".codex/skills/maesgate",
+                ".dsh/skills/maesgate",
                 "architect-kit/core",
                 "event_loop_mode=async_background_watch",
                 "event_loop_mode=sync_watch_or_pending_actions",
@@ -213,7 +213,7 @@ class InstallScriptTests(unittest.TestCase):
             self.assertEqual(list(fake_home.iterdir()), [])
 
     def test_install_dry_run_architects_all_with_codex_bridge(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="taskhub-install-architects-all-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-install-architects-all-") as tmp:
             fake_home = pathlib.Path(tmp) / "home"
             fake_home.mkdir()
             env = os.environ.copy()
@@ -235,15 +235,15 @@ class InstallScriptTests(unittest.TestCase):
                     f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
                 ),
             )
-            self.assertIn("codex-taskhub-bridge", proc.stdout)
+            self.assertIn("codex-maesgate-bridge", proc.stdout)
             self.assertIn(".gemini/config/plugins/plan-and-verify", proc.stdout)
-            self.assertIn(".codex/skills/taskhub", proc.stdout)
+            self.assertIn(".codex/skills/maesgate", proc.stdout)
             self.assertEqual(list(fake_home.iterdir()), [])
 
     def test_install_rejects_unsupported_architect_without_touching_home(self) -> None:
         for bad_list in ("opencode", "antigravity,opencode"):
             with self.subTest(architects=bad_list):
-                with tempfile.TemporaryDirectory(prefix="taskhub-install-architects-bad-") as tmp:
+                with tempfile.TemporaryDirectory(prefix="maesgate-install-architects-bad-") as tmp:
                     fake_home = pathlib.Path(tmp) / "home"
                     fake_home.mkdir()
                     env = os.environ.copy()
@@ -260,7 +260,7 @@ class InstallScriptTests(unittest.TestCase):
                     self.assertEqual(list(fake_home.iterdir()), [])
 
     def test_install_rejects_empty_architects_list_without_touching_home(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="taskhub-install-architects-empty-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-install-architects-empty-") as tmp:
             fake_home = pathlib.Path(tmp) / "home"
             fake_home.mkdir()
             env = os.environ.copy()
@@ -271,7 +271,7 @@ class InstallScriptTests(unittest.TestCase):
 
     def test_install_executors_script_installs_codex_bin_and_skills_without_architect_collision(self) -> None:
         exec_script = REPO_ROOT / "scripts" / "install-executors.sh"
-        with tempfile.TemporaryDirectory(prefix="taskhub-install-executors-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="maesgate-install-executors-") as tmp:
             fake_home = pathlib.Path(tmp) / "home"
             fake_home.mkdir()
             env = os.environ.copy()
@@ -284,19 +284,19 @@ class InstallScriptTests(unittest.TestCase):
             # Real install of dsh,codex into isolated fake_home.
             ok = run_script(exec_script, "--executors", "dsh,codex", env=env, timeout=30)
             self.assertEqual(ok.returncode, 0, msg=f"STDOUT:\n{ok.stdout}\nSTDERR:\n{ok.stderr}")
-            self.assertTrue((fake_home / ".local" / "bin" / "codex-taskhub-bridge").is_symlink())
-            self.assertTrue((fake_home / ".codex" / "skills" / "taskhub-executor").is_symlink())
-            self.assertTrue((fake_home / ".dsh" / "skills" / "taskhub").is_symlink())
-            # Must NOT collide with architect skill path ~/.codex/skills/taskhub or ~/.dsh/skills/taskhub-architect.
-            self.assertFalse((fake_home / ".codex" / "skills" / "taskhub").exists())
-            self.assertFalse((fake_home / ".dsh" / "skills" / "taskhub-architect").exists())
+            self.assertTrue((fake_home / ".local" / "bin" / "codex-maesgate-bridge").is_symlink())
+            self.assertTrue((fake_home / ".codex" / "skills" / "maesgate-executor").is_symlink())
+            self.assertTrue((fake_home / ".dsh" / "skills" / "maesgate").is_symlink())
+            # Must NOT collide with architect skill path ~/.codex/skills/maesgate or ~/.dsh/skills/maesgate-architect.
+            self.assertFalse((fake_home / ".codex" / "skills" / "maesgate").exists())
+            self.assertFalse((fake_home / ".dsh" / "skills" / "maesgate-architect").exists())
 
     def test_windows_powershell_installers_parity(self) -> None:
         ps_install = (REPO_ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
         ps_exec = (REPO_ROOT / "scripts" / "install-executors.ps1").read_text(encoding="utf-8")
         for token in ("-Architects", "-Executors", "-WithCodexBridge", "architect-kit\\adapters", "install-executors.ps1"):
             self.assertIn(token, ps_install)
-        for token in ("codex-taskhub-bridge.cmd", ".codex\\skills\\taskhub-executor", ".dsh\\skills\\taskhub", "dsh", "codex"):
+        for token in ("codex-maesgate-bridge.cmd", ".codex\\skills\\maesgate-executor", ".dsh\\skills\\maesgate", "dsh", "codex"):
             self.assertIn(token, ps_exec)
 
 

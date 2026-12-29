@@ -7,12 +7,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/model"
 )
 
 // TestHelperRouteAndRunPersistence 覆盖 helper_routes / helper_runs 的读写、原子认领与过滤。
 func TestHelperRouteAndRunPersistence(t *testing.T) {
-	store, err := Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	store, err := Open(filepath.Join(t.TempDir(), "maesgate.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestHelperRouteAndRunPersistence(t *testing.T) {
 
 // TestExecutorsHelperCapabilityMigration 覆盖旧库 executors 表补 helper 列并读写该能力位。
 func TestExecutorsHelperCapabilityMigration(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "taskhub.db")
+	path := filepath.Join(t.TempDir(), "maesgate.db")
 	raw, err := sql.Open(driverName, path)
 	if err != nil {
 		t.Fatalf("open raw sqlite: %v", err)

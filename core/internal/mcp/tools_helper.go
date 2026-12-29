@@ -24,7 +24,7 @@ func helperClientTimeout(timeoutSec int) time.Duration {
 }
 
 // Helper 工具集：仅 Architect 可见，无全局/默认路由配置。
-// 每次调用前必须先向用户确认目标执行器、模型与推理强度，并显式通过 TaskHub API 传入。
+// 每次调用前必须先向用户确认目标执行器、模型与推理强度，并显式通过 MaesGate API 传入。
 
 type helperRunToolArgs struct {
 	Executor          string   `json:"executor"`
@@ -53,7 +53,7 @@ func boolProp(description string) map[string]any {
 func (s *Server) helperInspectTool() tool {
 	return tool{
 		Name:        "helper_inspect",
-		Description: "【Architect 特权】经 TaskHub 派发只读 Helper 检查仓库与代码事实；无默认配置，调用前必须询问用户并显式传入 executor/model/reasoning_effort。",
+		Description: "【Architect 特权】经 MaesGate 派发只读 Helper 检查仓库与代码事实；无默认配置，调用前必须询问用户并显式传入 executor/model/reasoning_effort。",
 		InputSchema: jsonObject(map[string]any{
 			"executor":            strProp("必填：本次调用的目标执行器 ID（须在线且已授权，支持 helper 能力）"),
 			"model":               strProp("必填：本次调用的目标模型 ID"),
@@ -77,7 +77,7 @@ func (s *Server) helperInspectTool() tool {
 func (s *Server) helperReviewTool() tool {
 	return tool{
 		Name:        "helper_review",
-		Description: "【Architect 特权】经 TaskHub 派发只读 Helper 复核代码/改动；无默认配置，调用前必须询问用户并显式传入 executor/model/reasoning_effort。",
+		Description: "【Architect 特权】经 MaesGate 派发只读 Helper 复核代码/改动；无默认配置，调用前必须询问用户并显式传入 executor/model/reasoning_effort。",
 		InputSchema: jsonObject(map[string]any{
 			"executor":         strProp("必填：本次调用的目标执行器 ID（须在线且已授权，支持 helper 能力）"),
 			"model":            strProp("必填：本次调用的目标模型 ID"),
@@ -102,7 +102,7 @@ func (s *Server) helperReviewTool() tool {
 func (s *Server) helperTestTool() tool {
 	return tool{
 		Name:        "helper_test",
-		Description: "【Architect 特权】经 TaskHub 派发 Helper 运行测试/回归；无默认配置，调用前必须询问用户并显式传入 executor/model/reasoning_effort。",
+		Description: "【Architect 特权】经 MaesGate 派发 Helper 运行测试/回归；无默认配置，调用前必须询问用户并显式传入 executor/model/reasoning_effort。",
 		InputSchema: jsonObject(map[string]any{
 			"executor":         strProp("必填：本次调用的目标执行器 ID（须在线且已授权，支持 helper 能力）"),
 			"model":            strProp("必填：本次调用的目标模型 ID"),
@@ -127,7 +127,7 @@ func (s *Server) helperTestTool() tool {
 func (s *Server) helperTriageTool() tool {
 	return tool{
 		Name:        "helper_triage",
-		Description: "【Architect 特权】经 TaskHub 派发 Helper 对报错/日志做分诊；无默认配置，调用前必须询问用户并显式传入 executor/model/reasoning_effort。",
+		Description: "【Architect 特权】经 MaesGate 派发 Helper 对报错/日志做分诊；无默认配置，调用前必须询问用户并显式传入 executor/model/reasoning_effort。",
 		InputSchema: jsonObject(map[string]any{
 			"executor":         strProp("必填：本次调用的目标执行器 ID（须在线且已授权，支持 helper 能力）"),
 			"model":            strProp("必填：本次调用的目标模型 ID"),
@@ -149,7 +149,7 @@ func (s *Server) helperTriageTool() tool {
 	}
 }
 
-// callHelperRun 校验必填参数（含执行器三元组）并经 TaskHub 调用 POST /api/v1/helper/runs。
+// callHelperRun 校验必填参数（含执行器三元组）并经 MaesGate 调用 POST /api/v1/helper/runs。
 func (s *Server) callHelperRun(ctx context.Context, kind string, args json.RawMessage) (any, error) {
 	var in helperRunToolArgs
 	if err := decodeArgs(args, &in); err != nil {

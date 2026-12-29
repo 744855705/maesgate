@@ -5,12 +5,12 @@ usage() {
   cat <<'EOF'
 用法: scripts/build-release.sh [--targets <csv>] [--out-dir <目录>] [--version <版本>]
 
-按端（taskhub-server）与按宿主（antigravity / dsh / codex / claude-code）构建独立发布压缩包：
-  taskhub-server-<ver>-<os>-<arch>.(tar.gz|zip)
-  taskhub-plugin-antigravity-<ver>-<os>-<arch>.(tar.gz|zip)
-  taskhub-plugin-dsh-<ver>-<os>-<arch>.(tar.gz|zip)
-  taskhub-plugin-codex-<ver>-<os>-<arch>.(tar.gz|zip)
-  taskhub-plugin-claude-code-<ver>-<os>-<arch>.(tar.gz|zip)
+按端（maesgate-server）与按宿主（antigravity / dsh / codex / claude-code）构建独立发布压缩包：
+  maesgate-server-<ver>-<os>-<arch>.(tar.gz|zip)
+  maesgate-plugin-antigravity-<ver>-<os>-<arch>.(tar.gz|zip)
+  maesgate-plugin-dsh-<ver>-<os>-<arch>.(tar.gz|zip)
+  maesgate-plugin-codex-<ver>-<os>-<arch>.(tar.gz|zip)
+  maesgate-plugin-claude-code-<ver>-<os>-<arch>.(tar.gz|zip)
 
 每个压缩包内含对应二进制、manifest.json、INSTALL_FOR_AGENT.md 与宿主插件文件；
 Linux / macOS 目标产出 .tar.gz，Windows 目标产出 .zip，并统一生成 SHA256SUMS.txt。
@@ -120,9 +120,9 @@ fi
 if [ -z "${GOSUMDB:-}" ]; then
   export GOSUMDB="sum.golang.google.cn"
 fi
-LDFLAGS="-X github.com/744855705/agent-taskhub/core/internal/daemon.Version=${VERSION} -X github.com/744855705/agent-taskhub/core/internal/daemon.Commit=${BUILD_COMMIT}"
+LDFLAGS="-X github.com/744855705/maesgate/core/internal/daemon.Version=${VERSION} -X github.com/744855705/maesgate/core/internal/daemon.Commit=${BUILD_COMMIT}"
 
-for required in plugins/antigravity plugins/dsh-taskhub-bridge dsh-kit/skills/taskhub plugins/codex-taskhub-bridge executor-kit/skills/taskhub architect-kit/core; do
+for required in plugins/antigravity plugins/dsh-maesgate-bridge dsh-kit/skills/maesgate plugins/codex-maesgate-bridge executor-kit/skills/maesgate architect-kit/core; do
   if [ ! -d "$REPO_ROOT/$required" ]; then
     echo "错误：缺少打包源目录 $REPO_ROOT/$required" >&2
     exit 1
@@ -131,7 +131,7 @@ done
 
 TMP_BASE="${TMPDIR:-/tmp}"
 if [ -z "$TMP_BASE" ]; then TMP_BASE="/tmp"; fi
-BUILD_ROOT="$(mktemp -d "$TMP_BASE/taskhub-release-XXXXXX")"
+BUILD_ROOT="$(mktemp -d "$TMP_BASE/maesgate-release-XXXXXX")"
 cleanup() { rm -rf "$BUILD_ROOT"; }
 trap cleanup EXIT
 
@@ -141,53 +141,53 @@ if [ -f "$REPO_ROOT/docs/AGENT_INSTALL_GUIDE.md" ]; then
 else
   INSTALL_SRC="$BUILD_ROOT/INSTALL_FOR_AGENT.md.embedded"
   cat > "$INSTALL_SRC" <<'MD'
-# TaskHub / TaskHub-Agent 自动化安装说明（Agent 专用）
+# MaesGate / MaesGate-Agent 自动化安装说明（Agent 专用）
 
 本压缩包由 `scripts/build-release.sh` 生成。请先读取同目录 `manifest.json` 判断包类型与宿主，再按对应流程安装。
 
 ## 1. 识别包类型
 
-- `manifest.json` 中 `package_type` 为 `server`：TaskHub 中心服务端包，根目录含 `taskhub`（Windows 为 `taskhub.exe`），仅在 TaskHub 主机安装。
-- `manifest.json` 中 `package_type` 为 `plugin`：宿主插件包，根目录含 `taskhub-agent`（Windows 为 `taskhub-agent.exe`），按 `host` 字段安装到对应宿主机。
+- `manifest.json` 中 `package_type` 为 `server`：MaesGate 中心服务端包，根目录含 `maesgate`（Windows 为 `maesgate.exe`），仅在 MaesGate 主机安装。
+- `manifest.json` 中 `package_type` 为 `plugin`：宿主插件包，根目录含 `maesgate-agent`（Windows 为 `maesgate-agent.exe`），按 `host` 字段安装到对应宿主机。
 
-## 2. 安装 TaskHub 中心服务端
+## 2. 安装 MaesGate 中心服务端
 
 ```text
-./taskhub install
-taskhub auth init
-taskhub up
-taskhub status
-taskhub version
+./maesgate install
+maesgate auth init
+maesgate up
+maesgate status
+maesgate version
 ```
 
-- 首次安装执行 `taskhub auth init` 初始化/重置 Admin Key；已有 Admin Key 时未经用户确认不要重置。
+- 首次安装执行 `maesgate auth init` 初始化/重置 Admin Key；已有 Admin Key 时未经用户确认不要重置。
 - 默认仅监听 `127.0.0.1:7420`；局域网访问需由用户显式配置 `--listen 0.0.0.0:7420`。
 
-## 3. 安装宿主插件与 taskhub-agent
+## 3. 安装宿主插件与 maesgate-agent
 
 ```text
-./taskhub-agent install --plugin . --role <architect|executor>
+./maesgate-agent install --plugin . --role <architect|executor>
 ```
 
 - 先核对 `manifest.json` 中的 `host` 与 `default_role`；用户未指定角色且无默认角色时先向用户确认。
-- 安装过程自动检测本机 `taskhub-agent` 版本并无损升级，保留已有 `hubs.json` 与 `0600` 凭证文件。
+- 安装过程自动检测本机 `maesgate-agent` 版本并无损升级，保留已有 `hubs.json` 与 `0600` 凭证文件。
 - 禁止修改用户仓库的 `.git/config`、`origin`、hooks 或全局 `insteadOf`。
 
 ## 4. 绑定中心服务端并完成授权
 
 ```text
-taskhub-agent hub add <url>
-taskhub-agent hub pair <alias> --agent <agent-id> --code <pairing-code>
-taskhub-agent hub wait-auth <alias> --agent <agent-id>
-taskhub-agent hub test <alias> --agent <agent-id>
+maesgate-agent hub add <url>
+maesgate-agent hub pair <alias> --agent <agent-id> --code <pairing-code>
+maesgate-agent hub wait-auth <alias> --agent <agent-id>
+maesgate-agent hub test <alias> --agent <agent-id>
 ```
 
-- 管理员可在 TaskHub Web 控制台「节点与授权」页使用 Admin Key 登录，对节点一键授权、生成一次性 Pairing Code、轮换或吊销令牌。
+- 管理员可在 MaesGate Web 控制台「节点与授权」页使用 Admin Key 登录，对节点一键授权、生成一次性 Pairing Code、轮换或吊销令牌。
 - Pairing Code 短时效且仅展示一次，禁止写入日志。
 
 ## 5. 安装后校验
 
-- 回报实际安装路径、`taskhub version` / `taskhub-agent --version` 输出与节点授权状态。
+- 回报实际安装路径、`maesgate version` / `maesgate-agent --version` 输出与节点授权状态。
 - 无法确认参数或遇到安装失败时停止并如实报告，禁止猜测关键参数或破坏已有配置。
 MD
 fi
@@ -273,7 +273,7 @@ make_archive() {
 stage_plugin() {
   local host="$1" role="$2" files_json="$3" mcp_json="$4"
   shift 4
-  local pkg="taskhub-plugin-$host-$VERSION-$os-$arch"
+  local pkg="maesgate-plugin-$host-$VERSION-$os-$arch"
   local s="$BUILD_ROOT/stage/${os}-${arch}/$pkg"
   rm -rf "$s"
   mkdir -p "$s"
@@ -292,7 +292,7 @@ stage_plugin() {
   local contents=()
   for item in "$@"; do contents+=("$item/"); done
   contents+=("manifest.json" "INSTALL_FOR_AGENT.md")
-  write_manifest "$s/manifest.json" "plugin" "taskhub-plugin-$host" "$host" "$role" "$agentname" "$files_json" "$mcp_json" "${contents[@]}"
+  write_manifest "$s/manifest.json" "plugin" "maesgate-plugin-$host" "$host" "$role" "$agentname" "$files_json" "$mcp_json" "${contents[@]}"
   make_archive "$s" "$pkg"
 }
 
@@ -324,53 +324,53 @@ for raw_target in "${TARGET_LIST[@]}"; do
   case "$os" in
     windows)
       ext="zip"
-      binname="taskhub.exe"
-      agentname="taskhub-agent.exe"
+      binname="maesgate.exe"
+      agentname="maesgate-agent.exe"
       ;;
     *)
       ext="tar.gz"
-      binname="taskhub"
-      agentname="taskhub-agent"
+      binname="maesgate"
+      agentname="maesgate-agent"
       ;;
   esac
 
   build_dir="$BUILD_ROOT/build/${os}-${arch}"
   mkdir -p "$build_dir"
-  printf '==> 编译 %s/%s：taskhub 与 taskhub-agent\n' "$os" "$arch"
-  (cd "$REPO_ROOT/core" && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$build_dir/$binname" ./cmd/taskhub)
-  (cd "$REPO_ROOT/core" && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -o "$build_dir/$agentname" ./cmd/taskhub-agent)
+  printf '==> 编译 %s/%s：maesgate 与 maesgate-agent\n' "$os" "$arch"
+  (cd "$REPO_ROOT/core" && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$build_dir/$binname" ./cmd/maesgate)
+  (cd "$REPO_ROOT/core" && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -o "$build_dir/$agentname" ./cmd/maesgate-agent)
   if [ ! -s "$build_dir/$binname" ] || [ ! -s "$build_dir/$agentname" ]; then
     echo "错误：编译产物为空（$os/$arch）。" >&2
     exit 1
   fi
 
   # 1) 中心服务端包
-  pkg="taskhub-server-$VERSION-$os-$arch"
+  pkg="maesgate-server-$VERSION-$os-$arch"
   stage="$BUILD_ROOT/stage/${os}-${arch}/$pkg"
   rm -rf "$stage"
   mkdir -p "$stage"
   cp "$build_dir/$binname" "$stage/$binname"
   chmod 755 "$stage/$binname"
   cp "$INSTALL_SRC" "$stage/INSTALL_FOR_AGENT.md"
-  write_manifest "$stage/manifest.json" "server" "taskhub-server" "" "" "$binname" "" "" "$binname" "manifest.json" "INSTALL_FOR_AGENT.md"
+  write_manifest "$stage/manifest.json" "server" "maesgate-server" "" "" "$binname" "" "" "$binname" "manifest.json" "INSTALL_FOR_AGENT.md"
   make_archive "$stage" "$pkg"
 
   # 2) 按宿主独立插件包（含 files 真实宿主目标路径与 mcp_config）
   stage_plugin "antigravity" "architect" \
-    '[{"source":"plugins/antigravity","target":"~/.gemini/config/plugins/plan-and-verify"}]' \
-    '{"config_path":"~/.gemini/settings.json","format":"json","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
+    '[{"source":"plugins/antigravity","target":"~/.gemini/config/plugins/maesgate"}]' \
+    '{"config_path":"~/.gemini/settings.json","format":"json","server_name":"maesgate","entry":{"command":"maesgate-agent"}}' \
     "plugins/antigravity"
   stage_plugin "dsh" "executor" \
-    '[{"source":"dsh-kit/skills/taskhub","target":"~/.dsh/skills/taskhub"},{"source":"plugins/dsh-taskhub-bridge","target":"dsh-taskhub-bridge"}]' \
-    '{"config_path":"~/.dsh/taskhub/mcp.json","format":"json","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
-    "plugins/dsh-taskhub-bridge" "dsh-kit/skills/taskhub"
+    '[{"source":"dsh-kit/skills/maesgate","target":"~/.dsh/skills/maesgate"},{"source":"plugins/dsh-maesgate-bridge","target":"dsh-maesgate-bridge"}]' \
+    '{"config_path":"~/.dsh/maesgate/mcp.json","format":"json","server_name":"maesgate","entry":{"command":"maesgate-agent"}}' \
+    "plugins/dsh-maesgate-bridge" "dsh-kit/skills/maesgate"
   stage_plugin "codex" "executor" \
-    '[{"source":"executor-kit/skills/taskhub","target":"~/.codex/skills/taskhub-executor"},{"source":"plugins/codex-taskhub-bridge","target":"codex-taskhub-bridge"},{"source":"packages/taskhub-executor-sdk","target":"~/.codex/packages/taskhub-executor-sdk"}]' \
-    '{"config_path":"~/.codex/config.toml","format":"toml","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
-    "plugins/codex-taskhub-bridge" "executor-kit/skills/taskhub" "packages/taskhub-executor-sdk"
+    '[{"source":"executor-kit/skills/maesgate","target":"~/.codex/skills/maesgate-executor"},{"source":"plugins/codex-maesgate-bridge","target":"codex-maesgate-bridge"},{"source":"packages/maesgate-executor-sdk","target":"~/.codex/packages/maesgate-executor-sdk"}]' \
+    '{"config_path":"~/.codex/config.toml","format":"toml","server_name":"maesgate","entry":{"command":"maesgate-agent"}}' \
+    "plugins/codex-maesgate-bridge" "executor-kit/skills/maesgate" "packages/maesgate-executor-sdk"
   stage_plugin "claude-code" "architect" \
-    '[{"source":"architect-kit/core","target":"~/.claude/skills/taskhub"}]' \
-    '{"config_path":"~/.claude.json","format":"json","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
+    '[{"source":"architect-kit/core","target":"~/.claude/skills/maesgate"}]' \
+    '{"config_path":"~/.claude.json","format":"json","server_name":"maesgate","entry":{"command":"maesgate-agent"}}' \
     "architect-kit/core"
 done
 

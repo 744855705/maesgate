@@ -14,7 +14,7 @@ import (
 const defaultPostCreateTimeoutSec = 120
 
 // RepoConfig is the optional repository-level configuration loaded from
-// <repo>/.taskhub.yml, .taskhub.yaml or .taskhub.json.
+// <repo>/.maesgate.yml, .maesgate.yaml or .maesgate.json.
 type RepoConfig struct {
 	IsolationMode string           `json:"isolation_mode"` // "" | "worktree" | "none"
 	Worktree      WorktreeConfig   `json:"worktree"`
@@ -37,7 +37,7 @@ type GuardrailsConfig struct {
 }
 
 // repoConfigCandidates is the fixed discovery order for repository config.
-var repoConfigCandidates = []string{".taskhub.yml", ".taskhub.yaml", ".taskhub.json"}
+var repoConfigCandidates = []string{".maesgate.yml", ".maesgate.yaml", ".maesgate.json"}
 
 // LoadRepoConfig discovers and parses the repository config. A repository
 // without any config file returns an empty default config and a nil error.
@@ -56,7 +56,7 @@ func LoadRepoConfig(repoPath string) (*RepoConfig, error) {
 			return nil, fmt.Errorf("gitwt: parse repository config %q: %w", file, err)
 		}
 	} else {
-		parsed, err := parseTaskhubYAML(string(data))
+		parsed, err := parseMaesgateYAML(string(data))
 		if err != nil {
 			return nil, fmt.Errorf("gitwt: parse repository config %q: %w", file, err)
 		}
@@ -154,7 +154,7 @@ func loadRepoConfigPreferRepo(repoAbs, wtAbs string) (*RepoConfig, error) {
 }
 
 // loadRepoConfigForScope loads the config from the worktree, falling back to the
-// main worktree root of the same repository because .taskhub.yml is frequently
+// main worktree root of the same repository because .maesgate.yml is frequently
 // a local, untracked file that never lands in a dedicated worktree.
 func loadRepoConfigForScope(ctx context.Context, wtAbs string) (*RepoConfig, error) {
 	if _, ok := findRepoConfigFile(wtAbs); ok {
@@ -178,10 +178,10 @@ func loadRepoConfigForScope(ctx context.Context, wtAbs string) (*RepoConfig, err
 	return defaultRepoConfig(), nil
 }
 
-// parseTaskhubYAML parses the small YAML subset accepted for .taskhub.yml:
+// parseMaesgateYAML parses the small YAML subset accepted for .maesgate.yml:
 // comments, top-level scalars, one level of nested mappings and string lists in
 // block (- item) or inline ([a, b]) form.
-func parseTaskhubYAML(content string) (*RepoConfig, error) {
+func parseMaesgateYAML(content string) (*RepoConfig, error) {
 	cfg := defaultRepoConfig()
 	section := ""
 	listKey := ""

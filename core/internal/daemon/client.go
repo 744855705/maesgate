@@ -59,7 +59,7 @@ type APIError struct {
 
 // Error 实现 error，输出附带服务端原始报文便于排障。
 func (e *APIError) Error() string {
-	return fmt.Sprintf("taskhub api: http %d: %s", e.Status, strings.TrimSpace(e.Body))
+	return fmt.Sprintf("maesgate api: http %d: %s", e.Status, strings.TrimSpace(e.Body))
 }
 
 // Do 发起一次请求并返回状态码与原始响应体。
@@ -71,13 +71,13 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (int, []
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return 0, nil, fmt.Errorf("taskhub client: encode request: %w", err)
+			return 0, nil, fmt.Errorf("maesgate client: encode request: %w", err)
 		}
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reader)
 	if err != nil {
-		return 0, nil, fmt.Errorf("taskhub client: build request: %w", err)
+		return 0, nil, fmt.Errorf("maesgate client: build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if reader != nil {
@@ -93,7 +93,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (int, []
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return resp.StatusCode, nil, fmt.Errorf("taskhub client: read response: %w", err)
+		return resp.StatusCode, nil, fmt.Errorf("maesgate client: read response: %w", err)
 	}
 	return resp.StatusCode, raw, nil
 }
@@ -111,7 +111,7 @@ func (c *Client) Call(ctx context.Context, method, path string, body, out any) e
 		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("taskhub client: decode response: %w", err)
+		return fmt.Errorf("maesgate client: decode response: %w", err)
 	}
 	return nil
 }
