@@ -160,14 +160,10 @@ func TestBinaryServesEmbeddedConsoleFromOutsideRepo(t *testing.T) {
 	if !strings.Contains(indexResp.Header.Get("Content-Type"), "text/html") {
 		t.Fatalf("GET / content-type = %q want text/html", indexResp.Header.Get("Content-Type"))
 	}
-	var uiCookie *http.Cookie
 	for _, cookie := range indexResp.Cookies() {
 		if cookie.Name == "maesgate_ui" {
-			uiCookie = cookie
+			t.Fatalf("GET / must not issue removed maesgate_ui cookie, got %#v", cookie)
 		}
-	}
-	if uiCookie == nil || !uiCookie.HttpOnly || uiCookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("GET / must issue HttpOnly SameSite=Strict maesgate_ui cookie, got %#v", uiCookie)
 	}
 	html := string(indexBody)
 	for _, marker := range []string{"MaesGate 控制台", "/app.css", "/app.js"} {

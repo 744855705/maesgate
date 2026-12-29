@@ -183,6 +183,17 @@ func (s *Server) listThemes() []themeInfo {
 	return themes
 }
 
+// findDiscoveredTheme 返回通过发现校验（含有效 theme.json）的主题摘要；
+// 未通过发现校验的目录不得服务任何静态资源。
+func (s *Server) findDiscoveredTheme(id string) (themeInfo, bool) {
+	for _, theme := range s.listThemes() {
+		if theme.ID == id {
+			return theme, true
+		}
+	}
+	return themeInfo{}, false
+}
+
 // externalThemesRoot 返回解析后的外部主题根目录。主题根本身必须是真实目录（不接受软链），
 // 其下任何文件/主题目录逃逸出该根都会被 readExternalThemeAsset 拦截。
 func (s *Server) externalThemesRoot() (string, bool) {
@@ -208,12 +219,17 @@ func (s *Server) handleThemesList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "themes": s.listThemes()})
 }
 
-// handleThemeAsset 服务主题静态资源：外部 ~/.maesgate/themes/<id>/ 优先，
-// 该文件不存在时回退内嵌 core/web/themes/<id>/。任何路径穿越或软链逃逸统一 404。
+// handleThemeAsset 服务主题静态资源：先校验 id 在已发现的合法主题列表内；
+// 外部 ~/.maesgate/themes/<id>/ 优先，该文件不存在时回退内嵌 core/web/themes/<id>/。
+// 未通过发现校验的 id、路径穿越或软链逃逸统一 404。
 func (s *Server) handleThemeAsset(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
 	if !validThemeID(id) || !validThemeAssetPath(rel) {
+		writeError(w, http.StatusNotFound, "not_found", "theme asset not found")
+		return
+	}
+	if _, found := s.findDiscoveredTheme(id); !found {
 		writeError(w, http.StatusNotFound, "not_found", "theme asset not found")
 		return
 	}

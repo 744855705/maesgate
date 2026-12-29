@@ -280,6 +280,45 @@ func TestThemesMalformedManifestTolerated(t *testing.T) {
 	}
 }
 
+// TestThemesAssetRequiresDiscoveredTheme 验证未通过发现校验的主题目录不服务任何静态资源，
+// 而合法外部主题与内置主题仍可正常读取资源。
+func TestThemesAssetRequiresDiscoveredTheme(t *testing.T) {
+	srv, ts := newThemeTestServer(t)
+	root := filepath.Join(srv.opts.HomeDir, "themes")
+
+	mustWriteThemeTestFile(t, filepath.Join(root, "rogue", "theme.json"), "{not json")
+	mustWriteThemeTestFile(t, filepath.Join(root, "rogue", "secret.css"), "ROGUE\n")
+	mustWriteThemeTestFile(t, filepath.Join(root, "nomanifest", "secret.css"), "NOMANIFEST\n")
+	mustWriteThemeTestFile(t, filepath.Join(root, "mismatch", "theme.json"), `{"id":"other","name":"Mismatch","level":1,"supports_modes":["light"],"entry_css":"tokens.css"}`)
+	mustWriteThemeTestFile(t, filepath.Join(root, "mismatch", "secret.css"), "MISMATCH\n")
+	mustWriteThemeTestFile(t, filepath.Join(root, "good", "theme.json"), `{"id":"good","name":"Good","description":"valid","level":1,"supports_modes":["light"],"entry_css":"tokens.css"}`)
+	mustWriteThemeTestFile(t, filepath.Join(root, "good", "tokens.css"), "/* good */\n")
+
+	for _, path := range []string{
+		"/themes/rogue/secret.css",
+		"/themes/nomanifest/secret.css",
+		"/themes/mismatch/secret.css",
+	} {
+		status, _, body := httpGetThemeBody(t, ts.Client(), ts.URL+path)
+		if status != http.StatusNotFound {
+			t.Fatalf("GET %s = %d want 404 (body=%q)", path, status, string(body))
+		}
+	}
+
+	status, _, body := httpGetThemeBody(t, ts.Client(), ts.URL+"/themes/good/tokens.css")
+	if status != http.StatusOK || string(body) != "/* good */\n" {
+		t.Fatalf("valid external theme asset = %d %q, want 200 /* good */", status, string(body))
+	}
+	status, _, body = httpGetThemeBody(t, ts.Client(), ts.URL+"/themes/maesgate-paper/tokens.css")
+	embedded, err := web.FS.ReadFile("themes/maesgate-paper/tokens.css")
+	if err != nil {
+		t.Fatalf("read embedded maesgate-paper tokens.css: %v", err)
+	}
+	if status != http.StatusOK || !bytes.Equal(body, embedded) {
+		t.Fatalf("builtin maesgate-paper tokens = %d %q, want embedded content", status, string(body))
+	}
+}
+
 // TestThemesPathTraversalAndSymlinkEscape 验证编码穿越、绝对路径、反斜杠、非法 id 与
 // 文件/主题目录符号链接逃逸都被拦截，且绝不泄露主题根之外的文件内容。
 func TestThemesPathTraversalAndSymlinkEscape(t *testing.T) {

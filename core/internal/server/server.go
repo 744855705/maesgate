@@ -1,12 +1,12 @@
 // Package server 组装 MaesGate 的本地 HTTP/SSE 控制面。
 //
 // 职责边界：
-//   - 双 Token 角色鉴权（architect / executor 物理隔离，执行器访问写接口一律 403）；
+//   - Node Token 角色鉴权（architect / executor 物理隔离，执行器访问写接口一律 403）；
 //   - 双闸门状态机与 git worktree 生命周期的编排（dag/gitwt 只提供原子原语）；
 //   - SSE 事件总线（task / group / launcher / ui 四个主题 + 断线续传 + 兜底唤醒）；
 //   - 启动容灾对账（僵尸观察者、残留合并态、离线暂存的 .pending_*.json 补交）。
 //
-// 服务只监听 127.0.0.1（地址校验在 daemon.NormalizeAddr），绝不把控制面暴露到局域网。
+// 默认监听 0.0.0.0:7420（地址校验在 daemon.NormalizeAddr，支持内网跨机接入）。
 package server
 
 import (
@@ -50,12 +50,10 @@ const (
 
 // Options 是构造 Server 所需的全部外部依赖。
 type Options struct {
-	HomeDir        string
-	Addr           string
-	Version        string
-	ArchitectToken string
-	ExecutorToken  string
-	Logger         *log.Logger
+	HomeDir string
+	Addr    string
+	Version string
+	Logger  *log.Logger
 	// v1.2 看门狗参数；0 值按 MAESGATE_* 环境变量再按默认值回退。
 	WatchdogTick         time.Duration
 	IdleGrace            time.Duration
@@ -85,10 +83,9 @@ type Server struct {
 	leases     *leaseStore
 	logger     *log.Logger
 
-	started  time.Time
-	uiSecret string
-	mux      http.Handler
-	flushMu  sync.Mutex
+	started time.Time
+	mux     http.Handler
+	flushMu sync.Mutex
 
 	httpServer *http.Server
 	listener   net.Listener
@@ -158,11 +155,6 @@ func New(opts Options) (*Server, error) {
 	if strings.TrimSpace(opts.Version) == "" {
 		opts.Version = daemon.Version
 	}
-	uiSecret, err := generateUISecret()
-	if err != nil {
-		_ = store.Close()
-		return nil, err
-	}
 	authSvc := clusterauth.NewService(store)
 	mgitStore, err := mgit.NewStore(filepath.Join(home, "git", "repos"))
 	if err != nil {
@@ -179,7 +171,6 @@ func New(opts Options) (*Server, error) {
 		leases:       newLeaseStore(),
 		logger:       logger,
 		started:      time.Now(),
-		uiSecret:     uiSecret,
 		cfg:          cfg,
 		gitOverrides: make(map[string]gitwt.GitIdentity),
 		authSvc:      authSvc,
@@ -439,7 +430,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/notifiers/wecom-aibot/qr/poll", s.guardLocalUI(roleArchitect, s.handleQRPoll))
 	mux.HandleFunc("GET /api/v1/notifiers/deliveries", s.guardLocalUI(roleArchitect, s.handleDeliveries))
 
-	// 内嵌控制台的本地静态资源；首页仍由 handleIndex 签发 UI Cookie。
+	// 内嵌控制台的本地静态资源。
 	mux.HandleFunc("GET /app.css", s.handleWebAsset("app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.handleWebAsset("app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /modules/{name}", s.handleWebModule)
@@ -523,15 +514,6 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusNotFound, "not_found", "not found")
 		return
-	}
-	if s.uiSecret != "" {
-		http.SetCookie(w, &http.Cookie{
-			Name:     uiSessionCookie,
-			Value:    s.uiSecret,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-		})
 	}
 	index, err := web.FS.ReadFile("index.html")
 	if err != nil {

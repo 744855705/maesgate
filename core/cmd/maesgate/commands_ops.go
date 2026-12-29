@@ -13,7 +13,7 @@ import (
 	"github.com/744855705/maesgate/core/internal/daemon"
 )
 
-// ---- v0.1.1 运维命令：logs / prune / backup / config / finish-group ----
+// ---- v0.1.1 运维命令：logs / prune / backup / config ----
 
 // cmdLogs 查看守护进程日志：默认走 GET /api/v1/ops/logs，服务不可达或 --local 时直读本地文件。
 func cmdLogs(args []string) int {
@@ -180,35 +180,4 @@ func setConfig(key, value string) int {
 		"path":   filepath.Join(home, config.FileName),
 		"config": cfg,
 	})
-}
-
-// cmdFinishGroup 将已 done 任务组的集成枝合入目标分支并收口。
-func cmdFinishGroup(args []string) int {
-	fs := newCommand("finish-group")
-	target := fs.String("target", "", "目标分支（留空取主仓当前检出分支）")
-	strategy := fs.String("strategy", "merge", "合并策略：merge|squash|ff-only")
-	deleteBranch := fs.Bool("delete-branch", false, "合入成功后删除集成分支")
-	message := fs.String("message", "", "合并提交信息")
-	gitUserName := fs.String("git-user-name", "", "可选：临时 Git 提交用户名")
-	gitUserEmail := fs.String("git-user-email", "", "可选：临时 Git 提交邮箱")
-	pos, err := parseArgs(fs, args)
-	if err != nil {
-		return fail(err)
-	}
-	if err := requirePositional(pos, 1, "maesgate finish-group <GroupID> [--target <branch>] [--strategy merge|squash|ff-only] [--delete-branch] [--git-user-name <name> --git-user-email <email>]"); err != nil {
-		return fail(err)
-	}
-	payload := map[string]any{
-		"target_branch":  strings.TrimSpace(*target),
-		"strategy":       strings.ToLower(strings.TrimSpace(*strategy)),
-		"delete_branch":  *deleteBranch,
-		"commit_message": strings.TrimSpace(*message),
-	}
-	if trimmed := strings.TrimSpace(*gitUserName); trimmed != "" {
-		payload["git_user_name"] = trimmed
-	}
-	if trimmed := strings.TrimSpace(*gitUserEmail); trimmed != "" {
-		payload["git_user_email"] = trimmed
-	}
-	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups/"+escapePath(pos[0])+"/finish", payload)
 }

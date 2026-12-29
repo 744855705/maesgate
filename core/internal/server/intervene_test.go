@@ -242,25 +242,17 @@ func TestInterveneAuthAdminSessionUICookieAndNodeToken(t *testing.T) {
 		t.Fatalf("admin session with csrf = %d %v, want 200", code, resp)
 	}
 
-	// 看板 UI Cookie（guardWithUICookie 同款）放行。
+	// 旧版 maesgate_ui 看板 Cookie 已废弃：GET / 不再签发该 Cookie。
 	indexResp, err := h.http.Client().Get(h.http.URL + "/")
 	if err != nil {
 		t.Fatalf("GET /: %v", err)
 	}
-	uiCookie := ""
 	for _, c := range indexResp.Cookies() {
-		if c.Name == uiSessionCookie {
-			uiCookie = c.Name + "=" + c.Value
+		if c.Name == "maesgate_ui" {
+			t.Fatalf("GET / must not issue removed maesgate_ui cookie")
 		}
 	}
 	_ = indexResp.Body.Close()
-	if uiCookie == "" {
-		t.Fatalf("GET / did not issue %s cookie", uiSessionCookie)
-	}
-	code, resp = clusterRequest(t, h, http.MethodPost, path, map[string]string{"Cookie": uiCookie}, body)
-	if code != http.StatusUnauthorized {
-		t.Fatalf("legacy unauthenticated ui cookie = %d %v, want 401", code, resp)
-	}
 
 	// 架构师 Node Token 放行；执行器 Node Token 403。
 	createNode := func(nodeID, role, agentID string) string {

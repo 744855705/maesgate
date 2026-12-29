@@ -141,7 +141,7 @@ func (s *Server) adminSession(r *http.Request) (db.AuthSession, bool) {
 }
 
 // guardAdmin 保护管理员端点：
-//   - 携带 Bearer 时接受本地静态 ArchitectToken（CLI 兼容）或 architect 角色 Node Token，执行器一律 403；
+//   - 携带 Bearer 时只接受 architect 角色 Node Token，执行器一律 403；
 //   - 否则要求 Admin Session Cookie，涉及写入的端点在 requireCSRF 时必须带 X-CSRF-Token。
 func (s *Server) guardAdmin(requireCSRF bool, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
