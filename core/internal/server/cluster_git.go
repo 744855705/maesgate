@@ -22,6 +22,8 @@ import (
 const (
 	// EnvGitRepoID 告诉 pre-receive hook 当前裸仓的 repo_id（服务端可信注入）。
 	EnvGitRepoID = "MAESGATE_GIT_REPO_ID"
+	// EnvGitAgentID 透传认证节点的 AgentID，供 hook 校验 merge task 执行器绑定。
+	EnvGitAgentID = "MAESGATE_GIT_AGENT_ID"
 	// EnvMergeGrant / EnvMergeTaskID 把一次性合并授权透传给 Go hook。
 	EnvMergeGrant  = "MAESGATE_GIT_MERGE_GRANT"
 	EnvMergeTaskID = "MAESGATE_GIT_MERGE_TASK_ID"
@@ -106,15 +108,19 @@ func (s *Server) authenticateGitRequest(r *http.Request, repoID string) (*mgit.A
 		return nil, mgit.ErrUnauthorized
 	}
 	groupID, taskID := s.resolveGitTaskBinding(r.Context(), node)
-	if value := strings.TrimSpace(r.Header.Get(groupIDHeader)); value != "" {
-		groupID = value
-	}
-	if value := strings.TrimSpace(r.Header.Get(taskIDHeader)); value != "" {
-		taskID = value
+	claimedGroup := strings.TrimSpace(r.Header.Get(groupIDHeader))
+	claimedTask := strings.TrimSpace(r.Header.Get(taskIDHeader))
+	if claimedGroup != "" || claimedTask != "" {
+		resolvedGroup, resolvedTask, claimErr := s.validateGitTaskClaim(r.Context(), node, claimedGroup, claimedTask)
+		if claimErr != nil {
+			return nil, claimErr
+		}
+		groupID, taskID = resolvedGroup, resolvedTask
 	}
 	env := map[string]string{
 		"MAESGATE_HOME": s.opts.HomeDir,
-		EnvGitRepoID:   repoID,
+		EnvGitRepoID:    repoID,
+		EnvGitAgentID:   strings.TrimSpace(node.AgentID),
 	}
 	grant := strings.TrimSpace(r.Header.Get(mergeGrantHeader))
 	if grant == "" {
@@ -139,13 +145,7 @@ func (s *Server) authenticateGitRequest(r *http.Request, repoID string) (*mgit.A
 
 // resolveGitTaskBinding 按节点身份推断当前活跃任务绑定（任务分支推送归属校验用）。
 func (s *Server) resolveGitTaskBinding(ctx context.Context, node db.AgentNode) (string, string) {
-	identifiers := make([]string, 0, 2)
-	if id := strings.TrimSpace(node.AgentID); id != "" {
-		identifiers = append(identifiers, id)
-	}
-	if id := strings.TrimSpace(node.NodeID); id != "" {
-		identifiers = append(identifiers, id)
-	}
+	identifiers := nodeTaskIdentifiers(node)
 	if len(identifiers) == 0 {
 		return "", ""
 	}
@@ -166,6 +166,81 @@ func (s *Server) resolveGitTaskBinding(ctx context.Context, node db.AgentNode) (
 		return "", ""
 	}
 	return groupID, taskID
+}
+
+// nodeExecutorIDMatches 判断给定执行器 ID 是否归属当前认证节点（AgentID 或 NodeID）。
+func nodeExecutorIDMatches(node db.AgentNode, executorID string) bool {
+	target := strings.TrimSpace(executorID)
+	if target == "" {
+		return false
+	}
+	if agentID := strings.TrimSpace(node.AgentID); agentID != "" && agentID == target {
+		return true
+	}
+	if nodeID := strings.TrimSpace(node.NodeID); nodeID != "" && nodeID == target {
+		return true
+	}
+	return false
+}
+
+// nodeTaskIdentifiers 返回当前节点可用于匹配 tasks 归属的标识（去重）。
+func nodeTaskIdentifiers(node db.AgentNode) []string {
+	identifiers := make([]string, 0, 2)
+	agentID := strings.TrimSpace(node.AgentID)
+	if agentID != "" {
+		identifiers = append(identifiers, agentID)
+	}
+	nodeID := strings.TrimSpace(node.NodeID)
+	if nodeID != "" && nodeID != agentID {
+		identifiers = append(identifiers, nodeID)
+	}
+	return identifiers
+}
+
+// validateGitTaskClaim 把请求头中的 group/task 声明当作不可信输入，查询数据库
+// 核验其存在且归属当前认证执行器节点；不匹配统一返回 403（mgit.ErrForbidden）。
+func (s *Server) validateGitTaskClaim(ctx context.Context, node db.AgentNode, groupID, taskID string) (string, string, error) {
+	groupID = strings.TrimSpace(groupID)
+	taskID = strings.TrimSpace(taskID)
+	if taskID != "" {
+		var taskGroup, executor, targetExecutor string
+		err := s.store.DB().QueryRowContext(ctx,
+			`SELECT group_id, executor, target_executor FROM tasks WHERE task_id = ?`, taskID).
+			Scan(&taskGroup, &executor, &targetExecutor)
+		if err != nil {
+			return "", "", mgit.ErrForbidden
+		}
+		if groupID != "" && groupID != taskGroup {
+			return "", "", mgit.ErrForbidden
+		}
+		if !nodeExecutorIDMatches(node, executor) && !nodeExecutorIDMatches(node, targetExecutor) {
+			return "", "", mgit.ErrForbidden
+		}
+		return taskGroup, taskID, nil
+	}
+	if groupID == "" {
+		return "", "", mgit.ErrForbidden
+	}
+	identifiers := nodeTaskIdentifiers(node)
+	if len(identifiers) == 0 {
+		return "", "", mgit.ErrForbidden
+	}
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(identifiers)), ",")
+	query := `SELECT 1 FROM tasks WHERE group_id = ?
+		AND (executor IN (` + placeholders + `) OR target_executor IN (` + placeholders + `)) LIMIT 1`
+	args := make([]any, 0, 1+len(identifiers)*2)
+	args = append(args, groupID)
+	for _, id := range identifiers {
+		args = append(args, id)
+	}
+	for _, id := range identifiers {
+		args = append(args, id)
+	}
+	var exists int
+	if err := s.store.DB().QueryRowContext(ctx, query, args...).Scan(&exists); err != nil {
+		return "", "", mgit.ErrForbidden
+	}
+	return groupID, "", nil
 }
 
 // groupMergeLock 返回同组互斥锁。
@@ -520,7 +595,11 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	repoID := managedRepoID(req.ProjectID, groupID)
+	repoID := managedRepoID("", groupID)
+	if projectID := strings.TrimSpace(req.ProjectID); projectID != "" && managedRepoID(projectID, groupID) != repoID {
+		writeError(w, http.StatusBadRequest, "bad_request", "project_id does not match managed repository")
+		return
+	}
 	taskBranchRef := normalizeBranchRef(mgit.TaskBranchRef(groupID, taskID))
 	baseBranchRef := normalizeBranchRef(req.BaseBranch)
 	if baseBranchRef == "" {
@@ -570,10 +649,10 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	executorID := strings.TrimSpace(req.ExecutorID)
 	if executorID == "" {
-		executorID = strings.TrimSpace(task.TargetExecutor)
+		executorID = strings.TrimSpace(task.Executor)
 	}
 	if executorID == "" {
-		executorID = strings.TrimSpace(task.Executor)
+		executorID = strings.TrimSpace(task.TargetExecutor)
 	}
 	if executorID == "" {
 		executorID = strings.TrimSpace(group.DefaultExecutor)
@@ -864,6 +943,10 @@ func (s *Server) handleMergeTaskContext(w http.ResponseWriter, r *http.Request) 
 		s.writeClusterErr(w, err)
 		return
 	}
+	if !nodeExecutorIDMatches(node, mergeTask.ExecutorID) {
+		writeError(w, http.StatusForbidden, "forbidden", "merge task is bound to a different executor")
+		return
+	}
 	if mergeTaskClosed(mergeTask.Status) {
 		writeError(w, http.StatusConflict, "merge_task_closed", "merge task is already "+mergeTask.Status)
 		return
@@ -970,6 +1053,10 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 	mergeTask, err := s.store.GetMergeTask(ctx, mergeTaskID)
 	if err != nil {
 		s.writeClusterErr(w, err)
+		return
+	}
+	if !nodeExecutorIDMatches(node, mergeTask.ExecutorID) {
+		writeError(w, http.StatusForbidden, "forbidden", "merge task is bound to a different executor")
 		return
 	}
 	if mergeTaskClosed(mergeTask.Status) {
@@ -1136,6 +1223,17 @@ func (s *Server) validateMergeLineage(ctx context.Context, repoID string, mergeT
 	if !exists {
 		return "merge commit " + mergeCommit + " does not exist in managed repository " + repoID
 	}
+	targetRef := normalizeBranchRef(mergeTask.TargetBaseBranch)
+	if targetRef == "" {
+		targetRef = normalizeBranchRef(mgit.GroupBaseRef(mergeTask.GroupID))
+	}
+	currentTip, tipErr := s.mgitStore.BranchTip(ctx, repoID, targetRef)
+	if tipErr != nil {
+		return "resolve current base tip: " + tipErr.Error()
+	}
+	if !strings.EqualFold(strings.TrimSpace(currentTip), strings.TrimSpace(mergeCommit)) {
+		return "merge commit " + mergeCommit + " does not match current base tip " + currentTip + " of " + targetRef
+	}
 	baseTip := strings.TrimSpace(mergeTask.ExpectedBaseTip)
 	if baseTip == "" {
 		baseTip = strings.TrimSpace(mergeTask.TaskBaseCommit)
@@ -1175,14 +1273,29 @@ func (s *Server) handleDeleteTaskBranch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	if _, err := s.engine.GetGroup(ctx, groupID); err != nil {
+	group, err := s.engine.GetGroup(ctx, groupID)
+	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
+	task, err := s.engine.GetTask(ctx, taskID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if task.GroupID != group.GroupID {
+		writeError(w, http.StatusNotFound, "not_found", "task does not belong to this group")
+		return
+	}
 	query := r.URL.Query()
-	repoID := managedRepoID(query.Get("project_id"), groupID)
-	if raw := strings.TrimSpace(query.Get("repo_id")); raw != "" {
-		repoID = raw
+	repoID := managedRepoID("", group.GroupID)
+	if rawProject := strings.TrimSpace(query.Get("project_id")); rawProject != "" && managedRepoID(rawProject, group.GroupID) != repoID {
+		writeError(w, http.StatusBadRequest, "bad_request", "project_id does not match managed repository")
+		return
+	}
+	if rawRepo := strings.TrimSpace(query.Get("repo_id")); rawRepo != "" && rawRepo != repoID {
+		writeError(w, http.StatusBadRequest, "bad_request", "repo_id does not match managed repository")
+		return
 	}
 	ref := mgit.TaskBranchRef(groupID, taskID)
 	if err := s.mgitStore.DeleteBranchRef(ctx, repoID, ref); err != nil {
