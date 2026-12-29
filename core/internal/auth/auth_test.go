@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,5 +196,114 @@ func TestRateLimiter(t *testing.T) {
 	rl.now = func() time.Time { return base.Add(2 * time.Minute) }
 	if !rl.Allow("10.0.0.1") {
 		t.Fatalf("call after window expiry should be allowed")
+	}
+}
+
+func TestRegisterNodeHelloRejectsIdentityChanges(t *testing.T) {
+	ctx := context.Background()
+	svc, store, _ := openTestService(t)
+	node, _, err := svc.RegisterNodeHello(ctx, db.AgentNode{
+		NodeID: "node-hello-1", Role: "executor", AgentID: "exec-1", HostApp: "dsh", Hostname: "host-a",
+	})
+	if err != nil || node.Status != "pending" {
+		t.Fatalf("initial hello = (%+v, %v)", node, err)
+	}
+	token, cred, err := svc.ApproveNode(ctx, "node-hello-1", "admin", time.Hour)
+	if err != nil || cred.Role != "executor" {
+		t.Fatalf("approve = (%q, %+v, %v)", token, cred, err)
+	}
+
+	if _, _, err := svc.RegisterNodeHello(ctx, db.AgentNode{
+		NodeID: "node-hello-1", Role: "architect", AgentID: "exec-1", HostApp: "dsh", Hostname: "host-b",
+	}); !errors.Is(err, ErrNodeIdentityConflict) {
+		t.Fatalf("role-change hello must be ErrNodeIdentityConflict, got %v", err)
+	}
+	if _, _, err := svc.RegisterNodeHello(ctx, db.AgentNode{
+		NodeID: "node-hello-1", Role: "executor", AgentID: "other-exec", HostApp: "dsh", Hostname: "host-b",
+	}); !errors.Is(err, ErrNodeIdentityConflict) {
+		t.Fatalf("agent-id-change hello must be ErrNodeIdentityConflict, got %v", err)
+	}
+	stored, err := store.GetAgentNode(ctx, "node-hello-1")
+	if err != nil || stored.Role != "executor" || stored.Status != "authorized" || stored.AgentID != "exec-1" {
+		t.Fatalf("stored node mutated: %+v err=%v", stored, err)
+	}
+	_, authNode, err := svc.AuthenticateNodeToken(ctx, token)
+	if err != nil || authNode.Role != "executor" {
+		t.Fatalf("authenticate token = (%+v, %v)", authNode, err)
+	}
+
+	refreshed, pending, err := svc.RegisterNodeHello(ctx, db.AgentNode{
+		NodeID: "node-hello-1", Role: "executor", AgentID: "exec-1", HostApp: "dsh", Hostname: "host-c",
+	})
+	if err != nil || !strings.HasPrefix(pending, pendingTokenPrefix) {
+		t.Fatalf("same-role hello refresh = (%+v, %q, %v)", refreshed, pending, err)
+	}
+	if refreshed.Role != "executor" || refreshed.Status != "authorized" || refreshed.AgentID != "exec-1" {
+		t.Fatalf("refresh mutated identity: %+v", refreshed)
+	}
+
+	// 坏样本：篡改 agent_nodes.role 后，签发凭据表的 role 仍是权威来源。
+	if _, err := store.DB().ExecContext(ctx, "UPDATE agent_nodes SET role = ? WHERE node_id = ?", "architect", "node-hello-1"); err != nil {
+		t.Fatalf("tamper node role: %v", err)
+	}
+	authCred, authNode, err := svc.AuthenticateNodeToken(ctx, token)
+	if err != nil || authCred.Role != "executor" || authNode.Role != "executor" {
+		t.Fatalf("credential role must override tampered node role: cred=%+v node=%+v err=%v", authCred, authNode, err)
+	}
+}
+
+func TestInitAdminKeyOnceConcurrent(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := openTestService(t)
+	const workers = 8
+	keys := make([]string, workers)
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := range keys {
+		keys[i] = fmt.Sprintf("setup-password-%d", i)
+		wg.Add(1)
+		go func(key string) {
+			defer wg.Done()
+			_, err := svc.InitAdminKeyOnce(ctx, key)
+			errs <- err
+		}(keys[i])
+	}
+	wg.Wait()
+	close(errs)
+
+	successes := 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrAdminAlreadyInitialized):
+		default:
+			t.Fatalf("unexpected concurrent init error: %v", err)
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("InitAdminKeyOnce successes = %d, want exactly 1", successes)
+	}
+	winner := ""
+	for _, key := range keys {
+		ok, err := svc.VerifyAdminKey(ctx, key)
+		if err != nil {
+			t.Fatalf("VerifyAdminKey(%q): %v", key, err)
+		}
+		if ok {
+			winner = key
+		}
+	}
+	if winner == "" {
+		t.Fatalf("no winning admin key verified")
+	}
+	if _, err := svc.InitAdminKeyOnce(ctx, "late-password"); !errors.Is(err, ErrAdminAlreadyInitialized) {
+		t.Fatalf("repeated InitAdminKeyOnce must be ErrAdminAlreadyInitialized, got %v", err)
+	}
+	if ok, err := svc.VerifyAdminKey(ctx, winner); err != nil || !ok {
+		t.Fatalf("winning admin key no longer valid: ok=%v err=%v", ok, err)
+	}
+	if ok, err := svc.VerifyAdminKey(ctx, "late-password"); err != nil || ok {
+		t.Fatalf("late password must not overwrite existing key: ok=%v err=%v", ok, err)
 	}
 }

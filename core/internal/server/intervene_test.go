@@ -288,7 +288,9 @@ func TestInterveneAuthAdminSessionUICookieAndNodeToken(t *testing.T) {
 		}
 		return token
 	}
-	architectNodeToken := createNode("node-arch-intv", "architect", "arch-agent-intv")
+	// P1-1 架构师归属从认证节点派生：该任务组由 h.archToken（agent_id=antigravity）创建，
+	// 因此新架构师节点必须使用同一 agent_id 才能通过组归属校验。
+	architectNodeToken := createNode("node-arch-intv", "architect", "antigravity")
 	code, resp = clusterRequest(t, h, http.MethodPost, path, map[string]string{
 		"Authorization": "Bearer " + architectNodeToken,
 	}, body)

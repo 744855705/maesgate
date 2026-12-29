@@ -40,6 +40,9 @@ const (
 	defaultArtifactMaxKeep       = 200
 )
 
+// ErrExecutorMismatch 表示当前认证执行器身份与 Helper 运行目标 executor_id 不一致。
+var ErrExecutorMismatch = errors.New("helper: authenticated executor does not match target executor_id")
+
 // Store 是 Helper 路由与运行记录的持久层接口，由 *db.Store 适配。
 type Store interface {
 	UpsertHelperRoute(ctx context.Context, route model.HelperRoute) (*model.HelperRoute, error)
@@ -559,6 +562,13 @@ func (b *Broker) Claim(ctx context.Context, runID, instanceID, executorID string
 	if runID == "" || executorID == "" {
 		return nil, fmt.Errorf("%w: run_id and executor_id are required", model.ErrInvalidTransition)
 	}
+	rec, err := b.store.GetHelperRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(rec.ExecutorID) != executorID {
+		return nil, fmt.Errorf("%w: helper run %s executor=%s", ErrExecutorMismatch, runID, rec.ExecutorID)
+	}
 	b.mu.Lock()
 	w := b.waiters[runID]
 	if w == nil || w.expired || w.completed || w.claimedFlag {
@@ -572,7 +582,7 @@ func (b *Broker) Claim(ctx context.Context, runID, instanceID, executorID string
 		}
 		return nil, fmt.Errorf("%w: helper run %s status=%s", model.ErrAlreadyClaimed, runID, rec.Status)
 	}
-	rec, err := b.store.ClaimHelperRun(ctx, runID, strings.TrimSpace(instanceID), executorID)
+	rec, err = b.store.ClaimHelperRun(ctx, runID, strings.TrimSpace(instanceID), executorID)
 	if err != nil {
 		b.mu.Unlock()
 		return nil, err
@@ -583,13 +593,14 @@ func (b *Broker) Claim(ctx context.Context, runID, instanceID, executorID string
 	return rec, nil
 }
 
-// Complete 接收执行器回传结果，校验认领态后交给等待中的 Run 做后处理。
-func (b *Broker) Complete(ctx context.Context, runID string, payload model.HelperCallbackPayload) (*model.HelperRunRecord, error) {
+// Complete 接收执行器回传结果，先校验认证执行器与目标 executor_id 一致，再校验认领态后交给等待中的 Run。
+func (b *Broker) Complete(ctx context.Context, runID, executorID string, payload model.HelperCallbackPayload) (*model.HelperRunRecord, error) {
 	if b == nil || b.store == nil {
 		return nil, errors.New("helper: broker is not initialized")
 	}
 	runID = strings.TrimSpace(runID)
-	if runID == "" {
+	executorID = strings.TrimSpace(executorID)
+	if runID == "" || executorID == "" {
 		return nil, fmt.Errorf("%w: run_id is required", model.ErrInvalidTransition)
 	}
 	status := strings.ToLower(strings.TrimSpace(payload.Status))
@@ -607,6 +618,9 @@ func (b *Broker) Complete(ctx context.Context, runID string, payload model.Helpe
 	rec, err := b.store.GetHelperRun(ctx, runID)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(rec.ExecutorID) != executorID {
+		return nil, fmt.Errorf("%w: helper run %s executor=%s", ErrExecutorMismatch, runID, rec.ExecutorID)
 	}
 	if rec.Status == model.HelperStatusPendingClaim {
 		return nil, fmt.Errorf("%w: helper run %s has not been claimed", model.ErrInvalidTransition, runID)

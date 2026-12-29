@@ -211,3 +211,32 @@ func TestExecutorsHelperCapabilityMigration(t *testing.T) {
 		t.Fatalf("helper capability lost after reopen: %+v err=%v", reloaded, err)
 	}
 }
+
+func TestHelperRunListFiltersByArchitectAndExecutor(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "maesgate.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	ctx := context.Background()
+	for _, rec := range []model.HelperRunRecord{
+		{RunID: "hr_scope_a", ArchitectID: "arch-a", ExecutorID: "exec-a", Status: model.HelperStatusPendingClaim, StartedAt: "2026-12-30T00:00:01Z"},
+		{RunID: "hr_scope_b", ArchitectID: "arch-b", ExecutorID: "exec-b", Status: model.HelperStatusPendingClaim, StartedAt: "2026-12-30T00:00:02Z"},
+	} {
+		if _, err := store.CreateHelperRun(ctx, rec); err != nil {
+			t.Fatalf("create run %s: %v", rec.RunID, err)
+		}
+	}
+	runs, err := store.ListHelperRuns(ctx, model.HelperRunFilter{ArchitectID: "ARCH-A"})
+	if err != nil || len(runs) != 1 || runs[0].RunID != "hr_scope_a" {
+		t.Fatalf("architect filter = (%+v, %v)", runs, err)
+	}
+	runs, err = store.ListHelperRuns(ctx, model.HelperRunFilter{ExecutorID: "exec-b"})
+	if err != nil || len(runs) != 1 || runs[0].RunID != "hr_scope_b" {
+		t.Fatalf("executor filter = (%+v, %v)", runs, err)
+	}
+	runs, err = store.ListHelperRuns(ctx, model.HelperRunFilter{ArchitectID: "arch-a", ExecutorID: "exec-b"})
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("combined filter must not cross-match: (%+v, %v)", runs, err)
+	}
+}

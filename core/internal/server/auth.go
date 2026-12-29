@@ -38,6 +38,36 @@ type ctxKey string
 
 const roleCtxKey ctxKey = "maesgate.role"
 
+// principalCtxKey 保存已认证节点/管理员的不可变身份快照，供归属与 Helper 鉴权使用。
+const principalCtxKey ctxKey = "maesgate.principal"
+
+// authPrincipal 是鉴权通过后写入请求上下文的身份；role 一律来自
+// node_credentials.role，绝不读取可变的 agent_nodes.role。
+type authPrincipal struct {
+	level        roleLevel
+	role         string
+	credentialID string
+	nodeID       string
+	agentID      string
+	admin        bool
+}
+
+func withPrincipal(ctx context.Context, p authPrincipal) context.Context {
+	ctx = context.WithValue(ctx, roleCtxKey, p.level)
+	return context.WithValue(ctx, principalCtxKey, p)
+}
+
+func principalOf(r *http.Request) (authPrincipal, bool) {
+	if r == nil {
+		return authPrincipal{}, false
+	}
+	p, ok := r.Context().Value(principalCtxKey).(authPrincipal)
+	if !ok || p.level == roleNone {
+		return authPrincipal{}, false
+	}
+	return p, true
+}
+
 // generateUISecret 为本次守护进程生成随机 UI 会话密钥（不落盘、不与双 Token 共享）。
 func generateUISecret() (string, error) {
 	buf := make([]byte, 32)
@@ -50,43 +80,57 @@ func generateUISecret() (string, error) {
 // authenticate 仅认可 MaesGate 签发的节点访问令牌（Node Token，格式 mgn_<id>.<secret>），
 // 不再接受旧版静态 architect.token / executor.token。
 func (s *Server) authenticate(r *http.Request) (roleLevel, bool) {
+	p, ok := s.authenticatePrincipal(r)
+	return p.level, ok
+}
+
+// authenticatePrincipal 校验 Node Token，并以签发凭据表 node_credentials.role 作为权威角色。
+func (s *Server) authenticatePrincipal(r *http.Request) (authPrincipal, bool) {
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	const prefix = "Bearer "
 	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
-		return roleNone, false
+		return authPrincipal{}, false
 	}
 	token := strings.TrimSpace(header[len(prefix):])
 	if token == "" || s.authSvc == nil {
-		return roleNone, false
+		return authPrincipal{}, false
 	}
-	_, node, err := s.authSvc.AuthenticateNodeToken(r.Context(), token)
+	cred, node, err := s.authSvc.AuthenticateNodeToken(r.Context(), token)
 	if err != nil {
-		return roleNone, false
+		return authPrincipal{}, false
 	}
-	switch node.Role {
+	level := roleNone
+	switch cred.Role {
 	case RoleArchitect:
-		return roleArchitect, true
+		level = roleArchitect
 	case RoleExecutor:
-		return roleExecutor, true
+		level = roleExecutor
 	default:
-		return roleNone, false
+		return authPrincipal{}, false
 	}
+	return authPrincipal{
+		level:        level,
+		role:         cred.Role,
+		credentialID: cred.CredentialID,
+		nodeID:       node.NodeID,
+		agentID:      strings.TrimSpace(node.AgentID),
+	}, true
 }
 
 // guard 包住 Agent 协议端点：只认 Node Token，先鉴权再校验最低角色等级。
 func (s *Server) guard(min roleLevel, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		level, ok := s.authenticate(r)
+		p, ok := s.authenticatePrincipal(r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid node token")
 			return
 		}
-		if level < min {
+		if p.level < min {
 			// 执行器触碰 Architect 专用写端点：必须严格 403，不得降级成 401。
 			writeError(w, http.StatusForbidden, "forbidden", "this endpoint requires an architect node token")
 			return
 		}
-		fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, level)))
+		fn(w, r.WithContext(withPrincipal(r.Context(), p)))
 	}
 }
 
@@ -117,7 +161,8 @@ func (s *Server) guardWithUICookie(min roleLevel, fn http.HandlerFunc) http.Hand
 			writeError(w, http.StatusForbidden, "csrf_invalid", "missing or invalid csrf token")
 			return
 		}
-		fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
+		p := authPrincipal{level: roleArchitect, role: RoleArchitect, admin: true}
+		fn(w, r.WithContext(withPrincipal(r.Context(), p)))
 	}
 }
 

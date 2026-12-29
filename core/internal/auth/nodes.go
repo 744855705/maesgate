@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -30,12 +31,28 @@ func (s *Service) RegisterNodeHello(ctx context.Context, node db.AgentNode) (db.
 	now := s.now().Format(time.RFC3339Nano)
 	node.Online = true
 	node.LastSeenAt = now
-	if existing, err := s.store.GetAgentNode(ctx, node.NodeID); err == nil {
+	existing, err := s.store.GetAgentNode(ctx, node.NodeID)
+	switch {
+	case err == nil:
+		if existing.Role != node.Role {
+			return db.AgentNode{}, "", fmt.Errorf("%w: node %s role=%s hello_role=%s", ErrNodeIdentityConflict, node.NodeID, existing.Role, node.Role)
+		}
+		existingAgent := strings.TrimSpace(existing.AgentID)
+		incomingAgent := strings.TrimSpace(node.AgentID)
+		if existingAgent != "" && incomingAgent != "" && existingAgent != incomingAgent {
+			return db.AgentNode{}, "", fmt.Errorf("%w: node %s agent_id=%s hello_agent_id=%s", ErrNodeIdentityConflict, node.NodeID, existingAgent, incomingAgent)
+		}
+		if existingAgent != "" {
+			node.AgentID = existing.AgentID
+		}
+		node.Role = existing.Role
 		node.Status = existing.Status
 		node.CreatedAt = existing.CreatedAt
-	} else {
+	case errors.Is(err, db.ErrNotFound):
 		node.Status = "pending"
 		node.CreatedAt = now
+	default:
+		return db.AgentNode{}, "", err
 	}
 	if err := s.store.UpsertAgentNode(ctx, node); err != nil {
 		return db.AgentNode{}, "", err
@@ -228,6 +245,12 @@ func (s *Service) AuthenticateNodeToken(ctx context.Context, plainToken string) 
 	if node.Status != "authorized" {
 		return db.NodeCredential{}, db.AgentNode{}, ErrTokenRevoked
 	}
+	// The issued credential row is the authoritative role source; never trust
+	// the mutable agent_nodes.role when authorizing a node token.
+	if !validRole(cred.Role) {
+		return db.NodeCredential{}, db.AgentNode{}, ErrTokenRevoked
+	}
+	node.Role = cred.Role
 	_ = s.store.TouchNodeCredential(ctx, cred.CredentialID, s.now().Format(time.RFC3339Nano))
 	return cred, node, nil
 }

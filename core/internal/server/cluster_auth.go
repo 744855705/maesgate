@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -141,30 +140,21 @@ func (s *Server) adminSession(r *http.Request) (db.AuthSession, bool) {
 }
 
 // guardAdmin 保护管理员端点：
-//   - 携带 Bearer 时接受本地静态 ArchitectToken（CLI 兼容）或 architect 角色 Node Token，执行器一律 403；
+//   - 携带 Bearer 时只接受 architect 角色 Node Token（凭据表 role 为准），执行器一律 403；
 //   - 否则要求 Admin Session Cookie，涉及写入的端点在 requireCSRF 时必须带 X-CSRF-Token。
 func (s *Server) guardAdmin(requireCSRF bool, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
-			if level, ok := s.authenticate(r); ok {
-				if level < roleArchitect {
-					writeError(w, http.StatusForbidden, "forbidden", "this endpoint requires the architect token")
-					return
-				}
-				fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
+			p, ok := s.authenticatePrincipal(r)
+			if !ok {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
 				return
 			}
-			if token := bearerTokenFromHeader(r.Header.Get("Authorization")); token != "" {
-				if _, node, err := s.authSvc.AuthenticateNodeToken(r.Context(), token); err == nil {
-					if node.Role != RoleArchitect {
-						writeError(w, http.StatusForbidden, "forbidden", "this endpoint requires an architect identity")
-						return
-					}
-					fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
-					return
-				}
+			if p.level < roleArchitect {
+				writeError(w, http.StatusForbidden, "forbidden", "this endpoint requires the architect token")
+				return
 			}
-			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
+			fn(w, r.WithContext(withPrincipal(r.Context(), p)))
 			return
 		}
 		sess, ok := s.adminSession(r)
@@ -176,7 +166,8 @@ func (s *Server) guardAdmin(requireCSRF bool, fn http.HandlerFunc) http.HandlerF
 			writeError(w, http.StatusForbidden, "csrf_invalid", "missing or invalid CSRF token")
 			return
 		}
-		fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
+		p := authPrincipal{level: roleArchitect, role: RoleArchitect, admin: true}
+		fn(w, r.WithContext(withPrincipal(r.Context(), p)))
 	}
 }
 
@@ -200,6 +191,10 @@ func (s *Server) writeClusterErr(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "用户名或密码错误")
 	case errors.Is(err, clusterauth.ErrAdminNotInitialized):
 		writeError(w, http.StatusConflict, "admin_not_initialized", "管理员密码尚未初始化，请先在首页设置 admin 密码")
+	case errors.Is(err, clusterauth.ErrAdminAlreadyInitialized):
+		writeError(w, http.StatusConflict, "already_initialized", "管理员密码已初始化，请直接登录")
+	case errors.Is(err, clusterauth.ErrNodeIdentityConflict):
+		writeError(w, http.StatusConflict, "node_identity_conflict", err.Error())
 	case errors.Is(err, clusterauth.ErrSessionExpired):
 		writeError(w, http.StatusUnauthorized, "session_expired", err.Error())
 	case errors.Is(err, clusterauth.ErrTokenRevoked):
@@ -285,7 +280,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "两次输入的密码不一致")
 		return
 	}
-	if _, err := s.authSvc.InitAdminKey(r.Context(), password); err != nil {
+	if _, err := s.authSvc.InitAdminKeyOnce(r.Context(), password); err != nil {
 		s.writeClusterErr(w, err)
 		return
 	}

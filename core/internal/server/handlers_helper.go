@@ -18,6 +18,10 @@ const maxHelperResultBody = 16 << 20
 
 // writeHelperErr 输出 Helper 结构化错误信封；非 Helper 错误交回统一错误映射。
 func (s *Server) writeHelperErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, helper.ErrExecutorMismatch) {
+		writeFlatError(w, http.StatusForbidden, "executor_mismatch", err.Error())
+		return
+	}
 	var helperErr *helper.Error
 	if errors.As(err, &helperErr) {
 		payload := map[string]any{
@@ -35,6 +39,69 @@ func (s *Server) writeHelperErr(w http.ResponseWriter, err error) {
 		return
 	}
 	s.writeErr(w, err)
+}
+
+// helperNodeIdentity 返回已认证节点身份：优先 agent_id，缺省回退 node_id。
+func helperNodeIdentity(p authPrincipal) string {
+	id := strings.TrimSpace(p.agentID)
+	if id == "" {
+		id = strings.TrimSpace(p.nodeID)
+	}
+	return id
+}
+
+// helperReadScope 解析 Helper 读取范围：Admin Session 全局可读，
+// Architect 仅限自己发起的运行，Executor 仅限目标为本执行器的运行。
+func (s *Server) helperReadScope(r *http.Request) (admin bool, architectID, executorID string, ok bool) {
+	p, ok := principalOf(r)
+	if !ok {
+		return false, "", "", false
+	}
+	if p.admin {
+		return true, "", "", true
+	}
+	id := helperNodeIdentity(p)
+	if id == "" {
+		return false, "", "", false
+	}
+	switch p.role {
+	case RoleArchitect:
+		return false, s.authorizer.NormalizeID(id), "", true
+	case RoleExecutor:
+		return false, "", id, true
+	default:
+		return false, "", "", false
+	}
+}
+
+func (s *Server) helperCanReadRun(r *http.Request, rec *model.HelperRunRecord) bool {
+	admin, architectID, executorID, ok := s.helperReadScope(r)
+	if !ok || rec == nil {
+		return false
+	}
+	if admin {
+		return true
+	}
+	if architectID != "" {
+		return strings.EqualFold(strings.TrimSpace(rec.ArchitectID), architectID)
+	}
+	if executorID != "" {
+		return strings.TrimSpace(rec.ExecutorID) == executorID
+	}
+	return false
+}
+
+// authenticatedExecutorID 仅允许认证为 executor 角色的节点执行 Helper 认领与回传。
+func (s *Server) authenticatedExecutorID(r *http.Request) (string, bool) {
+	p, ok := principalOf(r)
+	if !ok || p.admin || p.role != RoleExecutor {
+		return "", false
+	}
+	id := helperNodeIdentity(p)
+	if id == "" {
+		return "", false
+	}
+	return id, true
 }
 
 // handleHelperCreateRun 同步执行一次 Helper 调用并返回紧凑结果（每次调用必须显式指定 executor_id / model_id / reasoning_effort）。
@@ -86,6 +153,19 @@ func (s *Server) handleHelperListRuns(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.Limit = parsed
 	}
+	admin, architectID, executorID, ok := s.helperReadScope(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden", "helper runs require an authenticated identity")
+		return
+	}
+	if !admin {
+		if architectID != "" {
+			filter.ArchitectID = architectID
+		}
+		if executorID != "" {
+			filter.ExecutorID = executorID
+		}
+	}
 	runs, err := s.helper.ListRuns(r.Context(), filter)
 	if err != nil {
 		s.writeHelperErr(w, err)
@@ -109,6 +189,10 @@ func (s *Server) handleHelperGetRun(w http.ResponseWriter, r *http.Request) {
 		s.writeHelperErr(w, err)
 		return
 	}
+	if !s.helperCanReadRun(r, rec) {
+		writeError(w, http.StatusForbidden, "forbidden", "helper run is outside caller scope")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "run": rec})
 }
 
@@ -122,6 +206,10 @@ func (s *Server) handleHelperArtifact(w http.ResponseWriter, r *http.Request) {
 	rec, err := s.helper.GetRun(r.Context(), runID)
 	if err != nil {
 		s.writeHelperErr(w, err)
+		return
+	}
+	if !s.helperCanReadRun(r, rec) {
+		writeError(w, http.StatusForbidden, "forbidden", "helper run is outside caller scope")
 		return
 	}
 	if strings.TrimSpace(rec.ArtifactRelDir) == "" {
@@ -181,7 +269,16 @@ func (s *Server) handleHelperClaim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "instance_id and executor_id are required")
 		return
 	}
-	rec, err := s.helper.Claim(r.Context(), runID, in.InstanceID, in.ExecutorID)
+	executorID, ok := s.authenticatedExecutorID(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden", "helper claim requires an authenticated executor node")
+		return
+	}
+	if strings.TrimSpace(in.ExecutorID) != executorID {
+		writeFlatError(w, http.StatusForbidden, "executor_mismatch", "executor_id does not match authenticated executor identity")
+		return
+	}
+	rec, err := s.helper.Claim(r.Context(), runID, in.InstanceID, executorID)
 	if err != nil {
 		s.writeHelperErr(w, err)
 		return
@@ -208,7 +305,12 @@ func (s *Server) handleHelperResult(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
 		return
 	}
-	rec, err := s.helper.Complete(r.Context(), runID, payload)
+	executorID, ok := s.authenticatedExecutorID(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden", "helper result requires an authenticated executor node")
+		return
+	}
+	rec, err := s.helper.Complete(r.Context(), runID, executorID, payload)
 	if err != nil {
 		s.writeHelperErr(w, err)
 		return

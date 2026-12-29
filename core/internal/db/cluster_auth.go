@@ -154,6 +154,30 @@ func (s *Store) UpsertAdminAuth(ctx context.Context, rec AdminAuth) error {
 	return err
 }
 
+// CreateAdminAuthIfAbsent atomically inserts the admin credential only when no
+// record exists for that admin_id. It returns true when this call created the row.
+func (s *Store) CreateAdminAuthIfAbsent(ctx context.Context, rec AdminAuth) (bool, error) {
+	if strings.TrimSpace(rec.AdminID) == "" || strings.TrimSpace(rec.KeyHash) == "" {
+		return false, errors.New("db: admin_id and key_hash are required")
+	}
+	if rec.UpdatedAt == "" {
+		rec.UpdatedAt = nowRFC3339()
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO admin_auth (admin_id, key_hash, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(admin_id) DO NOTHING
+	`, rec.AdminID, rec.KeyHash, rec.UpdatedAt)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
 func (s *Store) GetAdminAuth(ctx context.Context, adminID string) (AdminAuth, error) {
 	var rec AdminAuth
 	err := s.db.QueryRowContext(ctx, `SELECT admin_id, key_hash, updated_at FROM admin_auth WHERE admin_id = ?`, adminID).
@@ -279,9 +303,8 @@ func (s *Store) UpsertAgentNode(ctx context.Context, node AgentNode) error {
 			status, online, last_seen_at, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_id) DO UPDATE SET
-			role=excluded.role,
 			host_app=excluded.host_app,
-			agent_id=excluded.agent_id,
+			agent_id=CASE WHEN agent_nodes.agent_id = '' THEN excluded.agent_id ELSE agent_nodes.agent_id END,
 			hostname=excluded.hostname,
 			agent_cli_version=excluded.agent_cli_version,
 			git_version=excluded.git_version,

@@ -7,9 +7,6 @@ import (
 	"github.com/744855705/maesgate/core/internal/model"
 )
 
-// architectHeader 是架构师身份声明头；未携带时保持 v1.x 全局兼容视角。
-const architectHeader = "X-Maesgate-Architect"
-
 // ArchitectAuthorizer 统一封装架构师身份归一化与任务组归属判定。
 type ArchitectAuthorizer interface {
 	NormalizeID(raw string) string
@@ -54,17 +51,20 @@ func (a StrictOwnerAuthorizer) FilterGroups(callerArchitect string, groups []mod
 	return out
 }
 
-// architectIDFromRequest 读取请求头声明的架构师身份（空白视为未声明）。
-func architectIDFromRequest(r *http.Request) string {
-	if r == nil {
+// callerArchitect 返回归一化后的调用方架构师身份：
+//   - Admin Session Cookie 返回空串，保持对全部任务组的管理视图；
+//   - Architect Node Token 从已认证节点身份（agent_id，缺省回退 node_id）派生；
+//   - 不再信任客户端自报的 X-Maesgate-Architect 头。
+func (s *Server) callerArchitect(r *http.Request) string {
+	p, ok := principalOf(r)
+	if !ok || p.admin || p.role != RoleArchitect {
 		return ""
 	}
-	return strings.TrimSpace(r.Header.Get(architectHeader))
-}
-
-// callerArchitect 返回归一化后的调用方架构师身份；空串表示全局兼容视角。
-func (s *Server) callerArchitect(r *http.Request) string {
-	return s.authorizer.NormalizeID(architectIDFromRequest(r))
+	identity := strings.TrimSpace(p.agentID)
+	if identity == "" {
+		identity = strings.TrimSpace(p.nodeID)
+	}
+	return s.authorizer.NormalizeID(identity)
 }
 
 // writeArchitectMismatch 输出跨架构师访问的 403 拓扑错误（顶层 error 为契约字符串）。

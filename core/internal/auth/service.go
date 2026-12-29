@@ -34,12 +34,14 @@ const (
 )
 
 var (
-	ErrAdminNotInitialized = errors.New("auth: admin key not initialized")
-	ErrInvalidCredentials  = errors.New("auth: invalid credentials")
-	ErrSessionExpired      = errors.New("auth: session expired or revoked")
-	ErrTokenRevoked        = errors.New("auth: node token revoked or expired")
-	ErrPairingCodeInvalid  = errors.New("auth: pairing code invalid, expired, or already used")
-	ErrInvalidRole         = errors.New("auth: invalid role")
+	ErrAdminNotInitialized     = errors.New("auth: admin key not initialized")
+	ErrInvalidCredentials      = errors.New("auth: invalid credentials")
+	ErrSessionExpired          = errors.New("auth: session expired or revoked")
+	ErrTokenRevoked            = errors.New("auth: node token revoked or expired")
+	ErrPairingCodeInvalid      = errors.New("auth: pairing code invalid, expired, or already used")
+	ErrInvalidRole             = errors.New("auth: invalid role")
+	ErrAdminAlreadyInitialized = errors.New("auth: admin key already initialized")
+	ErrNodeIdentityConflict    = errors.New("auth: existing node identity cannot be changed by hello")
 )
 
 type Service struct {
@@ -154,6 +156,37 @@ func (s *Service) InitAdminKey(ctx context.Context, rawKey string) (string, erro
 		UpdatedAt: s.now().Format(time.RFC3339Nano),
 	}); err != nil {
 		return "", err
+	}
+	_ = s.RecordAudit(ctx, "system", DefaultAdminID, "admin_key_init", DefaultAdminID, nil)
+	return key, nil
+}
+
+// InitAdminKeyOnce atomically initializes the Admin Key only when none exists.
+// Concurrent or repeated first-time setup calls fail with ErrAdminAlreadyInitialized
+// and never overwrite an existing credential.
+func (s *Service) InitAdminKeyOnce(ctx context.Context, rawKey string) (string, error) {
+	key := strings.TrimSpace(rawKey)
+	if key == "" {
+		gen, err := randomBase64URL(24)
+		if err != nil {
+			return "", err
+		}
+		key = "mga_" + gen
+	}
+	hash, err := hashSecretSalted(key)
+	if err != nil {
+		return "", err
+	}
+	created, err := s.store.CreateAdminAuthIfAbsent(ctx, db.AdminAuth{
+		AdminID:   DefaultAdminID,
+		KeyHash:   hash,
+		UpdatedAt: s.now().Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		return "", err
+	}
+	if !created {
+		return "", ErrAdminAlreadyInitialized
 	}
 	_ = s.RecordAudit(ctx, "system", DefaultAdminID, "admin_key_init", DefaultAdminID, nil)
 	return key, nil

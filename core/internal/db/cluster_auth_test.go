@@ -74,3 +74,46 @@ func TestClusterAuthTablesAndCRUD(t *testing.T) {
 		t.Fatalf("GetMergeTask = (%+v, %v)", mt, err)
 	}
 }
+
+func TestCreateAdminAuthIfAbsentAndAgentNodeIdentityFrozen(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "maesgate.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	created, err := store.CreateAdminAuthIfAbsent(ctx, AdminAuth{AdminID: "admin", KeyHash: "hash-first"})
+	if err != nil || !created {
+		t.Fatalf("first CreateAdminAuthIfAbsent = (%v, %v), want true", created, err)
+	}
+	created, err = store.CreateAdminAuthIfAbsent(ctx, AdminAuth{AdminID: "admin", KeyHash: "hash-second"})
+	if err != nil || created {
+		t.Fatalf("second CreateAdminAuthIfAbsent = (%v, %v), want false", created, err)
+	}
+	gotAdmin, err := store.GetAdminAuth(ctx, "admin")
+	if err != nil || gotAdmin.KeyHash != "hash-first" {
+		t.Fatalf("admin auth overwritten: %+v err=%v", gotAdmin, err)
+	}
+
+	if err := store.UpsertAgentNode(ctx, AgentNode{
+		NodeID: "n-frozen", Role: "executor", AgentID: "exec-1", HostApp: "dsh", Hostname: "box-a", Status: "pending",
+	}); err != nil {
+		t.Fatalf("insert node: %v", err)
+	}
+	if err := store.UpsertAgentNode(ctx, AgentNode{
+		NodeID: "n-frozen", Role: "architect", AgentID: "exec-2", HostApp: "dsh", Hostname: "box-b", Status: "authorized", Online: true,
+	}); err != nil {
+		t.Fatalf("update node: %v", err)
+	}
+	gotNode, err := store.GetAgentNode(ctx, "n-frozen")
+	if err != nil {
+		t.Fatalf("get node: %v", err)
+	}
+	if gotNode.Role != "executor" || gotNode.AgentID != "exec-1" || gotNode.Status != "pending" {
+		t.Fatalf("identity columns must stay frozen: %+v", gotNode)
+	}
+	if !gotNode.Online || gotNode.Hostname != "box-b" {
+		t.Fatalf("non-identity refresh fields should update: %+v", gotNode)
+	}
+}
