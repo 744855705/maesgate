@@ -24,10 +24,29 @@
       .split(String.fromCharCode(39)).join("&#39;");
   }
 
-  function truncate(text, max) {
+  function charCols(ch) {
+    var code = ch.charCodeAt(0);
+    return code > 0x7f ? 2 : 1;
+  }
+
+  function truncateByWidth(text, maxCols) {
     var value = String(text == null ? "" : text);
-    if (value.length <= max) { return value; }
-    return value.slice(0, max) + "…";
+    var total = 0;
+    for (var i = 0; i < value.length; i += 1) {
+      total += charCols(value.charAt(i));
+    }
+    if (total <= maxCols) { return value; }
+    var budget = Math.max(2, maxCols - 2);
+    var used = 0;
+    var out = "";
+    for (var j = 0; j < value.length; j += 1) {
+      var c = value.charAt(j);
+      var w = charCols(c);
+      if (used + w > budget) { break; }
+      out += c;
+      used += w;
+    }
+    return out + "…";
   }
 
   function statusLabel(status) {
@@ -136,7 +155,10 @@
       '<span class="muted">悬停节点高亮上下游依赖链，点击节点进入子任务详情</span>' +
       '</div>');
     parts.push('<svg class="dag-svg" role="img" aria-label="任务组依赖拓扑图" viewBox="0 0 ' + width + ' ' + height + '" width="100%" preserveAspectRatio="xMidYMid meet">');
-    parts.push('<defs><marker id="' + markerId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="dag-arrow" d="M0,0 L10,5 L0,10 z"></path></marker></defs>');
+    parts.push('<defs>' +
+      '<marker id="' + markerId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="dag-arrow" d="M0,0 L10,5 L0,10 z"></path></marker>' +
+      '<clipPath id="dag-node-clip"><rect x="10" y="2" width="' + (NODE_W - 20) + '" height="' + (NODE_H - 4) + '" rx="6" ry="6"></rect></clipPath>' +
+      '</defs>');
     ids.forEach(function (id) {
       deps[id].forEach(function (dep) {
         var from = position[dep];
@@ -158,20 +180,24 @@
       var color = STATUS_COLORS[status] || "var(--mg-text-muted)";
       var held = !!task.manual_hold;
       var escalated = status === "escalated";
-      var titleText = truncate(task.title || id, 24);
-      var aria = id + " " + (task.title || "") + " " + statusLabel(status);
-      parts.push('<g class="dag-node dag-status-' + escapeHtml(status) + '" data-task-id="' + escapeHtml(id) + '" tabindex="0" role="button" aria-label="' + escapeHtml(aria) + '" transform="translate(' + point.x + ',' + point.y + ')">');
-      parts.push('<rect class="dag-node-box" rx="10" ry="10" width="' + NODE_W + '" height="' + NODE_H + '" stroke="' + color + '" stroke-width="1.8"></rect>');
-      parts.push('<rect x="0" y="0" width="6" height="' + NODE_H + '" rx="3" fill="' + color + '"></rect>');
-      parts.push('<text class="dag-node-id" x="16" y="21" font-size="12">' + escapeHtml(truncate(id, 26)) + '</text>');
-      parts.push('<text class="dag-node-title" x="16" y="42" font-size="11">' + escapeHtml(titleText) + '</text>');
-      parts.push('<text class="dag-node-status" x="' + (NODE_W - 10) + '" y="18" text-anchor="end" fill="' + color + '" font-size="10">' + escapeHtml(statusLabel(status)) + '</text>');
       var badge = "";
       if (held) { badge += "✋"; }
       if (escalated) { badge += "⚠"; }
+      var titleText = truncateByWidth(task.title || id, badge ? 22 : 26);
+      var idText = truncateByWidth(id, 18);
+      var aria = id + " " + (task.title || "") + " " + statusLabel(status);
+      parts.push('<g class="dag-node dag-status-' + escapeHtml(status) + '" data-task-id="' + escapeHtml(id) + '" tabindex="0" role="button" aria-label="' + escapeHtml(aria) + '" transform="translate(' + point.x + ',' + point.y + ')">');
+      parts.push('<title>' + escapeHtml(id + " · " + (task.title || "") + " (" + statusLabel(status) + ")") + '</title>');
+      parts.push('<rect class="dag-node-box" rx="10" ry="10" width="' + NODE_W + '" height="' + NODE_H + '" stroke="' + color + '" stroke-width="1.8"></rect>');
+      parts.push('<rect x="0" y="0" width="6" height="' + NODE_H + '" rx="3" fill="' + color + '"></rect>');
+      parts.push('<g clip-path="url(#dag-node-clip)">');
+      parts.push('<text class="dag-node-id" x="16" y="21" font-size="11.5">' + escapeHtml(idText) + '</text>');
+      parts.push('<text class="dag-node-title" x="16" y="42" font-size="10.5">' + escapeHtml(titleText) + '</text>');
+      parts.push('<text class="dag-node-status" x="' + (NODE_W - 10) + '" y="18" text-anchor="end" fill="' + color + '" font-size="10">' + escapeHtml(statusLabel(status)) + '</text>');
       if (badge) {
         parts.push('<text x="' + (NODE_W - 10) + '" y="49" text-anchor="end" fill="var(--mg-warn)" font-size="13">' + escapeHtml(badge) + '</text>');
       }
+      parts.push('</g>');
       parts.push('</g>');
     });
     parts.push('</svg>');
