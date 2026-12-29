@@ -18,7 +18,7 @@ import (
 
 // TestEmbeddedStaticAssets 验证 //go:embed 的核心静态文件齐全、非空且不含外链。
 func TestEmbeddedStaticAssets(t *testing.T) {
-	required := []string{"index.html", "app.css", "app.js"}
+	required := []string{"index.html", "app.css", "app.js", "sdk/maesgate-core.js", "sdk/theme-manager.js"}
 	for _, name := range required {
 		data, err := FS.ReadFile(name)
 		if err != nil {
@@ -207,9 +207,21 @@ func TestBinaryServesEmbeddedConsoleFromOutsideRepo(t *testing.T) {
 			t.Fatalf("GET %s content-type = %q want javascript", asset, contentType)
 		}
 	}
-	for _, asset := range []string{"/app.css", "/app.js"} {
+	for _, asset := range []string{"/app.css", "/app.js", "/sdk/maesgate-core.js", "/sdk/theme-manager.js"} {
 		if !seen[asset] {
 			t.Fatalf("index page did not reference local asset %s", asset)
+		}
+	}
+
+	for _, badAsset := range []string{"/sdk/not-a-module.css", "/sdk/..%2Fapp.js"} {
+		badResp, badErr := client.Get(baseURL + badAsset)
+		if badErr != nil {
+			t.Fatalf("GET %s: %v", badAsset, badErr)
+		}
+		_, _ = io.Copy(io.Discard, badResp.Body)
+		_ = badResp.Body.Close()
+		if badResp.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d want 404", badAsset, badResp.StatusCode)
 		}
 	}
 
@@ -344,5 +356,97 @@ func TestConsoleHelperTabMarkers(t *testing.T) {
 		if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") {
 			t.Fatalf("%s must not contain external HTTP reference", name)
 		}
+	}
+}
+
+// TestEmbeddedSDKAndThemeManagerContract 验证 Headless SDK 与主题管理器的嵌入契约、无 console 禁令与本地资产引用顺序。
+func TestEmbeddedSDKAndThemeManagerContract(t *testing.T) {
+	coreMarkers := []string{
+		"window.MaesGateCore",
+		"X-CSRF-Token",
+		"/api/v1/auth/status",
+		"/api/v1/auth/setup",
+		"/api/v1/auth/login",
+		"/api/v1/auth/logout",
+		"EventSource",
+		"scheduleSSEReconnect",
+		"subscribe",
+		"getState",
+		"loading",
+		"getTheme",
+		"setTheme",
+		"getColorMode",
+		"setColorMode",
+		"loadBoard",
+		"loadGroupDetail",
+		"loadTaskDetail",
+		"loadExecutors",
+		"loadNodes",
+		"loadHelperRuns",
+		"approvePlan",
+		"rejectPlan",
+		"dispatch",
+		"approveDelivery",
+		"requestRework",
+		"intervene",
+		"approveNode",
+	}
+	themeMarkers := []string{
+		"window.MaesGateThemeManager",
+		"/api/v1/themes",
+		"localStorage",
+		"prefers-color-scheme",
+		"mg-theme",
+		"mg-color-mode",
+		"supports_modes",
+		"data-color-mode",
+		"data-theme",
+		"tokens.css",
+		"template.js",
+		"import(",
+		"unmount",
+		"mount",
+		"onColorModeChange",
+		"light",
+		"dark",
+		"system",
+	}
+	for name, markers := range map[string][]string{
+		"sdk/maesgate-core.js": coreMarkers,
+		"sdk/theme-manager.js": themeMarkers,
+	} {
+		data, err := FS.ReadFile(name)
+		if err != nil {
+			t.Fatalf("embedded %s missing: %v", name, err)
+		}
+		script := string(data)
+		for _, marker := range markers {
+			if !strings.Contains(script, marker) {
+				t.Fatalf("%s missing marker %q", name, marker)
+			}
+		}
+		if strings.Contains(script, "console.") {
+			t.Fatalf("%s must not contain console.*", name)
+		}
+		lower := strings.ToLower(script)
+		if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") {
+			t.Fatalf("%s must not contain external HTTP reference", name)
+		}
+	}
+	html, err := FS.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	page := string(html)
+	for _, ref := range []string{`src="/sdk/maesgate-core.js"`, `src="/sdk/theme-manager.js"`} {
+		if !strings.Contains(page, ref) {
+			t.Fatalf("index.html missing local SDK asset reference %s", ref)
+		}
+	}
+	coreIndex := strings.Index(page, `src="/sdk/maesgate-core.js"`)
+	themeIndex := strings.Index(page, `src="/sdk/theme-manager.js"`)
+	appIndex := strings.Index(page, `src="/app.js"`)
+	if coreIndex < 0 || themeIndex < 0 || appIndex < 0 || coreIndex > appIndex || themeIndex > appIndex {
+		t.Fatalf("SDK scripts must load before app.js (core=%d theme=%d app=%d)", coreIndex, themeIndex, appIndex)
 	}
 }

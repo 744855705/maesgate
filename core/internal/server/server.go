@@ -444,6 +444,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /app.css", s.handleWebAsset("app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.handleWebAsset("app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /modules/{name}", s.handleWebModule)
+	mux.HandleFunc("GET /sdk/{name}", s.handleSDKModule)
 	mux.HandleFunc("/", s.handleIndex)
 	s.mux = mux
 }
@@ -477,6 +478,26 @@ func validWebModuleName(name string) bool {
 		return false
 	}
 	return true
+}
+
+// handleSDKModule 服务内嵌的 Headless SDK 脚本（仅 sdk/<name>.js）。
+// 文件名严格限定为不含路径分隔符、不含 .. 的 .js 文件名，越界与非法名统一 404。
+func (s *Server) handleSDKModule(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !validWebModuleName(name) {
+		writeError(w, http.StatusNotFound, "not_found", "sdk module not found")
+		return
+	}
+	data, err := web.FS.ReadFile("sdk/" + name)
+	if err != nil {
+		s.logger.Printf("read embedded sdk module %s: %v", name, err)
+		writeError(w, http.StatusNotFound, "not_found", "sdk module not found")
+		return
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 // handleHealth 是唯一免鉴权端点：只暴露进程身份与运行时长，不含任何业务数据。

@@ -5,7 +5,7 @@ package web
 
 import "embed"
 
-// FS 是内嵌控制台的静态资源文件系统（index.html、app.css、app.js 与 modules/*.js）。
+// FS 是内嵌控制台的静态资源文件系统（index.html、app.css、app.js、modules/*.js 与 sdk/*.js）。
 //
-//go:embed index.html app.css app.js modules/*.js
+//go:embed index.html app.css app.js modules/*.js sdk/*.js
 var FS embed.FS
