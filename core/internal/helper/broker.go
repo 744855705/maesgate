@@ -403,7 +403,11 @@ func (b *Broker) Run(ctx context.Context, architectID string, req model.HelperRu
 
 	timeout := policy.DefaultTimeout
 	if req.TimeoutSec > 0 {
-		timeout = time.Duration(req.TimeoutSec) * time.Second
+		candidate := time.Duration(req.TimeoutSec) * time.Second
+		// 不承认小于默认下限（30m）的外部超时参数，避免调用方误传过短超时中断审查/测试。
+		if candidate > timeout {
+			timeout = candidate
+		}
 		if policy.MaxTimeout > 0 && timeout > policy.MaxTimeout {
 			timeout = policy.MaxTimeout
 		}

@@ -15,7 +15,7 @@ const (
 
 func helperClientTimeout(timeoutSec int) time.Duration {
 	effective := timeoutSec
-	if effective <= 0 {
+	if effective < helperDefaultTimeoutSec {
 		effective = helperDefaultTimeoutSec
 	} else if effective > helperMaxTimeoutSec {
 		effective = helperMaxTimeoutSec
@@ -193,7 +193,7 @@ func (s *Server) callHelperRun(ctx context.Context, kind string, args json.RawMe
 	if v := strings.TrimSpace(in.TaskID); v != "" {
 		body["task_id"] = v
 	}
-	if in.TimeoutSec > 0 {
+	if in.TimeoutSec >= helperDefaultTimeoutSec {
 		body["timeout_sec"] = in.TimeoutSec
 	}
 	switch kind {

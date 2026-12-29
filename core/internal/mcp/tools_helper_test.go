@@ -30,7 +30,8 @@ func TestHelperClientTimeoutDefaultsAndMax(t *testing.T) {
 		{1800, 1830 * time.Second},
 		{3600, 3630 * time.Second},
 		{3601, 3630 * time.Second},
-		{600, 630 * time.Second},
+		{600, 1830 * time.Second},
+		{2400, 2430 * time.Second},
 	}
 	for _, tc := range cases {
 		if got := helperClientTimeout(tc.input); got != tc.want {
@@ -214,11 +215,11 @@ func TestHelperToolsCallMapping(t *testing.T) {
 			args: map[string]any{
 				"executor": "dsh", "model": "flash", "model_provider": "google", "reasoning_effort": "low",
 				"prompt": "find main", "repo_path": "/tmp/repo", "focus_paths": []string{"main.go"},
-				"include_git_history": true, "group_id": "G1", "task_id": "G1-T01", "timeout_sec": 15,
+				"include_git_history": true, "group_id": "G1", "task_id": "G1-T01", "timeout_sec": 2400,
 				"worktree_path": "/tmp/repo/.worktrees/G1-T01",
 			},
 			wantKind: "inspect",
-			wantBody: map[string]any{"executor_id": "dsh", "model_id": "flash", "provider": "google", "reasoning_effort": "low", "focus_paths": []any{"main.go"}, "include_git_history": true, "group_id": "G1", "task_id": "G1-T01", "timeout_sec": float64(15), "worktree_path": "/tmp/repo/.worktrees/G1-T01"},
+			wantBody: map[string]any{"executor_id": "dsh", "model_id": "flash", "provider": "google", "reasoning_effort": "low", "focus_paths": []any{"main.go"}, "include_git_history": true, "group_id": "G1", "task_id": "G1-T01", "timeout_sec": float64(2400), "worktree_path": "/tmp/repo/.worktrees/G1-T01"},
 		},
 		{
 			name:     "helper_review",
