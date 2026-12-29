@@ -54,12 +54,10 @@ func TestAuthNodesPanelEmbeddedAndOffline(t *testing.T) {
 // TestAuthNodesModuleRoute 验证新模块可由内嵌静态路由正常下发。
 func TestAuthNodesModuleRoute(t *testing.T) {
 	srv, err := server.New(server.Options{
-		HomeDir:        t.TempDir(),
-		Addr:           "127.0.0.1:0",
-		Version:        "test",
-		ArchitectToken: "test-architect-token-not-a-secret",
-		ExecutorToken:  "test-executor-token-not-a-secret",
-		Logger:         log.New(io.Discard, "", 0),
+		HomeDir: t.TempDir(),
+		Addr:    "127.0.0.1:0",
+		Version: "test",
+		Logger:  log.New(io.Discard, "", 0),
 	})
 	if err != nil {
 		t.Fatalf("new server: %v", err)

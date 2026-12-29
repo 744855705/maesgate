@@ -3,9 +3,11 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -182,7 +184,8 @@ func (s *Server) handleOpsPrune(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "report": report})
 }
 
-// handleOpsBackup 执行在线热备份；dest_path 留空时默认写入 <home>/backups/maesgate-<timestamp>.db。
+// handleOpsBackup 执行在线热备份；dest_path 留空时默认写入 <home>/backups/maesgate-<timestamp>.db，
+// 显式路径必须落在 <home>/backups 目录内。
 func (s *Server) handleOpsBackup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DestPath string `json:"dest_path"`
@@ -190,19 +193,75 @@ func (s *Server) handleOpsBackup(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req) {
 		return
 	}
-	dest := strings.TrimSpace(req.DestPath)
-	if dest == "" {
-		stamp := time.Now().UTC().Format("20060102-150405")
-		dest = filepath.Join(s.opts.HomeDir, "backups", "maesgate-"+stamp+".db")
+	dest, err := s.resolveBackupDestination(req.DestPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
 	}
 	if err := s.store.BackupTo(r.Context(), dest); err != nil {
 		s.writeErr(w, err)
 		return
 	}
-	if abs, absErr := filepath.Abs(dest); absErr == nil {
-		dest = abs
-	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dest_path": dest})
+}
+
+// resolveBackupDestination 校验并规范化备份目标：目标必须位于 <home>/backups 内，
+// 拒绝路径穿越以及通过已存在符号链接逃逸到目录之外。
+func (s *Server) resolveBackupDestination(raw string) (string, error) {
+	root, err := filepath.Abs(filepath.Join(s.opts.HomeDir, "backups"))
+	if err != nil {
+		return "", fmt.Errorf("resolve backup root: %w", err)
+	}
+	root = filepath.Clean(root)
+	dest := strings.TrimSpace(raw)
+	if dest == "" {
+		stamp := time.Now().UTC().Format("20060102-150405")
+		dest = filepath.Join(root, "maesgate-"+stamp+".db")
+	} else {
+		absDest, absErr := filepath.Abs(dest)
+		if absErr != nil {
+			return "", fmt.Errorf("resolve backup destination: %w", absErr)
+		}
+		dest = filepath.Clean(absDest)
+	}
+	if !pathWithin(root, dest) {
+		return "", fmt.Errorf("backup destination must be inside %s", root)
+	}
+	if err := rejectBackupSymlinkEscape(root, dest); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+// rejectBackupSymlinkEscape 确认从备份根到目标路径的每一级已存在组件都不是符号链接，
+// 防止词法上位于 backups 内、实际经软链写到目录外的目标。
+func rejectBackupSymlinkEscape(root, dest string) error {
+	if info, err := os.Lstat(root); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("backup root %s must be a real directory", root)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect backup root: %w", err)
+	}
+	rel, err := filepath.Rel(root, dest)
+	if err != nil {
+		return fmt.Errorf("resolve backup destination: %w", err)
+	}
+	current := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, statErr := os.Lstat(current)
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				return nil
+			}
+			return fmt.Errorf("inspect backup destination: %w", statErr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("backup destination must not traverse symbolic links")
+		}
+	}
+	return nil
 }
 
 // ---- v2.3 效能度量（按任务组维度） ----

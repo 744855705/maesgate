@@ -105,8 +105,6 @@ const usage = `maesgate — 本地多智能体任务分发控制面
   prune [--older-than 30d] [--dry-run]  清理过期事件与 Helper 留痕（支持 30d / 720h）
   backup [--out <path>]                 在线热备份 maesgate.db（--out 省略写默认 backups/ 目录）
   config [show | set <key> <value>]     查看或修改统一配置（在线热更新，离线直接写盘）
-  finish-group <group_id> [--target <branch>] [--strategy merge|squash|ff-only] [--delete-branch] [--git-user-name <name> --git-user-email <email>]
-                                        将已 done 任务组的集成枝合入目标分支并收口
 
 Helper 打杂助手（架构师专属）:
   helper inspect|review|test|triage --repo <path> --prompt <text> [选项]
@@ -272,8 +270,6 @@ func run(args []string) int {
 		return cmdBackup(rest)
 	case "config":
 		return cmdConfig(rest)
-	case "finish-group":
-		return cmdFinishGroup(rest)
 	case "helper":
 		return cmdHelper(rest)
 	case "watch":

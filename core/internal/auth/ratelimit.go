@@ -7,11 +7,12 @@ import (
 
 // RateLimiter is a concurrency-safe in-memory sliding-window rate limiter.
 type RateLimiter struct {
-	mu     sync.Mutex
-	limit  int
-	window time.Duration
-	now    func() time.Time
-	hits   map[string][]time.Time
+	mu        sync.Mutex
+	limit     int
+	window    time.Duration
+	now       func() time.Time
+	hits      map[string][]time.Time
+	lastSweep time.Time
 }
 
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
@@ -34,6 +35,7 @@ func (rl *RateLimiter) Allow(key string) bool {
 	defer rl.mu.Unlock()
 	now := rl.now()
 	cutoff := now.Add(-rl.window)
+	rl.sweepExpiredLocked(now, cutoff)
 	prev := rl.hits[key]
 	kept := prev[:0]
 	for _, t := range prev {
@@ -47,4 +49,26 @@ func (rl *RateLimiter) Allow(key string) bool {
 	}
 	rl.hits[key] = append(kept, now)
 	return true
+}
+
+// sweepExpiredLocked 每个窗口至多扫描一次 hits，删除已完全过期的 key，
+// 防止长时间运行后不同来源 key 在 map 中无限累积。
+func (rl *RateLimiter) sweepExpiredLocked(now, cutoff time.Time) {
+	if !rl.lastSweep.IsZero() && now.Sub(rl.lastSweep) < rl.window {
+		return
+	}
+	for key, hits := range rl.hits {
+		kept := hits[:0]
+		for _, t := range hits {
+			if t.After(cutoff) {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == 0 {
+			delete(rl.hits, key)
+			continue
+		}
+		rl.hits[key] = kept
+	}
+	rl.lastSweep = now
 }

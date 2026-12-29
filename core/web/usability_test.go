@@ -58,12 +58,10 @@ func TestUsabilityModulesEmbeddedAndOffline(t *testing.T) {
 // TestUsabilityModuleRoutes 验证 /modules/{name} 正常模块 200 + javascript，非法名与路径穿越 404。
 func TestUsabilityModuleRoutes(t *testing.T) {
 	srv, err := server.New(server.Options{
-		HomeDir:        t.TempDir(),
-		Addr:           "127.0.0.1:0",
-		Version:        "test",
-		ArchitectToken: "test-architect-token-not-a-secret",
-		ExecutorToken:  "test-executor-token-not-a-secret",
-		Logger:         log.New(io.Discard, "", 0),
+		HomeDir: t.TempDir(),
+		Addr:    "127.0.0.1:0",
+		Version: "test",
+		Logger:  log.New(io.Discard, "", 0),
 	})
 	if err != nil {
 		t.Fatalf("new server: %v", err)
