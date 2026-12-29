@@ -46,10 +46,11 @@ func (s *Server) collectGroupGitSummary(ctx context.Context, groupID, baseCommit
 		return summary
 	}
 	baseRef := mgit.GroupBaseRef(groupID)
+	repoID := managedRepoID("", groupID)
 	if summary.TargetRef == "" {
 		summary.TargetRef = baseRef
 	}
-	statOut, err := s.mgitStore.DiffStat(ctx, groupID, summary.BaseCommit, baseRef)
+	statOut, err := s.mgitStore.DiffStat(ctx, repoID, summary.BaseCommit, baseRef)
 	if err != nil {
 		return summary
 	}
@@ -75,7 +76,8 @@ func (s *Server) collectTaskGitDiff(ctx context.Context, groupID, taskID, effect
 	if base == "" {
 		base = mgit.GroupBaseRef(groupID)
 	}
-	statOut, err := s.mgitStore.DiffStat(ctx, groupID, base, headRef)
+	repoID := managedRepoID("", groupID)
+	statOut, err := s.mgitStore.DiffStat(ctx, repoID, base, headRef)
 	if err != nil {
 		return diff
 	}

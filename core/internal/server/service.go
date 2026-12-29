@@ -340,7 +340,8 @@ func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summar
 
 	commitSHA := strings.TrimSpace(firstNonEmpty(task.MergeCommit, effectiveBaseCommit(group, task)))
 	if s.mgitStore != nil {
-		if sha, revErr := s.mgitStore.ResolveRef(ctx, group.GroupID, mgit.TaskBranchRef(group.GroupID, taskID)); revErr == nil && strings.TrimSpace(sha) != "" {
+		repoID := managedRepoID("", group.GroupID)
+		if sha, revErr := s.mgitStore.ResolveRef(ctx, repoID, mgit.TaskBranchRef(group.GroupID, taskID)); revErr == nil && strings.TrimSpace(sha) != "" {
 			commitSHA = strings.TrimSpace(sha)
 		}
 	}

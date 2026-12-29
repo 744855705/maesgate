@@ -350,7 +350,8 @@ func (s *Server) destroyTaskWorktree(ctx context.Context, group *model.Group, ta
 	if preserve || group == nil || task == nil || s.mgitStore == nil {
 		return nil
 	}
-	if err := s.mgitStore.DeleteBranchRef(ctx, group.GroupID, mgit.TaskBranchRef(group.GroupID, task.TaskID)); err != nil {
+	repoID := managedRepoID("", group.GroupID)
+	if err := s.mgitStore.DeleteBranchRef(ctx, repoID, mgit.TaskBranchRef(group.GroupID, task.TaskID)); err != nil {
 		// 裸仓或分支尚未推送时忽略不存在错误。
 		return nil
 	}

@@ -59,6 +59,8 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 	role := strings.TrimSpace(getenv(mgit.EnvRole))
 	groupID := strings.TrimSpace(getenv(mgit.EnvGroupID))
 	taskID := strings.TrimSpace(getenv(mgit.EnvTaskID))
+	nodeID := strings.TrimSpace(getenv(mgit.EnvNodeID))
+	agentID := strings.TrimSpace(getenv(EnvGitAgentID))
 	grant := strings.TrimSpace(getenv(EnvMergeGrant))
 	mergeTaskID := strings.TrimSpace(getenv(EnvMergeTaskID))
 
@@ -103,9 +105,19 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 				if mergeTaskClosed(mergeTask.Status) {
 					return fmt.Errorf("merge task %s is already %s", mergeTaskID, mergeTask.Status)
 				}
-				targetRef := strings.TrimSpace(mergeTask.TargetBaseBranch)
+				mergeRepoID := managedRepoID(mergeTask.ProjectID, mergeTask.GroupID)
+				if mergeRepoID != repoID {
+					return fmt.Errorf("merge task %s repository %s does not match push repository %s", mergeTaskID, mergeRepoID, repoID)
+				}
+				if !nodeExecutorIDMatches(db.AgentNode{NodeID: nodeID, AgentID: agentID}, mergeTask.ExecutorID) {
+					return fmt.Errorf("merge task %s is bound to executor %s, not pushing node %s", mergeTaskID, mergeTask.ExecutorID, firstNonEmpty(agentID, nodeID))
+				}
+				targetRef := normalizeBranchRef(mergeTask.TargetBaseBranch)
 				if targetRef == "" {
-					targetRef = mgit.GroupBaseRef(mergeTask.GroupID)
+					targetRef = normalizeBranchRef(mgit.GroupBaseRef(mergeTask.GroupID))
+				}
+				if targetRef != ref {
+					return fmt.Errorf("merge task %s target branch %s does not match pushed ref %s", mergeTaskID, targetRef, ref)
 				}
 				input.MergeGrantValid = true
 				input.MergeGrantGroup = mergeTask.GroupID
