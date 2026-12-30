@@ -17,6 +17,7 @@ type NodeCredential struct {
 	Token     string `json:"token"`
 	UpdatedAt string `json:"updated_at"`
 	ExpiresAt string `json:"expires_at,omitempty"`
+	NodeID    string `json:"node_id,omitempty"`
 }
 
 // CredentialPath returns the isolated credential path for a hub and agent.
@@ -99,6 +100,7 @@ func (s *Store) SaveCredential(credential *NodeCredential) (string, error) {
 		Token:     token,
 		UpdatedAt: updated,
 		ExpiresAt: strings.TrimSpace(credential.ExpiresAt),
+		NodeID:    strings.TrimSpace(credential.NodeID),
 	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
@@ -211,5 +213,154 @@ func (s *Store) DeleteCredential(hubID, agentID string) error {
 		return fmt.Errorf("agentcli: remove credential %q: %v", path, err)
 	}
 	_ = os.Remove(filepath.Dir(path)) // remove empty hub directory only
+	return nil
+}
+
+// BridgeCredentialSummary describes one bridge-<agent_id>.json credential file
+// under the credentials root. It intentionally never carries the token.
+type BridgeCredentialSummary struct {
+	NodeID    string `json:"node_id"`
+	AgentID   string `json:"agent_id"`
+	Role      string `json:"role"`
+	ServerURL string `json:"server_url"`
+	UpdatedAt string `json:"updated_at"`
+	FilePath  string `json:"file_path"`
+	HasToken  bool   `json:"has_token"`
+}
+
+type bridgeCredentialFile struct {
+	NodeID    string `json:"node_id"`
+	AgentID   string `json:"agent_id"`
+	Role      string `json:"role"`
+	ServerURL string `json:"server_url"`
+	NodeToken string `json:"node_token"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+func (s *Store) bridgeCredentialPath(agentID string) (string, error) {
+	agentID = strings.TrimSpace(agentID)
+	if err := validateID("agent id", agentID); err != nil {
+		return "", err
+	}
+	return secureJoin(s.CredentialsDir(), "bridge-"+agentID+".json")
+}
+
+// ListBridgeCredentials scans the credentials root for bridge-*.json files.
+// Malformed or unreadable entries are skipped so one broken file never blocks
+// the whole overview. Results are sorted by agent_id for stable output.
+func (s *Store) ListBridgeCredentials() ([]BridgeCredentialSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := os.ReadDir(s.CredentialsDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []BridgeCredentialSummary{}, nil
+		}
+		return nil, fmt.Errorf("agentcli: read credentials directory: %v", err)
+	}
+	summaries := make([]BridgeCredentialSummary, 0)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.Type()&os.ModeSymlink != 0 || entry.IsDir() {
+			continue
+		}
+		if !strings.HasPrefix(name, "bridge-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		path := filepath.Join(s.CredentialsDir(), name)
+		info, statErr := os.Stat(path)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			continue
+		}
+		var record bridgeCredentialFile
+		if err := json.Unmarshal(data, &record); err != nil {
+			continue
+		}
+		agentID := strings.TrimSpace(record.AgentID)
+		if agentID == "" {
+			continue
+		}
+		summaries = append(summaries, BridgeCredentialSummary{
+			NodeID:    strings.TrimSpace(record.NodeID),
+			AgentID:   agentID,
+			Role:      strings.TrimSpace(record.Role),
+			ServerURL: strings.TrimSpace(record.ServerURL),
+			UpdatedAt: strings.TrimSpace(record.UpdatedAt),
+			FilePath:  path,
+			HasToken:  strings.TrimSpace(record.NodeToken) != "",
+		})
+	}
+	sortBridgeSummaries(summaries)
+	return summaries, nil
+}
+
+func sortBridgeSummaries(summaries []BridgeCredentialSummary) {
+	for i := 1; i < len(summaries); i++ {
+		for j := i; j > 0 && summaries[j].AgentID < summaries[j-1].AgentID; j-- {
+			summaries[j], summaries[j-1] = summaries[j-1], summaries[j]
+		}
+	}
+}
+
+// LoadBridgeCredentialToken returns the node token stored in
+// bridge-<agentID>.json for backend connectivity and online queries. The
+// embedded agent_id must match the requested identity and file permissions must
+// remain owner-only.
+func (s *Store) LoadBridgeCredentialToken(agentID string) (string, error) {
+	agentID = strings.TrimSpace(agentID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.bridgeCredentialPath(agentID)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("%w: bridge agent %q", ErrCredentialNotFound, agentID)
+		}
+		return "", fmt.Errorf("agentcli: stat bridge credential %q: %v", path, err)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("agentcli: bridge credential path %q is a directory", path)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("%w: %q has mode %04o, want 0600", ErrInsecureCredential, path, info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("agentcli: read bridge credential %q: %v", path, err)
+	}
+	var record bridgeCredentialFile
+	if err := json.Unmarshal(data, &record); err != nil {
+		return "", fmt.Errorf("agentcli: parse bridge credential %q: %w", path, err)
+	}
+	if strings.TrimSpace(record.AgentID) != agentID {
+		return "", fmt.Errorf("%w: bridge file claims agent %q, want %q", ErrCredentialMismatch, record.AgentID, agentID)
+	}
+	token := strings.TrimSpace(record.NodeToken)
+	if token == "" {
+		return "", fmt.Errorf("agentcli: bridge credential %q has an empty token", path)
+	}
+	return token, nil
+}
+
+// DeleteBridgeCredential removes one bridge credential file. It is idempotent
+// and rejects unsafe agent ids before touching the filesystem.
+func (s *Store) DeleteBridgeCredential(agentID string) error {
+	agentID = strings.TrimSpace(agentID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.bridgeCredentialPath(agentID)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("agentcli: remove bridge credential %q: %v", path, err)
+	}
 	return nil
 }

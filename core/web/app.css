@@ -510,6 +510,9 @@ tr:last-child td { border-bottom: none; }
 /* v2.0 在线执行器状态面板（看板顶部）与归属筛选 */
 .executor-strip { border: 1px solid var(--mg-border-subtle); border-radius: var(--mg-radius-lg); background: var(--mg-surface); padding: 0.85rem 0.95rem; margin-bottom: 1rem; }
 .executor-strip-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.65rem; }
+.executor-strip-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.4rem; }
+.executor-host-filter { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--mg-text-secondary); font-size: 0.76rem; }
+.executor-host-filter select { width: auto; min-width: 112px; max-width: 200px; padding: 0.24rem 0.5rem; font-size: 0.76rem; }
 .executor-strip-head h3 { margin-bottom: 0.2rem; }
 .executor-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 0.2rem; }
 .executor-title-row h3 { margin-bottom: 0; }
@@ -530,6 +533,8 @@ tr:last-child td { border-bottom: none; }
 .executor-name strong { font-size: 0.9rem; word-break: break-word; }
 .executor-name code { color: var(--mg-text-secondary); font-size: 0.74rem; word-break: break-all; }
 .executor-profile-badge { align-self: flex-start; display: inline-flex; align-items: center; padding: 0.06rem 0.42rem; border: 1px solid color-mix(in srgb, var(--mg-accent) 45%, transparent); border-radius: 999px; color: var(--mg-accent-strong); background: var(--mg-accent-soft); font-size: 0.7rem; line-height: 1.35; word-break: break-all; }
+.executor-host-badge { align-self: flex-start; display: inline-flex; align-items: center; gap: 0.2rem; padding: 0.06rem 0.42rem; border: 1px solid color-mix(in srgb, var(--mg-ok) 45%, transparent); border-radius: 999px; color: var(--mg-ok); background: var(--mg-ok-soft); font-size: 0.7rem; line-height: 1.35; word-break: break-all; }
+.executor-host-badge.is-unknown { color: var(--mg-text-secondary); border-color: var(--mg-border); background: color-mix(in srgb, var(--mg-text-muted) 8%, transparent); }
 .executor-status-badge { display: inline-flex; align-items: center; padding: 0.12rem 0.45rem; border-radius: 999px; font-size: 0.72rem; border: 1px solid var(--mg-border); white-space: nowrap; }
 .executor-status-badge.is-online { color: var(--mg-ok); border-color: color-mix(in srgb, var(--mg-ok) 45%, transparent); background: var(--mg-ok-soft); }
 .executor-status-badge.is-unauthorized { color: var(--mg-warn); border-color: color-mix(in srgb, var(--mg-warn) 55%, transparent); background: color-mix(in srgb, var(--mg-warn) 14%, transparent); }

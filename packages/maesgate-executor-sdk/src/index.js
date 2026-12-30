@@ -766,6 +766,7 @@ export function createBridgeRuntime(adapter, config = {}) {
     };
     if (helperExecutor) capabilities.helper = true;
     const profile = readString(adapter.profile);
+    const hostname = String(os.hostname() || '').trim();
     const regPayload = {
       executor_id: adapter.id,
       display_name: adapter.displayName,
@@ -774,6 +775,9 @@ export function createBridgeRuntime(adapter, config = {}) {
     };
     if (profile) {
       regPayload.profile = profile;
+    }
+    if (hostname) {
+      regPayload.hostname = hostname;
     }
     if (models.length > 0) {
       regPayload.models = models;

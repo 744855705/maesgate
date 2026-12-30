@@ -88,6 +88,7 @@ func TestV20ExecutorPersistenceHeartbeatAndActiveTasks(t *testing.T) {
 		ExecutorID:  "dsh-web",
 		DisplayName: "DSH Web",
 		Kind:        "dsh",
+		Hostname:    "  cachyos-x8664  ",
 		Capabilities: model.ExecutorCapabilities{
 			AutoSession: true, Steer: true, Interrupt: true, QuestionModal: true,
 		},
@@ -102,6 +103,18 @@ func TestV20ExecutorPersistenceHeartbeatAndActiveTasks(t *testing.T) {
 	}
 	if record.CreatedAt == "" || record.LastSeenAt == "" {
 		t.Fatalf("executor timestamps must be populated: %+v", record)
+	}
+	if record.Hostname != "cachyos-x8664" {
+		t.Fatalf("executor hostname = %q want trimmed cachyos-x8664", record.Hostname)
+	}
+	preserved, err := store.UpsertExecutor(ctx, model.ExecutorRecord{
+		ExecutorID: "dsh-web", DisplayName: "DSH Web", Kind: "dsh", Status: model.ExecutorStatusOnline,
+	})
+	if err != nil {
+		t.Fatalf("re-upsert executor without hostname: %v", err)
+	}
+	if preserved.Hostname != "cachyos-x8664" {
+		t.Fatalf("empty hostname update must preserve existing value, got %q", preserved.Hostname)
 	}
 
 	if _, err := store.UpsertExecutor(ctx, model.ExecutorRecord{ExecutorID: "  ", Kind: "x"}); !errors.Is(err, model.ErrInvalidTransition) {
@@ -307,8 +320,11 @@ func TestV20LegacyExecutorsProfileColumnMigrationIdempotent(t *testing.T) {
 	if legacy.Profile != "" || legacy.DisplayName != "Legacy" || legacy.Kind != "dsh" {
 		t.Fatalf("legacy executor after migration = %+v", legacy)
 	}
+	if legacy.Hostname != "" {
+		t.Fatalf("legacy executor hostname = %q want empty after migration", legacy.Hostname)
+	}
 	if _, err := store.UpsertExecutor(ctx, model.ExecutorRecord{
-		ExecutorID: "dsh-web", DisplayName: "DSH Web", Kind: "dsh", Profile: "web",
+		ExecutorID: "dsh-web", DisplayName: "DSH Web", Kind: "dsh", Profile: "web", Hostname: "cachyos-x8664",
 		Status: model.ExecutorStatusOnline,
 	}); err != nil {
 		t.Fatalf("upsert dsh-web after migration: %v", err)
@@ -329,11 +345,17 @@ func TestV20LegacyExecutorsProfileColumnMigrationIdempotent(t *testing.T) {
 	if legacy.Profile != "" || legacy.DisplayName != "Legacy" {
 		t.Fatalf("second migration changed legacy executor: %+v", legacy)
 	}
+	if legacy.Hostname != "" {
+		t.Fatalf("second migration changed legacy executor hostname: %+v", legacy)
+	}
 	web, err := store.GetExecutor(ctx, "dsh-web")
 	if err != nil {
 		t.Fatalf("re-read dsh-web: %v", err)
 	}
 	if web.Profile != "web" {
 		t.Fatalf("second migration lost profile: %+v", web)
+	}
+	if web.Hostname != "cachyos-x8664" {
+		t.Fatalf("second migration lost hostname: %+v", web)
 	}
 }
