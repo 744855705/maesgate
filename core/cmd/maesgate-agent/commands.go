@@ -2268,36 +2268,51 @@ func cmdGitWorktreeClean(ctx context.Context, e *env, args []string) error {
 func cmdGitPush(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("git push")
 	hubAlias := fs.String("hub", "", "Hub 别名")
-	task := fs.String("task", "", "任务 ID")
+	task := fs.String("task", "", "任务 ID（合并推送可省略）")
 	agentID := fs.String("agent", "", "身份 ID")
 	dir := fs.String("dir", ".", "工作区目录")
 	group := fs.String("group", "", "任务组 ID（默认从任务 ID 推导）")
-	baseBranch := fs.String("base-branch", "", "基线分支（默认 maesgate/<group>/base）")
+	baseBranch := fs.String("base-branch", "", "基线分支（默认 maesgate/<group>/base；合并推送时为目标分支）")
 	repoID := fs.String("repo-id", "", "Managed Git 仓库 ID（默认任务组 ID）")
+	mergeTask := fs.String("merge-task", "", "合并任务 ID（与 --merge-grant 成对，推送当前 HEAD）")
+	mergeGrant := fs.String("merge-grant", "", "一次性合并授权（与 --merge-task 成对）")
 	if _, err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if err := requireString("hub", *hubAlias); err != nil {
 		return err
 	}
-	if err := requireString("task", *task); err != nil {
-		return err
-	}
 	taskID := strings.TrimSpace(*task)
-	resolvedGroup := strings.TrimSpace(*group)
-	if resolvedGroup == "" {
-		resolvedGroup = groupFromTaskID(taskID)
+	mergeTaskID := strings.TrimSpace(*mergeTask)
+	mergeGrantValue := strings.TrimSpace(*mergeGrant)
+	mergeMode := mergeTaskID != "" || mergeGrantValue != ""
+	if (mergeTaskID == "") != (mergeGrantValue == "") {
+		return fmt.Errorf("--merge-task and --merge-grant must be provided together")
 	}
+	if !mergeMode && taskID == "" {
+		return requireString("task", *task)
+	}
+	explicitGroup := strings.TrimSpace(*group)
+	resolvedGroup := explicitGroup
 	if resolvedGroup == "" {
-		return fmt.Errorf("unable to derive group from task %q; pass --group", taskID)
+		if taskID != "" {
+			resolvedGroup = groupFromTaskID(taskID)
+		}
 	}
 	resolvedBase := strings.TrimSpace(*baseBranch)
 	if resolvedBase == "" {
-		resolvedBase = "maesgate/" + resolvedGroup + "/base"
+		if resolvedGroup != "" {
+			resolvedBase = "maesgate/" + resolvedGroup + "/base"
+		}
 	}
-	branch, err := agentcli.TaskBranchName(resolvedBase, taskID)
-	if err != nil {
-		return err
+	if resolvedGroup == "" && strings.HasPrefix(resolvedBase, "maesgate/") && strings.HasSuffix(resolvedBase, "/base") {
+		resolvedGroup = strings.TrimSuffix(strings.TrimPrefix(resolvedBase, "maesgate/"), "/base")
+	}
+	if resolvedGroup == "" && strings.TrimSpace(*repoID) == "" {
+		return fmt.Errorf("unable to derive group; pass --group or --repo-id")
+	}
+	if mergeMode && resolvedBase == "" {
+		return fmt.Errorf("unable to derive target branch; pass --base-branch")
 	}
 	id := strings.TrimSpace(*repoID)
 	if id == "" {
@@ -2315,9 +2330,40 @@ func cmdGitPush(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	managedURL := strings.TrimRight(target.Hub.URL, "/") + "/git/" + url.PathEscape(id) + ".git"
-	localRef := "refs/heads/" + branch
-	if err := agentcli.PushExplicitRef(ctx, strings.TrimSpace(*dir), managedURL, target.Credential.Token, localRef, localRef); err != nil {
+	headers := agentcli.PushHeaders{
+		GroupID:     resolvedGroup,
+		TaskID:      taskID,
+		MergeTaskID: mergeTaskID,
+		MergeGrant:  mergeGrantValue,
+	}
+	localRef := ""
+	remoteRef := ""
+	branch := ""
+	if mergeMode {
+		// Merge pushes send the current worktree HEAD to the target branch and
+		// authorize solely through the one-time merge-grant headers. Group/task
+		// claim headers are only declared when explicitly requested by flags.
+		localRef = "HEAD"
+		remoteRef = resolvedBase
+		if !strings.HasPrefix(remoteRef, "refs/") {
+			remoteRef = "refs/heads/" + remoteRef
+		}
+		headers.GroupID = explicitGroup
+		headers.TaskID = taskID
+	} else {
+		var err error
+		branch, err = agentcli.TaskBranchName(resolvedBase, taskID)
+		if err != nil {
+			return err
+		}
+		localRef = "refs/heads/" + branch
+		remoteRef = localRef
+	}
+	if err := agentcli.PushExplicitRefWithHeaders(ctx, strings.TrimSpace(*dir), managedURL, target.Credential.Token, localRef, remoteRef, headers); err != nil {
 		return err
+	}
+	if mergeMode {
+		return printJSON(e.stdout, map[string]any{"ok": true, "hub": target.Hub.Alias, "merge_task": mergeTaskID, "ref": remoteRef, "remote_url": managedURL})
 	}
 	return printJSON(e.stdout, map[string]any{"ok": true, "hub": target.Hub.Alias, "task": taskID, "branch": branch, "remote_url": managedURL})
 }

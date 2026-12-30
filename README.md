@@ -15,7 +15,7 @@
   - 首次打开 Web 控制台（`http://<中心机IP>:7420`）为唯一管理员账号 `admin` 设置密码并登录，随后一键授权接入的架构师与执行器节点（签发 `mgn_...` Node Token）。
 - **双闸门交付流水线（Plan Gate + Delivery Verify Gate）**：
   - **Gate 1（方案审批）**：执行器只读规划并提交改动清单、测试命令与回滚方案，未获 `approve-plan` 放行前严禁改代码。
-  - **Gate 2（终验与受控合入）**：执行器在本地 `.worktrees/<task_id>` 隔离施工、推送至 MaesGate Managed Git（`refs/maesgate/groups/<group_id>/tasks/<task_id>`）并提交终验；架构师验收通过后，通过 `POST /api/v1/groups/{id}/git/merge` 将合并任务下发给执行器智能体合入目标分支并销毁临时 worktree。
+  - **Gate 2（终验与两段式合并）**：执行器在本地 `.worktrees/<task_id>` 隔离施工、推送至 MaesGate Managed Git 任务分支（`refs/heads/maesgate/<group_id>/task/<task_id>`）并提交终验；架构师验收通过后核心自动生成 Stage 1 合并任务，将子任务合入组集成分支 `refs/heads/maesgate/<group_id>/base` 并解锁下游；全部子任务通过后任务组进入 `pending_merge`，由用户在 Web 控制台触发 Stage 2（`POST /api/v1/groups/{id}/git/merge`）把集成分支合入目标分支，执行器完成后销毁临时 worktree。
 - **按次显式选定的 Helper 助手**：
   - 无全局/默认路由配置；每次调用 Helper 前必须明确选定在线已授权执行器、模型与推理强度，经 MaesGate 派发，全量留痕集中落盘服务端 `~/.maesgate/helper/runs/`。
 - **分级故障介入与梯度自动恢复**：

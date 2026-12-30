@@ -288,14 +288,14 @@ func (s *Server) launchPromptWithBase(task *model.Task, group *model.Group, effB
 		"- Effective Base Commit: %s\n"+
 		"%s"+
 		"- 推荐本地隔离目录: .worktrees/%s（完成后随合并销毁，严禁直接污染主分支）\n\n"+
-		"请先加载 maesgate skill，然后通过 `maesgate-agent` 依次执行：\n"+
-		"1. `maesgate-agent status %s` 读取完整任务目标、目的与影响面\n"+
-		"2. `maesgate-agent claim %s --executor <你的名字> --session <本会话ID>`\n"+
+		"请先加载 maesgate skill，然后通过 `maesgate-agent` 依次执行（任务/Git 子命令均需 `--hub <hub-alias> --agent <agent-id>`）：\n"+
+		"1. `maesgate-agent task task-info %s --hub <hub-alias> --agent <agent-id>` 读取完整任务目标、目的与影响面\n"+
+		"2. `maesgate-agent task claim %s --hub <hub-alias> --agent <agent-id> --executor <你的名字> --session <本会话ID>`\n"+
 		"3. 只读规划：确认改动文件清单、构建/测试命令与回滚方式\n"+
-		"4. `maesgate-agent submit-plan %s --files <csv> --commands <csv> --summary <摘要> --rollback <回滚方式>`\n"+
-		"5. `maesgate-agent watch %s --since-seq <seq>` 等待 Architect 裁决\n\n"+
+		"4. `maesgate-agent task submit-plan %s --hub <hub-alias> --agent <agent-id> --files <csv> --commands <csv> --summary <摘要> --rollback <回滚方式>`\n"+
+		"5. `maesgate-agent task task-info %s --hub <hub-alias> --agent <agent-id>` 查看裁决结果（`status=approved` 与一次性 `approval_id`），获批后执行 `maesgate-agent task start-execution %s --hub <hub-alias> --agent <agent-id> --approval-id <approval_id>`\n\n"+
 		"未拿到 status=approved 与一次性 approval_id 之前，绝不修改任何代码。\n"+
-		"施工完成后，将变更提交并推送到 MaesGate Managed Git（`%s`），然后调用 `maesgate-agent submit-verify %s --summary <交付摘要>` 上报终验。\n\n"+
+		"施工完成后在隔离 worktree 提交改动，并执行 `maesgate-agent git push --hub <hub-alias> --agent <agent-id> --task %s --group %s --dir .worktrees/%s` 推送到 MaesGate Managed Git（`%s`），然后调用 `maesgate-agent task submit-verify %s --hub <hub-alias> --agent <agent-id> --report <交付报告路径> --summary <交付摘要与验证结果>` 上报终验。\n\n"+
 		"%s",
 		task.TaskID, group.GroupID, firstNonEmpty(group.Title, "-"),
 		repoName,
@@ -304,6 +304,8 @@ func (s *Server) launchPromptWithBase(task *model.Task, group *model.Group, effB
 		integrationHint,
 		task.TaskID,
 		task.TaskID, task.TaskID, task.TaskID, task.TaskID,
+		task.TaskID, task.TaskID,
+		group.GroupID, task.TaskID,
 		mgit.TaskBranchRef(group.GroupID, task.TaskID),
 		task.TaskID,
 		gitHint)

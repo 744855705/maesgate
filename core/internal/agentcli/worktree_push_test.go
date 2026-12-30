@@ -3,9 +3,12 @@ package agentcli_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/744855705/maesgate/core/internal/agentcli"
@@ -26,6 +29,97 @@ func setupWorkspaceRepo(t *testing.T, name string) (repo, baseCommit string) {
 	runGit(t, repo, "commit", "-m", "initial")
 	runGit(t, repo, "remote", "add", "origin", "https://example.com/original/repo.git")
 	return repo, runGit(t, repo, "rev-parse", "HEAD")
+}
+
+func TestPushExplicitRefWithHeaders(t *testing.T) {
+	isolateGitEnv(t)
+	ctx := context.Background()
+	repo, baseCommit := setupWorkspaceRepo(t, "header-workspace")
+	branch := "maesgate/G1/task/T1"
+	runGit(t, repo, "checkout", "-b", branch)
+	writeTestFile(t, filepath.Join(repo, "feature.txt"), "feature\n", 0o644)
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "feat: header test")
+
+	// The new function must remain usable for a plain local bare repository.
+	hubParent, hub := newBareHub(t)
+	if err := agentcli.PushExplicitRefWithHeaders(ctx, repo, hub, "mgn_header-token", "refs/heads/"+branch, "refs/heads/"+branch, agentcli.PushHeaders{GroupID: "G1", TaskID: "T1"}); err != nil {
+		t.Fatalf("local PushExplicitRefWithHeaders: %v", err)
+	}
+	if pushed := runGit(t, hubParent, "--git-dir", hub, "rev-parse", "refs/heads/"+branch); pushed == baseCommit {
+		t.Fatalf("task branch was not advanced in managed hub")
+	}
+
+	// Capturing HTTP server proves every auth header reaches the git request
+	// and that neither the Node Token nor the merge grant leaks into errors.
+	var mu sync.Mutex
+	var seen []http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Clone())
+		mu.Unlock()
+		http.Error(w, "denied", http.StatusForbidden)
+	}))
+	defer server.Close()
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+
+	secretToken := "mgn_header-secret-token"
+	secretGrant := "mg_header-secret-grant"
+	remote := server.URL + "/git/G1.git"
+	err := agentcli.PushExplicitRefWithHeaders(ctx, repo, remote, secretToken, "refs/heads/"+branch, "refs/heads/"+branch, agentcli.PushHeaders{
+		GroupID:     "G1",
+		TaskID:      "T1",
+		MergeTaskID: "mt_1",
+		MergeGrant:  secretGrant,
+	})
+	if err == nil {
+		t.Fatal("HTTP push to rejecting server must fail")
+	}
+	if strings.Contains(err.Error(), secretToken) || strings.Contains(err.Error(), secretGrant) {
+		t.Fatalf("push error leaked a secret: %v", err)
+	}
+	mu.Lock()
+	requests := len(seen)
+	var headers http.Header
+	if requests > 0 {
+		headers = seen[0]
+	}
+	mu.Unlock()
+	if requests == 0 {
+		t.Fatal("git push did not contact the HTTP server")
+	}
+	checks := map[string]string{
+		"Authorization":            "Bearer " + secretToken,
+		"X-Maesgate-Group-Id":      "G1",
+		"X-Maesgate-Task-Id":       "T1",
+		"X-Maesgate-Merge-Task-Id": "mt_1",
+		"X-Maesgate-Merge-Grant":   secretGrant,
+	}
+	for name, want := range checks {
+		if got := headers.Get(name); got != want {
+			t.Fatalf("request header %s = %q, want %q", name, got, want)
+		}
+	}
+
+	// Bad samples: malformed header values and half-specified merge pairs are
+	// rejected before any request is made.
+	badHeaders := []agentcli.PushHeaders{
+		{GroupID: "G1\r\nX-Injected: 1"},
+		{TaskID: "T1\x00"},
+		{MergeTaskID: "mt_1"},
+		{MergeGrant: secretGrant},
+	}
+	for _, bad := range badHeaders {
+		if err := agentcli.PushExplicitRefWithHeaders(ctx, repo, remote, secretToken, "refs/heads/"+branch, "refs/heads/"+branch, bad); !errors.Is(err, agentcli.ErrInvalidPushHeader) {
+			t.Fatalf("bad headers %+v = %v, want ErrInvalidPushHeader", bad, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != requests {
+		t.Fatalf("invalid headers reached the remote: %d -> %d requests", requests, len(seen))
+	}
 }
 
 func newBareHub(t *testing.T) (parent, hub string) {
