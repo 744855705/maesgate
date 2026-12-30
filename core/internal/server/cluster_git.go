@@ -1306,9 +1306,15 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 			s.writeClusterErr(w, err)
 			return
 		}
-		if grp, grpErr := s.engine.GetGroup(ctx, mergeTask.GroupID); grpErr == nil && grp != nil && grp.Status == model.GroupPendingMerge {
-			if _, _, cgErr := s.engine.CompleteGroupMerge(ctx, mergeTask.GroupID, mergeCommit); cgErr != nil {
-				s.logger.Printf("complete group merge %s: %v", mergeTask.GroupID, cgErr)
+		// 仅 Stage 2（组集成分支合入最终目标分支如 refs/heads/main）完成后才将任务组从 pending_merge 推进为 done；
+		// Stage 1（子任务渐进合入 refs/heads/maesgate/<group>/base）完成后任务组必须停留在 pending_merge 等待显式整组合并。
+		targetRef := normalizeBranchRef(mergeTask.TargetBaseBranch)
+		groupIntegrationRef := normalizeBranchRef(mgit.GroupBaseRef(mergeTask.GroupID))
+		if targetRef != "" && targetRef != groupIntegrationRef {
+			if grp, grpErr := s.engine.GetGroup(ctx, mergeTask.GroupID); grpErr == nil && grp != nil && grp.Status == model.GroupPendingMerge {
+				if _, _, cgErr := s.engine.CompleteGroupMerge(ctx, mergeTask.GroupID, mergeCommit); cgErr != nil {
+					s.logger.Printf("complete group merge %s: %v", mergeTask.GroupID, cgErr)
+				}
 			}
 		}
 		_ = s.appendClusterEvent(ctx, mergeTask.GroupID, mergeTask.SourceTaskID, "merge_task_merged", map[string]any{
