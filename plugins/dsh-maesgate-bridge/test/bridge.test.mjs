@@ -2,8 +2,8 @@
  * Boundary tests for dsh-maesgate-bridge (自补测试).
  *
  * Covered here (beyond the acceptance judge):
- *  1. reconnect after a 401 and after a mid-stream socket drop, with exponential backoff
- *  2. missing executor token tolerance and automatic recovery once the token appears
+ *  1. node re-authorization after a 401 (stale token cleared, pending approval stream) and reconnect after a mid-stream socket drop, with exponential backoff
+ *  2. missing executor token tolerance and automatic recovery once the token appears (via node approval retry)
  *  3. launch_session boundary input (missing task_id/worktree_path) and lost launch lease (409)
  *  4. workspace-write managed-session approval forwarding: allowed-once / rejected / transport failure
  *  5. red line: danger-full-access managed sessions and all unmanaged sessions delegate to next()
@@ -15,7 +15,14 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { apply, inject, name, resolveTokenPath } from '../lib/index.js';
+import {
+  apply,
+  ensureWorkspaceSessionAttached,
+  inject,
+  name,
+  resolveLaunchWorkspace,
+  resolveTokenPath,
+} from '../lib/index.js';
 
 const TOKEN = 'secret-executor-token';
 
@@ -222,20 +229,49 @@ test('resolveTokenPath expands ~ and rebases the default root onto MAESGATE_HOME
   assert.equal(resolveTokenPath('/tmp/custom.token', { MAESGATE_HOME: '/opt/maesgate' }), path.resolve('/tmp/custom.token'));
 });
 
-test('sse: retries after 401 and after a mid-stream drop, then disposal closes the stream', async (t) => {
+test('sse: a 401 clears the stored token, re-authorizes via node approval, then reconnects after a mid-stream drop', async (t) => {
   const dir = tempTokenDir(t);
-  const tokenPath = writeToken(dir);
-  let attempts = 0;
+  const staleToken = 'stale-executor-token';
+  const freshToken = 'fresh-executor-token';
+  const tokenPath = writeToken(dir, staleToken);
+  let launcherAttempts = 0;
+  let helloAttempts = 0;
+  let pendingStreamAttempts = 0;
   const live = new Set();
-  const server = await createServer((req, res) => {
-    if (req.url.startsWith('/api/v1/events/launcher')) {
-      attempts += 1;
-      if (attempts === 1) {
+  const server = await createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/api/v1/nodes/hello' && req.method === 'POST') {
+      helloAttempts += 1;
+      await readBody(req);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ node_id: 'node-test', pending_token: 'pending-token' }));
+      return;
+    }
+    if (url.pathname === '/api/v1/nodes/pending/stream') {
+      pendingStreamAttempts += 1;
+      writeSseHead(res);
+      writeSseEvent(res, 'node_authorized', { node_token: freshToken, fingerprint: 'fp-test' });
+      res.end();
+      return;
+    }
+    if (url.pathname.startsWith('/api/v1/nodes/') && url.pathname.endsWith('/confirm')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+      return;
+    }
+    if (url.pathname === '/api/v1/executors/register') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    if (url.pathname === '/api/v1/events/launcher') {
+      launcherAttempts += 1;
+      if (req.headers.authorization !== `Bearer ${freshToken}`) {
         res.writeHead(401, { 'content-type': 'text/plain' });
         res.end('unauthorized');
         return;
       }
-      if (attempts === 2) {
+      if (launcherAttempts === 2) {
         writeSseHead(res);
         setTimeout(() => res.destroy(), 20);
         return;
@@ -253,8 +289,15 @@ test('sse: retries after 401 and after a mid-stream drop, then disposal closes t
   const host = createMockHost();
   await mountBridge(t, host.ctx, { serverUrl: server.baseUrl, tokenPath, reconnectBaseMs: 20, reconnectMaxMs: 60 });
 
-  assert.ok(await waitFor(() => live.size === 1, { timeout: 4000 }), 'bridge should reconnect after 401 and a dropped stream');
-  assert.ok(attempts >= 3, `expected at least 3 connection attempts, got ${attempts}`);
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 4000 }), 'bridge should re-authorize and reconnect after 401 and a dropped stream');
+  assert.ok(launcherAttempts >= 3, `expected at least 3 launcher attempts, got ${launcherAttempts}`);
+  assert.ok(helloAttempts >= 1, `expected node approval hello request, got ${helloAttempts}`);
+  assert.ok(pendingStreamAttempts >= 1, `expected pending approval stream subscription, got ${pendingStreamAttempts}`);
+  assert.ok(fs.readFileSync(tokenPath, 'utf8').includes(freshToken), 'stored token must be replaced with the approved node token');
+  assert.ok(
+    host.logs.some((entry) => entry.level === 'warn' && entry.message.includes('node token rejected (401/revoked)')),
+    '401 must be logged when the stored token is rejected',
+  );
 
   await host.ctx.dispose();
   assert.ok(await waitFor(() => live.size === 0, { timeout: 2000 }), 'disposal must close the open SSE stream');
@@ -263,12 +306,21 @@ test('sse: retries after 401 and after a mid-stream drop, then disposal closes t
 test('sse: a missing token keeps retrying quietly and connects once the token appears', async (t) => {
   const dir = tempTokenDir(t);
   const tokenPath = path.join(dir, 'executor.token');
-  let unauthorisedAttempts = 0;
+  let launcherAttempts = 0;
+  let helloAttempts = 0;
   const live = new Set();
-  const server = await createServer((req, res) => {
-    if (req.url.startsWith('/api/v1/events/launcher')) {
+  const server = await createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/api/v1/nodes/hello' && req.method === 'POST') {
+      helloAttempts += 1;
+      await readBody(req);
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('not ready');
+      return;
+    }
+    if (url.pathname === '/api/v1/events/launcher') {
+      launcherAttempts += 1;
       if (req.headers.authorization !== `Bearer ${TOKEN}`) {
-        unauthorisedAttempts += 1;
         res.writeHead(401);
         res.end('unauthorized');
         return;
@@ -287,13 +339,11 @@ test('sse: a missing token keeps retrying quietly and connects once the token ap
   await mountBridge(t, host.ctx, { serverUrl: server.baseUrl, tokenPath, reconnectBaseMs: 20, reconnectMaxMs: 40 });
 
   await delay(120);
-  assert.equal(unauthorisedAttempts, 0, 'no request may be sent while the token file is missing');
+  assert.equal(launcherAttempts, 0, 'no launcher request may be sent while the token file is missing');
+  assert.ok(helloAttempts >= 1, 'bridge should wait through node approval while the token is missing');
 
   writeToken(dir);
   assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }), 'bridge should pick the token up on a later retry');
-
-  const warnings = host.logs.filter((entry) => entry.level === 'warn').map((entry) => entry.message);
-  assert.ok(warnings.some((line) => line.includes(tokenPath)), 'operator should be told where the token is expected');
   assert.ok(host.logs.every((entry) => !entry.message.includes(TOKEN)), 'executor token must never be logged');
 
   await host.ctx.dispose();
@@ -1496,4 +1546,75 @@ test('v2.1 late llm/adapters-updated refreshes DSH model catalog after initial e
   assert.ok(await waitFor(() => registrations.length >= 2 && Array.isArray(registrations[registrations.length - 1].models) && registrations[registrations.length - 1].models.length === 1, { timeout: 3000 }));
   assert.equal(registrations[registrations.length - 1].models[0].provider, 'openkodo');
   assert.equal(registrations[registrations.length - 1].models[0].id, 'deepseek-v4.1-flash-1214');
+});
+
+test('resolveLaunchWorkspace supports modern DSH resolveByPath and environments.mainDirectory', async () => {
+  const noopLog = { info() {}, warn() {}, debug() {}, error() {} };
+  let createCalls = 0;
+
+  // 1. Modern DSH: resolveByPath returns WorkspaceEntity without .path/.root/.cwd
+  const resolveByPathWorkspace = { id: 'ws-modern-direct', defaultEnvironmentId: 'env-1' };
+  const directRegistry = {
+    async resolveByPath(targetPath) {
+      return targetPath === '/tmp/modern-repo' ? resolveByPathWorkspace : undefined;
+    },
+    list() {
+      return [];
+    },
+    async create() {
+      createCalls += 1;
+      return { id: 'ws-unexpected' };
+    },
+  };
+  const resolvedDirect = await resolveLaunchWorkspace(directRegistry, '/tmp/modern-repo', noopLog);
+  assert.equal(resolvedDirect?.id, 'ws-modern-direct');
+  assert.equal(createCalls, 0);
+
+  // 2. Modern DSH list() + environments.mainDirectory(defaultEnvironmentId) when resolveByPath is absent
+  const envWorkspace = { id: 'ws-modern-env', defaultEnvironmentId: 'env-2' };
+  const envRegistry = {
+    list() {
+      return [{ id: 'ws-other', defaultEnvironmentId: 'env-other' }, envWorkspace];
+    },
+    environments: {
+      mainDirectory(envId) {
+        if (envId === 'env-2') return '/tmp/env-repo';
+        return '/tmp/other-repo';
+      },
+    },
+    async create() {
+      createCalls += 1;
+      return { id: 'ws-unexpected-2' };
+    },
+  };
+  const resolvedByEnv = await resolveLaunchWorkspace(envRegistry, '/tmp/env-repo/', noopLog);
+  assert.equal(resolvedByEnv?.id, 'ws-modern-env');
+  assert.equal(createCalls, 0);
+});
+
+test('ensureWorkspaceSessionAttached attaches only when session is not yet accounted', async () => {
+  const noopLog = { info() {}, warn() {}, debug() {}, error() {} };
+  const attached = [];
+  const ws = {
+    id: 'ws-1',
+    sessionIds: [],
+    async attachSession(sessionId) {
+      attached.push(sessionId);
+      this.sessionIds.push(sessionId);
+    },
+  };
+  const registry = {
+    resolveBySession(sid) {
+      return ws.sessionIds.includes(sid) ? ws : undefined;
+    },
+  };
+
+  const first = await ensureWorkspaceSessionAttached(registry, ws, 'sess-100', noopLog);
+  assert.equal(first, true);
+  assert.deepEqual(attached, ['sess-100']);
+
+  // Already accounted via resolveBySession/sessionIds: must not call attachSession again.
+  const second = await ensureWorkspaceSessionAttached(registry, ws, 'sess-100', noopLog);
+  assert.equal(second, true);
+  assert.deepEqual(attached, ['sess-100']);
 });

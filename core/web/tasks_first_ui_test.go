@@ -151,4 +151,14 @@ func TestTasksFirstSidebarLayoutMarkers(t *testing.T) {
 			t.Fatalf("%s must not contain console.*", name)
 		}
 	}
+
+	renderGroupStart := strings.Index(script, "function renderGroup(")
+	renderGroupEnd := strings.Index(script, "async function saveGroupNotes(")
+	if renderGroupStart < 0 || renderGroupEnd <= renderGroupStart {
+		t.Fatalf("app.js missing renderGroup bounds")
+	}
+	renderGroupBody := script[renderGroupStart:renderGroupEnd]
+	if strings.Contains(renderGroupBody, "${chainBarHtml}") && !strings.Contains(renderGroupBody, "var chainBarHtml") {
+		t.Fatalf("renderGroup references undefined chainBarHtml")
+	}
 }

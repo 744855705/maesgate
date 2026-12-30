@@ -1463,11 +1463,13 @@
     var runId = String(state.helperSelectedRunId || "");
     if (!runId) {
       box.classList.add("hidden");
+      if (document.body) { document.body.classList.remove("no-scroll"); }
       var resetBody = byId("helper-detail-body");
       if (resetBody) { resetBody.innerHTML = ""; }
       return;
     }
     box.classList.remove("hidden");
+    if (document.body) { document.body.classList.add("no-scroll"); }
     var title = byId("helper-run-title");
     if (title) { title.textContent = "运行复核 · " + runId; }
     var subtitle = byId("helper-run-subtitle");
@@ -1513,6 +1515,10 @@
     state.helperActiveRaw = "";
     var seq = ++requestSeq.helperDetail;
     renderHelperDetail();
+    var detailBody = byId("helper-detail-body");
+    if (detailBody) { detailBody.scrollTop = 0; }
+    var closeBtn = byId("helper-run-close");
+    if (closeBtn && typeof closeBtn.focus === "function") { closeBtn.focus(); }
     try {
       var payload = await api("/api/v1/helper/runs/" + encodeURIComponent(target));
       if (seq !== requestSeq.helperDetail || state.helperSelectedRunId !== target) { return; }
@@ -1529,6 +1535,13 @@
 
   async function loadHelperTab() {
     await Promise.all([loadHelperExecutors(), loadHelperRuns()]);
+  }
+
+  function closeHelperRunDetail() {
+    state.helperSelectedRunId = "";
+    state.helperRunDetail = null;
+    state.helperActiveRaw = "";
+    renderHelperDetail();
   }
 
   function updateGroupStatusCounts() {
@@ -1899,7 +1912,6 @@
           ${collapseButton}
         </div>
       </header>
-      ${chainBarHtml}
       ${recoveryStrip}
       ${collapsed ? "" : (edges.length ? `<div class="dag-strip"><span class="dag-label">DAG 依赖</span>${edges.join("")}</div>` : "")}
       ${collapsed ? "" : `<div class="task-grid">${cards || `<div class="empty">该组暂无任务</div>`}</div>`}
@@ -4887,11 +4899,8 @@
           void openHelperRunDetail(runBtn.getAttribute("data-helper-run-open"));
           return;
         }
-        if (event.target.closest("#helper-run-close")) {
-          state.helperSelectedRunId = "";
-          state.helperRunDetail = null;
-          state.helperActiveRaw = "";
-          renderHelperDetail();
+        if ((event.target && event.target.id === "helper-run-detail") || event.target.closest("#helper-run-close")) {
+          closeHelperRunDetail();
           return;
         }
         var tabBtn = event.target.closest("button[data-helper-detail-tab]");
@@ -4936,6 +4945,11 @@
             state.helperGroupTimer = null;
             void loadHelperRuns();
           }, 260);
+        }
+      });
+      document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape" && state.helperSelectedRunId) {
+          closeHelperRunDetail();
         }
       });
     }

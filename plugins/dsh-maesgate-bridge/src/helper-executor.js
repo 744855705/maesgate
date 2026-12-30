@@ -23,6 +23,7 @@ import {
   applySessionLocalModel,
   createLogger,
   describeError,
+  ensureWorkspaceSessionAttached,
   extractSessionId,
   readString,
   renameSession,
@@ -168,6 +169,7 @@ export class DSHHelperExecutor {
     }
     const sessionId = readString(created?.sessionId);
     if (!sessionId) return helperErrorResult('helper_runner_error', 'host returned no helper sessionId');
+    await ensureWorkspaceSessionAttached(workspaceRegistry, workspace, sessionId, this._log);
     const log = this._log;
     const session = resolveSessionHandle(this._ctx, sessionId, log);
     // Helper sessions force workspace-write + ask so approvals are intercepted; never danger-full-access.

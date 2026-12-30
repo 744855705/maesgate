@@ -578,7 +578,7 @@ tr:last-child td { border-bottom: none; }
 }
 
 /* v2.2 Helper 助手页签：路由配置、运行历史与全量留痕复核 */
-.helper-route-card, .helper-history-card, .helper-run-detail { margin-bottom: 1rem; }
+.helper-route-card, .helper-history-card { margin-bottom: 1rem; }
 .helper-route-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.65rem 0.8rem; }
 .helper-route-grid .form-row { margin-bottom: 0; }
 .helper-architect-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin-top: 0.55rem; }
@@ -608,6 +608,12 @@ tr:last-child td { border-bottom: none; }
 .helper-mutated-badge { color: var(--mg-danger); border-color: color-mix(in srgb, var(--mg-danger) 65%, transparent); background: color-mix(in srgb, var(--mg-danger) 16%, transparent); font-weight: 700; }
 .helper-mutated-banner { padding: 0.5rem 0.65rem; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--mg-danger) 60%, transparent); background: color-mix(in srgb, var(--mg-danger) 14%, transparent); color: var(--mg-danger); font-size: 0.82rem; font-weight: 600; }
 .helper-run-detail .doc-tabs { margin-bottom: 0.7rem; }
+.modal-backdrop.helper-review-backdrop { z-index: 130; padding: 1rem; }
+.helper-review-card { display: flex; flex-direction: column; width: min(1180px, 100%); max-height: calc(100vh - 2rem); padding: 1.05rem 1.15rem; border: 1px solid var(--mg-border); border-radius: 14px; background: var(--mg-surface); box-shadow: var(--mg-shadow-lg); overflow: hidden; }
+.helper-review-card .card-head { flex: 0 0 auto; margin-bottom: 0.6rem; }
+.helper-review-close { flex: 0 0 auto; width: 2rem; height: 2rem; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 1rem; line-height: 1; border-radius: 999px; }
+.helper-review-card .helper-detail-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 0.2rem; }
+.helper-review-card .helper-result-body { max-height: none; }
 .helper-detail-body { display: flex; flex-direction: column; gap: 0.65rem; min-height: 3rem; }
 .helper-result-body { border: 1px solid var(--mg-border-subtle); border-radius: 10px; background: var(--mg-inset); padding: 0.9rem 1.1rem; max-height: 720px; overflow: auto; }
 .helper-file-list, .helper-cmd-list { display: flex; flex-direction: column; gap: 0.55rem; }
@@ -639,6 +645,8 @@ tr:last-child td { border-bottom: none; }
 }
 @media (max-width: 720px) {
   .helper-route-grid { grid-template-columns: 1fr; }
+  .modal-backdrop.helper-review-backdrop { padding: 0.5rem; }
+  .helper-review-card { max-height: calc(100vh - 1rem); padding: 0.85rem; }
 }
 
 /* ---- v0.1.1 模块化控制台：DAG / Diff / 度量 / 运维面板 ---- */

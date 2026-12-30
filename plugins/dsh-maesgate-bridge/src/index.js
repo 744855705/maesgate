@@ -650,6 +650,7 @@ class DSHExecutorAdapter {
       this._log.warn(`[maesgate-bridge] host returned no sessionId for ${req?.taskId ?? 'unknown'}`);
       return {};
     }
+    await ensureWorkspaceSessionAttached(workspaceRegistry, workspace, sessionId, this._log);
 
     const session = resolveSessionHandle(this._ctx, sessionId, this._log);
     setPermissionPreset(this._ctx, session, this._config.permissionPreset, this._log);
@@ -1008,32 +1009,86 @@ function workspacePathMatches(left, right, platform = process.platform) {
   return fold(canonicalWorkspacePath(normalizedLeft)) === fold(canonicalWorkspacePath(normalizedRight));
 }
 
+function readWorkspaceDirectory(registry, item, log) {
+  const defaultEnvId = readString(item?.defaultEnvironmentId);
+  if (defaultEnvId && typeof registry?.environments?.mainDirectory === 'function') {
+    try {
+      const mainDir = readString(registry.environments.mainDirectory(defaultEnvId));
+      if (mainDir) return mainDir;
+    } catch (err) {
+      log?.debug?.(`[maesgate-bridge] workspaceRegistry.environments.mainDirectory(${defaultEnvId}) failed (${describeError(err)})`);
+    }
+  }
+  return readString(item?.path) ?? readString(item?.root) ?? readString(item?.cwd);
+}
+
 /**
  * Reuse an existing host workspace anchored to the main repository; only create a new one
- * when no matching anchor exists (or the host has no workspaceRegistry.list).
+ * when no matching anchor exists (or the host has no workspaceRegistry lookup).
  */
 export async function resolveLaunchWorkspace(registry, targetPath, log) {
+  if (registry && typeof registry.resolveByPath === 'function') {
+    try {
+      const resolved = await registry.resolveByPath(targetPath);
+      if (resolved && readString(resolved?.id)) return resolved;
+    } catch (err) {
+      log?.debug?.(`[maesgate-bridge] workspaceRegistry.resolveByPath failed (${describeError(err)})`);
+    }
+  }
   if (registry && typeof registry.list === 'function') {
     let listed;
     try {
       listed = await registry.list();
     } catch (err) {
-      log.debug(`[maesgate-bridge] workspaceRegistry.list failed (${describeError(err)})`);
+      log?.debug?.(`[maesgate-bridge] workspaceRegistry.list failed (${describeError(err)})`);
       listed = null;
     }
     const items = Array.isArray(listed)
       ? listed
       : (Array.isArray(listed?.workspaces) ? listed.workspaces : []);
     for (const item of items) {
-      const candidate = readString(item?.path) ?? readString(item?.root) ?? readString(item?.cwd);
+      const candidate = readWorkspaceDirectory(registry, item, log);
       if (candidate && workspacePathMatches(candidate, targetPath)) return item;
     }
   }
   if (typeof registry?.create !== 'function') {
-    log.warn('[maesgate-bridge] workspaceRegistry.create unavailable, sibling conversation not opened');
+    log?.warn?.('[maesgate-bridge] workspaceRegistry.create unavailable, sibling conversation not opened');
     return null;
   }
   return registry.create(targetPath);
+}
+
+/**
+ * Verify that a newly created session is accounted in its target workspace, and attach it
+ * explicitly when the host's sessionController.create did not already do so.
+ */
+export async function ensureWorkspaceSessionAttached(registry, workspace, sessionId, log) {
+  const sid = readString(sessionId);
+  if (!sid || !workspace) return false;
+  if (typeof registry?.resolveBySession === 'function') {
+    try {
+      const owner = registry.resolveBySession(sid);
+      if (owner && readString(owner?.id)) return true;
+    } catch (err) {
+      log?.debug?.(`[maesgate-bridge] workspaceRegistry.resolveBySession(${sid}) failed (${describeError(err)})`);
+    }
+  }
+  try {
+    if (Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(sid)) {
+      return true;
+    }
+  } catch {
+    // Some host workspace proxies may compute sessionIds lazily; fall through to attachSession.
+  }
+  if (typeof workspace?.attachSession !== 'function') return false;
+  try {
+    const result = workspace.attachSession(sid);
+    if (result && typeof result.then === 'function') await result;
+    return true;
+  } catch (err) {
+    log?.warn?.(`[maesgate-bridge] workspace.attachSession(${sid}) failed (${describeError(err)})`);
+    return false;
+  }
 }
 
 function normalizeConfig(patch, ctx) {
