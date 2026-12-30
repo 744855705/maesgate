@@ -157,6 +157,10 @@ func (s *Service) InitAdminKey(ctx context.Context, rawKey string) (string, erro
 	}); err != nil {
 		return "", err
 	}
+	// 重置管理员密码必须同步吊销全部既有 auth_sessions，旧 Cookie 立即失效。
+	if _, err := s.store.RevokeAllAuthSessions(ctx, s.now().Format(time.RFC3339Nano)); err != nil {
+		return "", err
+	}
 	_ = s.RecordAudit(ctx, "system", DefaultAdminID, "admin_key_init", DefaultAdminID, nil)
 	return key, nil
 }
@@ -232,6 +236,10 @@ func (s *Service) LoginAdmin(ctx context.Context, rawKey string, ttl time.Durati
 		return db.AuthSession{}, err
 	}
 	now := s.now()
+	ttlSeconds := int64(ttl / time.Second)
+	if ttlSeconds < 1 {
+		ttlSeconds = 1
+	}
 	sess := db.AuthSession{
 		SessionID:  sid,
 		AdminID:    DefaultAdminID,
@@ -239,6 +247,7 @@ func (s *Service) LoginAdmin(ctx context.Context, rawKey string, ttl time.Durati
 		CreatedAt:  now.Format(time.RFC3339Nano),
 		ExpiresAt:  now.Add(ttl).Format(time.RFC3339Nano),
 		LastSeenAt: now.Format(time.RFC3339Nano),
+		TTLSeconds: ttlSeconds,
 	}
 	if err := s.store.CreateAuthSession(ctx, sess); err != nil {
 		return db.AuthSession{}, err
@@ -248,48 +257,57 @@ func (s *Service) LoginAdmin(ctx context.Context, rawKey string, ttl time.Durati
 }
 
 func (s *Service) ValidateSession(ctx context.Context, sessionID string) (db.AuthSession, error) {
+	sess, _, err := s.ValidateSessionWithRenewal(ctx, sessionID)
+	return sess, err
+}
+
+// ValidateSessionWithRenewal 校验会话并报告本次是否触发了滑动续期。
+func (s *Service) ValidateSessionWithRenewal(ctx context.Context, sessionID string) (db.AuthSession, bool, error) {
 	if strings.TrimSpace(sessionID) == "" {
-		return db.AuthSession{}, ErrSessionExpired
+		return db.AuthSession{}, false, ErrSessionExpired
 	}
 	sess, err := s.store.GetAuthSession(ctx, sessionID)
 	if errors.Is(err, db.ErrNotFound) {
-		return db.AuthSession{}, ErrSessionExpired
+		return db.AuthSession{}, false, ErrSessionExpired
 	}
 	if err != nil {
-		return db.AuthSession{}, err
+		return db.AuthSession{}, false, err
 	}
 	if sess.RevokedAt != "" {
-		return db.AuthSession{}, ErrSessionExpired
+		return db.AuthSession{}, false, ErrSessionExpired
 	}
 	now := s.now()
 	exp, err := time.Parse(time.RFC3339Nano, sess.ExpiresAt)
 	if err != nil || !exp.After(now) {
-		return db.AuthSession{}, ErrSessionExpired
+		return db.AuthSession{}, false, ErrSessionExpired
 	}
 	nowStr := now.Format(time.RFC3339Nano)
-	// 滑动续期：对于正常长会话（TTL >= 1h），当剩余有效期不足一半时自动向后续期一个完整周期。
-	renewed := false
-	if created, cErr := time.Parse(time.RFC3339Nano, sess.CreatedAt); cErr == nil {
-		origTTL := exp.Sub(created)
-		if origTTL < DefaultSessionTTL && origTTL >= time.Hour {
-			// 保留显式自定义的长周期；若已被续过则按 DefaultSessionTTL 续期。
-		} else if origTTL >= DefaultSessionTTL {
-			origTTL = DefaultSessionTTL
+	// 滑动续期：按登录时持久化的原始 TTL 续期（长于默认值则夹到 DefaultSessionTTL），
+	// 剩余不足该周期一半时续满一个周期；历史会话未记录 TTL 时按 expires-created 推导，
+	// 全程不会因反复续期把 TTL 越推越大。
+	renewalTTL := time.Duration(sess.TTLSeconds) * time.Second
+	if renewalTTL <= 0 {
+		if created, cErr := time.Parse(time.RFC3339Nano, sess.CreatedAt); cErr == nil {
+			renewalTTL = exp.Sub(created)
 		}
-		if origTTL >= time.Hour && exp.Sub(now) < origTTL/2 {
-			newExp := now.Add(origTTL).Format(time.RFC3339Nano)
-			if rErr := s.store.RenewAuthSession(ctx, sessionID, nowStr, newExp); rErr == nil {
-				sess.ExpiresAt = newExp
-				sess.LastSeenAt = nowStr
-				renewed = true
-			}
+	}
+	if renewalTTL > DefaultSessionTTL {
+		renewalTTL = DefaultSessionTTL
+	}
+	renewed := false
+	if renewalTTL >= time.Hour && exp.Sub(now) < renewalTTL/2 {
+		newExp := now.Add(renewalTTL).Format(time.RFC3339Nano)
+		if rErr := s.store.RenewAuthSession(ctx, sessionID, nowStr, newExp); rErr == nil {
+			sess.ExpiresAt = newExp
+			sess.LastSeenAt = nowStr
+			renewed = true
 		}
 	}
 	if !renewed {
 		_ = s.store.TouchAuthSession(ctx, sessionID, nowStr)
 		sess.LastSeenAt = nowStr
 	}
-	return sess, nil
+	return sess, renewed, nil
 }
 
 func (s *Service) VerifyCSRF(sess db.AuthSession, token string) bool {

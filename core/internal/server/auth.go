@@ -58,6 +58,7 @@ func principalOf(r *http.Request) (authPrincipal, bool) {
 	}
 	return p, true
 }
+
 // authenticate 仅认可 MaesGate 签发的节点访问令牌（Node Token，格式 mgn_<id>.<secret>），
 // 不再接受旧版静态 architect.token / executor.token。
 func (s *Server) authenticate(r *http.Request) (roleLevel, bool) {
@@ -133,7 +134,7 @@ func (s *Server) guardWithUICookie(min roleLevel, fn http.HandlerFunc) http.Hand
 			s.guard(min, fn)(w, r)
 			return
 		}
-		sess, ok := s.adminSession(r)
+		sess, renewed, ok := s.adminSessionWithRenewal(r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid admin session")
 			return
@@ -141,6 +142,10 @@ func (s *Server) guardWithUICookie(min roleLevel, fn http.HandlerFunc) http.Hand
 		if isMutatingMethod(r.Method) && !s.authSvc.VerifyCSRF(sess, strings.TrimSpace(r.Header.Get(csrfHeader))) {
 			writeError(w, http.StatusForbidden, "csrf_invalid", "missing or invalid csrf token")
 			return
+		}
+		if renewed {
+			// 滑动续期命中后必须把新的持久化过期时间回写浏览器 Cookie。
+			setAdminSessionCookie(w, sess)
 		}
 		p := authPrincipal{level: roleArchitect, role: RoleArchitect, admin: true}
 		fn(w, r.WithContext(withPrincipal(r.Context(), p)))
@@ -151,6 +156,26 @@ func (s *Server) guardWithUICookie(min roleLevel, fn http.HandlerFunc) http.Hand
 // 彻底移除旧版回环免登绕过。
 func (s *Server) guardLocalUI(min roleLevel, fn http.HandlerFunc) http.HandlerFunc {
 	return s.guardWithUICookie(min, fn)
+}
+
+// matchesExecutor 判断认证节点的执行器身份（agent_id 或 node_id）是否等于 target。
+func (p authPrincipal) matchesExecutor(target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	if id := strings.TrimSpace(p.agentID); id != "" && id == target {
+		return true
+	}
+	if id := strings.TrimSpace(p.nodeID); id != "" && id == target {
+		return true
+	}
+	return false
+}
+
+// isExecutorNode 表示当前请求来自 executor 角色的节点令牌（非管理员）。
+func (p authPrincipal) isExecutorNode() bool {
+	return !p.admin && p.role == RoleExecutor
 }
 
 // roleOf 返回当前请求的角色名，供审计事件与日志使用。

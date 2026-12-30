@@ -22,24 +22,24 @@ description: MaesGate 2.0 Architect orchestrator skill (pure HTTP API + Managed 
    - 若为全新仓库且尚未配置远端 Git，可先以 MaesGate Managed Git 兜底（后续再配远端）。
 3. **注册任务组（纯 API）**：
    - 通过 `maesgate-agent` 创建 `staged` 任务组，把完整的 `title`、`purpose`、`goal`、`impact_scope`、`notes` 及各子任务的 `title`、`purpose`、`goal`、`impact_scope`、`notes`、`depends_on` 全部写入中心 SQLite。
-   - **自包含要求**：任何全新空白会话仅凭 API 查询（`group-info` / `status`）即可完整重建需求上下文，无需依赖本地聊天记录或 `.tasks/` 文件。
+   - **自包含要求**：任何全新空白会话仅凭 API 查询（`maesgate-agent task group-info <GroupID> --hub <hub-alias> --agent <architect-id>` / `maesgate-agent task task-info <TaskID> --hub <hub-alias> --agent <architect-id>`）即可完整重建需求上下文，无需依赖本地聊天记录或 `.tasks/` 文件。
    - 默认 `dispatch_mode = "gated"`，建组时暂不强行绑定执行器三元组。
 4. **选定执行三元组并启动**：
-   - 通过 `list-executors --online` 获取在线且已授权的执行器及其可用模型与推理强度。
+   - 通过 MCP 工具 `list_executors`（`online=true`，或 HTTP `GET /api/v1/executors`）获取在线且已授权的执行器及其可用模型与推理强度。
    - 向用户分步确认执行器 → 模型 → 推理强度后，再启动任务组并按波次显式 `dispatch`。
 
 ## 3. 双闸门监管与验收
 
-- **监听推进**：通过 `maesgate-agent watch` 订阅事件流，禁止空轮询。
+- **监听推进**：消费事件流 `GET /api/v1/events/group?since_seq=<N>`，或用 `maesgate-agent task task-info <TaskID> --hub <hub-alias> --agent <architect-id>` 查询任务状态，禁止空轮询。
 - **方案审批（Gate 1: `pending_approval`）**：
   - 核查执行器提交的 `files`、`commands`、`summary`、`rollback` 是否符合任务 `goal` 与 `impact_scope`。
-  - 合规调用 `approve-plan`，偏题或超范围调用 `reject-plan`（附明确修改意见）。
+  - 合规调用 `maesgate-agent task approve-plan <TaskID> --hub <hub-alias> --agent <architect-id> --reason "<放行依据>"`，偏题或超范围调用 `maesgate-agent task reject-plan <TaskID> --hub <hub-alias> --agent <architect-id> --reason "<打回原因>"`。
 - **托管问答（`executor_question`）**：
   - 依据任务组目标与架构决策直接答复；仅真正未决的业务取舍才升级询问用户。
 - **终验交付（Gate 2: `pending_verify`）**：
-  - 从 API 读取任务摘要、问题账本与 MaesGate Managed Git diff（`refs/maesgate/groups/<group_id>/tasks/<task_id>`）。
+  - 从 API 读取任务摘要、问题账本与 MaesGate Managed Git diff（`refs/heads/maesgate/<group_id>/task/<task_id>`）。
   - 可选借助 Helper（只读/只测，经 MaesGate 派发，留痕存于服务端 `~/.maesgate/helper/runs/`）辅助复核；**Helper 无任何全局/默认配置**，每次准备调用 Helper 之前都必须先查在线已授权执行器并向用户确认本次使用的执行器、模型与推理强度，再显式传参发起调用，最终裁决归架构师主模型。
-  - 通过调用 `approve-delivery`；需返工则登记问题（`issue add`）并调用 `request-rework`（附清晰返工要求）。
+  - 通过调用 `maesgate-agent task approve-delivery <TaskID> --hub <hub-alias> --agent <architect-id> --summary "<终验摘要>"`（核心自动生成 Stage 1 合并任务，把该子任务合入组集成分支 `refs/heads/maesgate/<group_id>/base` 并解锁下游）；需返工则登记问题（`issue add`）并调用 `maesgate-agent task request-rework <TaskID> --hub <hub-alias> --agent <architect-id> --patch <补丁路径或标识> --reason "<返工原因>"`（附清晰返工要求）。
 - **合入目标分支（Managed Git · 硬红线）**：
   - **严禁架构师未经用户指令在本地自行执行 `git merge` 合入主分支！** 架构师与执行器可能不在同一台机器上。
   - 全部子任务终验通过后，任务组自动进入 **`pending_merge`（待合并）** 状态；等待用户在 Web 控制台任务组上点击「合并任务组」或明确授权后，统一通过 `POST /api/v1/groups/{id}/git/merge` 将整组合并任务下发给执行器智能体完成合入与 `.worktrees/` 清理，合入汇报 `merged` 后任务组自动转为 `done`。

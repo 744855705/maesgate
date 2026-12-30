@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/gitwt"
 	"github.com/744855705/maesgate/core/internal/model"
 	"github.com/744855705/maesgate/core/internal/notify"
@@ -666,6 +667,32 @@ func (s *Server) handleLaunchLease(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// authorizeExecutorTaskBinding 对 executor 节点校验认证身份与任务归属执行器一致；
+// 任务可同时匹配已绑定 executor 与 target_executor（与 Git 任务声明校验口径一致），
+// 架构师/管理员或完全未指定执行器的兼容任务直接放行。
+func (s *Server) authorizeExecutorTaskBinding(w http.ResponseWriter, r *http.Request, taskID string, targetExecutors ...string) bool {
+	p, ok := principalOf(r)
+	if !ok || !p.isExecutorNode() {
+		return true
+	}
+	hasTarget := false
+	for _, candidate := range targetExecutors {
+		target := strings.TrimSpace(candidate)
+		if target == "" {
+			continue
+		}
+		hasTarget = true
+		if p.matchesExecutor(target) {
+			return true
+		}
+	}
+	if !hasTarget {
+		return true
+	}
+	writeExecutorMismatch(w, taskID)
+	return false
+}
+
 // handleSessionBound 记录桥接插件创建并绑定的同级会话 ID。
 func (s *Server) handleSessionBound(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -677,9 +704,38 @@ func (s *Server) handleSessionBound(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
+	// mt_ 合并任务：收起后不可再绑定会话，且执行器归属必须与认证节点一致。
+	if strings.HasPrefix(taskID, "mt_") && s.store != nil {
+		if mergeTask, mErr := s.store.GetMergeTask(ctx, taskID); mErr == nil {
+			if mergeTaskClosed(mergeTask.Status) {
+				writeError(w, http.StatusConflict, "merge_task_closed", "merge task is already "+mergeTask.Status)
+				return
+			}
+			if !s.authorizeExecutorTaskBinding(w, r, taskID, mergeTask.ExecutorID) {
+				return
+			}
+		} else if !errors.Is(mErr, db.ErrNotFound) {
+			s.writeErr(w, mErr)
+			return
+		}
+	} else if task, err := s.engine.GetTask(ctx, taskID); err == nil {
+		if !s.authorizeExecutorTaskBinding(w, r, taskID, task.Executor, task.TargetExecutor) {
+			return
+		}
+	} else if !errors.Is(err, model.ErrNotFound) {
+		s.writeErr(w, err)
+		return
+	}
 	if err := s.engine.BindSession(ctx, taskID, strings.TrimSpace(req.SessionID)); err != nil {
 		if errors.Is(err, model.ErrNotFound) && strings.HasPrefix(taskID, "mt_") && s.store != nil {
 			if mergeTask, mErr := s.store.GetMergeTask(ctx, taskID); mErr == nil && mergeTask.MergeTaskID != "" {
+				if mergeTaskClosed(mergeTask.Status) {
+					writeError(w, http.StatusConflict, "merge_task_closed", "merge task is already "+mergeTask.Status)
+					return
+				}
+				if !s.authorizeExecutorTaskBinding(w, r, taskID, mergeTask.ExecutorID) {
+					return
+				}
 				if mergeTask.Status == "queued" {
 					_ = s.updateMergeTaskStatus(ctx, taskID, "dispatched", "")
 					_ = s.appendClusterEvent(ctx, mergeTask.GroupID, mergeTask.SourceTaskID, "merge_task_dispatched", map[string]any{
@@ -721,8 +777,24 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	current, curErr := s.engine.GetTask(ctx, taskID)
 	if curErr != nil {
+		if errors.Is(curErr, model.ErrNotFound) && strings.HasPrefix(taskID, "mt_") && s.store != nil {
+			if mergeTask, mErr := s.store.GetMergeTask(ctx, taskID); mErr == nil {
+				if !s.authorizeExecutorTaskBinding(w, r, taskID, mergeTask.ExecutorID) {
+					return
+				}
+			}
+		}
 		s.writeErr(w, curErr)
 		return
+	}
+	if !s.authorizeExecutorTaskBinding(w, r, taskID, current.Executor, current.TargetExecutor) {
+		return
+	}
+	if p, ok := principalOf(r); ok && p.isExecutorNode() {
+		if requestExecutor := strings.TrimSpace(req.Executor); requestExecutor != "" && !p.matchesExecutor(requestExecutor) {
+			writeExecutorMismatch(w, taskID)
+			return
+		}
 	}
 	if current.Status == model.StatusReady {
 		if rec := s.groupRecoveryBlocked(ctx, current.GroupID); rec != nil {

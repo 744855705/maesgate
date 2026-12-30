@@ -24,18 +24,18 @@ description: MaesGate 2.0 Executor skill (pure HTTP API + Managed Git + maesgate
 ## 2. 标准执行流程
 
 1. **读取任务与认领**：
-   - `maesgate-agent status <TaskID>` 读取完整任务目标、目的、影响面、依赖与 `effective_base_commit`。
-   - `maesgate-agent claim <TaskID> --executor <executor_id> --session <session_id>` 认领任务。
+   - `maesgate-agent task task-info <TaskID> --hub <hub-alias> --agent <agent-id>` 读取完整任务目标、目的、影响面、依赖与 `effective_base_commit`。
+   - `maesgate-agent task claim <TaskID> --hub <hub-alias> --agent <agent-id> --executor <executor_id> --session <session_id>` 认领任务。
 2. **只读规划（Gate 1）**：
    - 只读检视代码与测试，确定改动文件清单、验证命令与回滚方案。
-   - `maesgate-agent submit-plan <TaskID> --files <csv> --commands <csv> --summary "<方案摘要>" --rollback "<回滚方式>"`。
-   - `maesgate-agent watch <TaskID> --since-seq <seq>` 等待架构师审批。
+   - `maesgate-agent task submit-plan <TaskID> --hub <hub-alias> --agent <agent-id> --files <csv> --commands <csv> --summary "<方案摘要>" --rollback "<回滚方式>"`。
+   - `maesgate-agent task task-info <TaskID> --hub <hub-alias> --agent <agent-id>` 查看审批状态（等待期间可重复查询，禁止改代码）。
 3. **隔离施工与自验**：
-   - 获批后在 `.worktrees/<task_id>` 内按批准范围实施改动并运行验证命令。
-   - 遇到规格歧义或阻塞时，使用 `maesgate-agent ask <TaskID> --question "<问题>"` 向架构师提问，严禁自行猜改需求。
+   - 拿到 `status=approved` 与一次性 `approval_id` 后，先执行 `maesgate-agent task start-execution <TaskID> --hub <hub-alias> --agent <agent-id> --approval-id <approval_id>`，再在 `.worktrees/<task_id>` 内按批准范围实施改动并运行验证命令。
+   - 遇到规格歧义或阻塞时，通过 `maesgate-agent mcp` 暴露的 `ask_question` 工具（或 `POST /api/v1/tasks/<TaskID>/questions`）向架构师提问，严禁自行猜改需求；答复可用 `maesgate-agent task questions <TaskID> --hub <hub-alias> --agent <agent-id>` 查询。
 4. **推送至 Managed Git 并提交终验（Gate 2）**：
-   - 在隔离 worktree 内提交改动并推送到 MaesGate Managed Git 任务分支 `refs/maesgate/groups/<group_id>/tasks/<task_id>`。
-   - 调用 `maesgate-agent submit-verify <TaskID> --summary "<交付摘要与验证结果>"` 提交终验。
+   - 在隔离 worktree 内提交改动并推送：`maesgate-agent git push --hub <hub-alias> --agent <agent-id> --task <TaskID> --group <GroupID> --dir .worktrees/<TaskID>`，目标分支为 `refs/heads/maesgate/<group_id>/task/<task_id>`。
+   - 调用 `maesgate-agent task submit-verify <TaskID> --hub <hub-alias> --agent <agent-id> --report <交付报告路径> --summary "<交付摘要与验证结果>"` 提交终验。
    - 若被 `request-rework`，按 API 返回的问题账本与返工说明在隔离分支修复后重新推送并 `submit-verify`。
 5. **合并收口任务**：
-   - 当收到架构师通过 MaesGate 下发的合并任务时，核对目标分支、base commit 与变更内容，安全合入目标分支并清理 `.worktrees/<task_id>`。
+   - 当收到架构师通过 MaesGate 下发的合并任务时，先执行 `maesgate-agent git merge-context --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id>` 获取 `merge_grant`；核对目标分支、base commit 与变更内容，安全合入后用 `maesgate-agent git push --hub <hub-alias> --agent <agent-id> --dir <合并 worktree> --repo-id <repo_id> --base-branch <目标分支> --merge-task <merge_task_id> --merge-grant <merge_grant>` 推送，并用 `maesgate-agent git merge-report --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id> --status merged --commit <SHA>` 回报，最后清理 `.worktrees/<task_id>`。

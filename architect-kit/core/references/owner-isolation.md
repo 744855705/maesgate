@@ -24,5 +24,5 @@
 
 ## 5. 身份与凭据分离
 
-- `owner_architect` 是逻辑归属，不等于凭据：本机仍共用 `~/.maesgate/architect.token`；
+- `owner_architect` 是逻辑归属，不等于凭据：架构师使用 `maesgate-agent` 管理的独立 Node Token（`~/.maesgate-agent/credentials/`，`0600` 权限，按 `agent_id` 隔离）；
 - 凭据不进版本库、不进日志、不回显；技能文本只写 `<architect_id>` 占位符。

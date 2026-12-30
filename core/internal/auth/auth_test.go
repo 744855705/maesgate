@@ -307,3 +307,134 @@ func TestInitAdminKeyOnceConcurrent(t *testing.T) {
 		t.Fatalf("late password must not overwrite existing key: ok=%v err=%v", ok, err)
 	}
 }
+
+// TestInitAdminKeyResetRevokesAllSessions 覆盖 P1-8：重置管理员密码时旧会话必须全部失效。
+func TestInitAdminKeyResetRevokesAllSessions(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := openTestService(t)
+	key1, err := svc.InitAdminKey(ctx, "first-admin-key")
+	if err != nil {
+		t.Fatalf("InitAdminKey first = %v", err)
+	}
+	sess1, err := svc.LoginAdmin(ctx, key1, time.Hour)
+	if err != nil {
+		t.Fatalf("LoginAdmin sess1: %v", err)
+	}
+	sess2, err := svc.LoginAdmin(ctx, key1, time.Hour)
+	if err != nil {
+		t.Fatalf("LoginAdmin sess2: %v", err)
+	}
+	key2, err := svc.InitAdminKey(ctx, "second-admin-key")
+	if err != nil {
+		t.Fatalf("InitAdminKey reset = %v", err)
+	}
+	for _, sid := range []string{sess1.SessionID, sess2.SessionID} {
+		if _, err := svc.ValidateSession(ctx, sid); !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("old session %s after password reset must be ErrSessionExpired, got %v", sid, err)
+		}
+	}
+	sess3, err := svc.LoginAdmin(ctx, key2, time.Hour)
+	if err != nil {
+		t.Fatalf("LoginAdmin with new key: %v", err)
+	}
+	if _, err := svc.ValidateSession(ctx, sess3.SessionID); err != nil {
+		t.Fatalf("new session after reset must be valid, got %v", err)
+	}
+}
+
+// TestValidateSessionRenewalPreservesOriginalTTL 覆盖 P2-10：自定义 TTL 多次续期不得递增漂移。
+func TestValidateSessionRenewalPreservesOriginalTTL(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := openTestService(t)
+	base := time.Now().UTC()
+	svc.now = func() time.Time { return base }
+	key, err := svc.InitAdminKey(ctx, "renewal-admin-key")
+	if err != nil {
+		t.Fatalf("InitAdminKey: %v", err)
+	}
+	ttl := 2 * time.Hour
+	sess, err := svc.LoginAdmin(ctx, key, ttl)
+	if err != nil {
+		t.Fatalf("LoginAdmin: %v", err)
+	}
+	if _, renewed, err := svc.ValidateSessionWithRenewal(ctx, sess.SessionID); err != nil || renewed {
+		t.Fatalf("fresh custom-TTL session renewed=%v err=%v, want false/nil", renewed, err)
+	}
+	svc.now = func() time.Time { return base.Add(90 * time.Minute) }
+	got, renewed, err := svc.ValidateSessionWithRenewal(ctx, sess.SessionID)
+	if err != nil || !renewed {
+		t.Fatalf("first renewal renewed=%v err=%v, want true/nil", renewed, err)
+	}
+	want := base.Add(90 * time.Minute).Add(ttl).Format(time.RFC3339Nano)
+	if got.ExpiresAt != want {
+		t.Fatalf("first renewal expires_at = %s, want %s", got.ExpiresAt, want)
+	}
+	svc.now = func() time.Time { return base.Add(3 * time.Hour) }
+	got, renewed, err = svc.ValidateSessionWithRenewal(ctx, sess.SessionID)
+	if err != nil || !renewed {
+		t.Fatalf("second renewal renewed=%v err=%v, want true/nil", renewed, err)
+	}
+	want = base.Add(3 * time.Hour).Add(ttl).Format(time.RFC3339Nano)
+	if got.ExpiresAt != want {
+		t.Fatalf("second renewal expires_at = %s, want %s (no TTL drift)", got.ExpiresAt, want)
+	}
+}
+
+// TestRegisterNodeHelloAuthorizedEmptyAgentIDFrozen 覆盖 P1-10：已授权节点的空 agent_id 不可被 hello 写入。
+func TestRegisterNodeHelloAuthorizedEmptyAgentIDFrozen(t *testing.T) {
+	ctx := context.Background()
+	svc, store, _ := openTestService(t)
+	node, _, err := svc.RegisterNodeHello(ctx, db.AgentNode{
+		NodeID: "node-empty-agent", Role: "executor", HostApp: "dsh", Hostname: "host-a",
+	})
+	if err != nil || node.AgentID != "" || node.Status != "pending" {
+		t.Fatalf("initial hello = (%+v, %v)", node, err)
+	}
+	if _, _, err := svc.ApproveNode(ctx, "node-empty-agent", "admin", time.Hour); err != nil {
+		t.Fatalf("ApproveNode: %v", err)
+	}
+	if _, _, err := svc.RegisterNodeHello(ctx, db.AgentNode{
+		NodeID: "node-empty-agent", Role: "executor", AgentID: "injected", HostApp: "dsh", Hostname: "host-b",
+	}); !errors.Is(err, ErrNodeIdentityConflict) {
+		t.Fatalf("authorized empty agent_id hello must be ErrNodeIdentityConflict, got %v", err)
+	}
+	stored, err := store.GetAgentNode(ctx, "node-empty-agent")
+	if err != nil || stored.AgentID != "" || stored.Status != "authorized" {
+		t.Fatalf("stored node mutated: %+v err=%v", stored, err)
+	}
+	if _, _, err := svc.RegisterNodeHello(ctx, db.AgentNode{
+		NodeID: "node-empty-agent", Role: "executor", HostApp: "dsh", Hostname: "host-c",
+	}); err != nil {
+		t.Fatalf("authorized node refresh without agent_id must succeed, got %v", err)
+	}
+	stored, err = store.GetAgentNode(ctx, "node-empty-agent")
+	if err != nil || stored.AgentID != "" {
+		t.Fatalf("refresh must keep empty agent_id: %+v err=%v", stored, err)
+	}
+}
+
+// TestExchangePairingCodeRejectsRoleMismatch 覆盖 P2-9：配对码角色与节点角色不一致时必须拒绝兑换。
+func TestExchangePairingCodeRejectsRoleMismatch(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := openTestService(t)
+	if _, _, err := svc.RegisterNodeHello(ctx, db.AgentNode{
+		NodeID: "node-pair-role", Role: "executor", AgentID: "exec-pair", HostApp: "dsh", Hostname: "host-a",
+	}); err != nil {
+		t.Fatalf("RegisterNodeHello: %v", err)
+	}
+	mismatchCode, _, err := svc.CreatePairingCode(ctx, "node-pair-role", "architect", "admin", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("CreatePairingCode mismatch: %v", err)
+	}
+	if _, _, err := svc.ExchangePairingCode(ctx, mismatchCode, "node-pair-role", time.Hour); !errors.Is(err, ErrPairingCodeInvalid) {
+		t.Fatalf("role-mismatched pairing code must be ErrPairingCodeInvalid, got %v", err)
+	}
+	matchCode, _, err := svc.CreatePairingCode(ctx, "node-pair-role", "executor", "admin", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("CreatePairingCode match: %v", err)
+	}
+	token, cred, err := svc.ExchangePairingCode(ctx, matchCode, "node-pair-role", time.Hour)
+	if err != nil || cred.Role != "executor" || !strings.HasPrefix(token, nodeTokenPrefix) {
+		t.Fatalf("matching pairing code exchange = (%q, %+v, %v)", token, cred, err)
+	}
+}

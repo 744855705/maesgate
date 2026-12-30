@@ -31,7 +31,7 @@ description: >-
    - 在任务隔离的 `worktree_path` 复跑验收命令、回归测试与护栏 diff 审查（核对 `effective_base_commit`、批准范围、禁改清单和越界文件）；审阅 Managed Git 任务分支的提交；
    - 发现的任何未处理问题（含非阻塞建议）用 MCP 工具 `add_task_issue` 登记，必要时用 `update_task_issue` 更新处理状态；
    - 需要执行端调整时，用 `maesgate-agent task send <TaskID> --hub <alias> --agent <architect-id> --message "<调整指令>"` 直接发自由对话指令（默认普通插话；仅当执行端确实死锁或无限等待时加 `--interrupt`）；
-   - 通过 → `maesgate-agent task approve-delivery <TaskID> --hub <alias> --agent <architect-id> --summary "<终验摘要>"`，由核心合入集成枝并解锁下游；
+   - 通过 → `maesgate-agent task approve-delivery <TaskID> --hub <alias> --agent <architect-id> --summary "<终验摘要>"`，核心自动生成 Stage 1 合并任务，由执行器把子任务合入组集成分支 `refs/heads/maesgate/<group>/base` 并解锁下游；
    - 不通过 → 将定向返工说明通过 `task send` 发给执行端，并用 `maesgate-agent task request-rework <TaskID> --hub <alias> --agent <architect-id> --patch <补丁路径或标识> --reason "<返工原因>"` 记录返工；`--patch` 是审计标识，不要依赖跨机器共享目录。
 3. **`escalated` 或业务需求冲突**：
    - 同一任务计划打回或终验返工超过上限触发 `escalated`，或出现需求冲突时，**立刻停下**，不要自动放行或继续打回；
@@ -64,7 +64,7 @@ description: >-
 
 - **首次启动由用户触发**：任务组在 API 中注册为 `staged` 后，由用户在 MaesGate Web 控制台或明确授权的 API 操作启动；此后审批、问答、停摆处理、终验与波次派发由架构师托管。
 - **动态 `Effective Base Commit` 优先**：后置任务以 API 实时返回的 `effective_base_commit` 为当前真实基线。
-- **只合入开发集成枝，人工实测后再合主分支**：所有任务成果先合入集成枝（默认 `maesgate/<GroupID>`，可自定义）；整组终验通过后进入 `pending_merge`（待合并），等待用户在 Web 控制台点击「合并任务组」或明确授权后，通过 `POST /api/v1/groups/{id}/git/merge` 向执行器下发整组合并任务；执行器完成合入并回报 `merged` 后任务组转为 `done`。严禁架构师未经用户指令在本地自行执行 `git merge` 合入主分支。
+- **两段式合并，人工实测后再合主分支**：子任务分支 `refs/heads/maesgate/<group>/task/<task>` 终验通过后，核心自动生成 Stage 1 合并任务，由执行器合入组集成分支 `refs/heads/maesgate/<group>/base` 并解锁下游；全部子任务终验通过后任务组进入 `pending_merge`（待合并），等待用户在 Web 控制台点击「合并任务组」或明确授权后，通过 `POST /api/v1/groups/{id}/git/merge` 下发 Stage 2 合并任务，由执行器把组集成分支合入目标分支并回报 `merged`，任务组转为 `done`。严禁架构师未经用户指令在本地自行执行 `git merge` 合入主分支。
 - **架构师终验直修边界**：终验审读时若发现为达成最终需求或衔接下游波次所需的低风险小微调，不打回返工，直接在任务隔离的 `worktree_path` 内当场微调并全量复验，在裁决报告中明示微调内容后再调用 `approve-delivery`；只有真实阻塞、功能缺失或业务冲突才判 `REWORK` 或交人工。
 
 ### Helper 辅助与整组统一回归（按需调用）
@@ -119,10 +119,10 @@ Helper 由 MaesGate Core 作为 Broker 路由，全量留痕落盘服务端 `~/.
 1. 不再更新任何仓库内索引文件；通过 API 动作落终态：
    - 通过：`maesgate-agent task approve-delivery <TaskID> --hub <alias> --agent <architect-id> --summary "<终验摘要>"`；
    - 返工：先 `task send` 发送定向修正说明，再 `task request-rework` 记录返工原因与补丁标识；
-   - 整组全部任务通过后，任务组进入 `pending_merge`，等待用户在 Web 控制台确认整组合并。
+   - 整组全部任务通过后，任务组进入 `pending_merge`，等待用户在 Web 控制台确认 Stage 2 整组合并（组集成分支合入目标分支）。
 2. 向用户输出简明、带文件链接的裁决报告：
    - **任务标识**：`Group ID` / `Task ID` / `Base Commit`；
    - **裁决结论**：`PASS（可合入集成枝）` 或 `REWORK（需返工）`；
    - **核验表**：基线与护栏完整性 / 回归与验收复跑结果（含复跑次数与耗时）/ 代码质量要点 / 编号与卫生检查；
    - **若为 `REWORK`**：逐条列出 `[阻塞]` 问题（精确到文件与行号），并给出可直接发回执行器的续跑说明；
-   - **若为 `PASS`**：给出 1–2 条可选的非阻塞优化建议（如有），并说明任务成果已进入集成枝、整组待合并时会按 `pending_merge` 流程确认。
+   - **若为 `PASS`**：给出 1–2 条可选的非阻塞优化建议（如有），并说明任务成果已由 Stage 1 合入组集成分支、整组全部通过后按 `pending_merge` 流程由用户确认 Stage 2 合入目标分支。

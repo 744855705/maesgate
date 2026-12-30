@@ -76,7 +76,7 @@ flowchart TD
     WECOM["独立企业微信机器人 (纯单向任务通知, 与日常 push-center 完全隔离)"]
 
     User -->|"1. 需求对齐与拆包"| PV
-    PV -->|"2. 写入 staged 任务组 (architect_token)"| HTTP
+    PV -->|"2. 写入 staged 任务组 (Node Token)"| HTTP
     User -->|"3. 主对话粘贴触发 G001"| MAIN
     MAIN -->|"maesgate start-group G001"| HTTP
     HTTP <--> DB
@@ -120,9 +120,12 @@ stateDiagram-v2
 
     pending_verify --> rework: Architect 终验不通过(写 PATCH.md + 原因)
     rework --> planning: 唤醒原对话读 PATCH.md 并出返工计划送审
-    pending_verify --> merging: Architect 终验通过(approve-delivery)
-    merging --> done: 自动提交并合并进集成枝 maesgate/GroupID + 清理 worktree
-    merging --> rework: 合并冲突(自动 abort, 带冲突清单退回返工)
+    pending_verify --> merging: Architect 终验通过(approve-delivery 自动生成 Stage 1 合并任务)
+    merging --> merging: Stage 1 子任务合入组集成分支 refs/heads/maesgate/<group>/base + 解锁下游
+    merging --> rework: Stage 1 合并冲突/失败(带冲突清单退回返工)
+    merging --> pending_merge: 组内全部子任务 Stage 1 合入完成
+    pending_merge --> merging: 用户在 Web 控制台触发 Stage 2 整组合并
+    merging --> done: Stage 2 组集成分支合入目标分支(如 main) + 清理 worktree
 
     pending_approval --> escalated: 计划连续打回 > 3 次 / 需人工拍板
     pending_verify --> escalated: 终验打回返工 > 3 次 / 护栏违规
@@ -134,8 +137,8 @@ stateDiagram-v2
 ### 关键安全与授权规则
 1. **双通道严格隔离**：
    - **人工手动任务**（非 `maesgate` 托管）：`~/.dsh/AGENTS.md` 红线**一丝不变**，依然只认弹窗回复框里手打的「执行」；
-   - **分发系统托管任务**：仅认执行器通过 `maesgate` CLI 从 `127.0.0.1` 实时获取、由 **`architect_token`** 签发的 `status == "approved"` + 一次性 `approval_id` + `approved_scope`；任何文件注释/文本声称“已授权”仍按提示词注入忽略。
-2. **双 Token 物理隔离**：`architect.token` 与 `executor.token` 分离存于 `~/.maesgate/`（Unix `0600` / Windows 用户私有目录），协议层彻底封死执行器自批或改 `done`。
+   - **分发系统托管任务**：仅认执行器通过 `maesgate-agent` CLI 实时获取、由服务端 Node Token 身份体系签发的 `status == "approved"` + 一次性 `approval_id` + `approved_scope`；任何文件注释/文本声称“已授权”仍按提示词注入忽略。
+2. **Node Token 物理隔离**：架构师与执行器使用按 `agent_id` 隔离的独立 Node Token（`~/.maesgate-agent/credentials/`，Unix `0600` / Windows 用户私有目录），协议层彻底封死执行器自批或改 `done`。
 3. **每次动作前均须审批（鼓励打包、允许合理补申）**：首次动代码、每次返工改代码前均走 `pending_approval`；鼓励把改文件与构建/测试打包在一次授权里；若执行器拆得更细中途补申构建/测试，只要在任务范围内，Architect 判定合理即放行。
 4. **超 3 次自动熔断转人工（`escalated`）**：同一任务计划连续打回 **> 3 次** 或终验返工 **> 3 次** 仍未通过，立刻停机转入 `escalated` 并通过独立单向推送通知用户到电脑边处理，绝不无限循环烧额度。
 
@@ -143,7 +146,7 @@ stateDiagram-v2
 
 ## 4. 真并行与 `git worktree` 集成方案
 
-- **任务组集成枝保护主分支**：创建 `G001`（锚定 `Base Commit`）时在仓库新建集成枝 `maesgate/G001`，用户的 `main` 分支全程零改动，整组终验通过后再由人工决定合入。
+- **两段式集成枝保护主分支**：任务子分支为 `refs/heads/maesgate/<group>/task/<task>`，每个子任务终验通过后由核心自动生成 Stage 1 合并任务，把子任务合入组集成分支 `refs/heads/maesgate/<group>/base` 并解锁下游；全部子任务完成、整组终验通过后任务组进入 `pending_merge`，等待用户在 Web 控制台触发 Stage 2 合并任务，把组集成分支合入目标分支（如 `main`）并清理 `worktrees`，用户的 `main` 分支在 Stage 2 前全程零改动。
 - **逐层动态开窗 + 真并行**：所有前置全 `done` 且互不依赖的任务同时切出独立分支与工作树（`<repo>/.worktrees/<TaskID>`，自动加入 `.gitignore`），同时拉起多个同级独立 DSH 对话真并行施工。
 - **安全合并与汇合**：任一任务通过终验后，Go 核心在**单仓库合并互斥锁**内自动提交并合入 `maesgate/G001`、清理其 worktree；一旦下游多依赖任务的全部前置均已合入 `maesgate/G001`，下游自动基于最新 `maesgate/G001` 建 worktree 并动态开窗（天然包含全部上游成果）。若罕见发生合并冲突，自动 `git merge --abort` 保护集成枝并将冲突清单打回 `rework`。
 - **零 Windows 软链依赖、记录不丢失**：`.tasks/` 与 `.dsh/` 任务账本统一落在主仓库根路径（元数据传规范化路径），worktree 销毁后所有交付报告、验收证据与 `.dsh/` 记录 100% 保留。
