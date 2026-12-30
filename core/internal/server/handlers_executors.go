@@ -17,6 +17,7 @@ func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) 
 		DisplayName  string                     `json:"display_name"`
 		Kind         string                     `json:"kind"`
 		Profile      string                     `json:"profile"`
+		Hostname     string                     `json:"hostname"`
 		Capabilities model.ExecutorCapabilities `json:"capabilities"`
 		Models       []model.ExecutorModelInfo  `json:"models"`
 		GitIdentity  *model.ExecutorGitIdentity `json:"git_identity"`
@@ -60,6 +61,7 @@ func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) 
 		DisplayName:  strings.TrimSpace(req.DisplayName),
 		Kind:         strings.TrimSpace(req.Kind),
 		Profile:      strings.TrimSpace(req.Profile),
+		Hostname:     strings.TrimSpace(req.Hostname),
 		Capabilities: req.Capabilities,
 		Models:       models,
 		GitIdentity:  req.GitIdentity,
@@ -129,8 +131,8 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 			if n, ok := nodeByKey[rec.ExecutorID]; ok {
 				rec.NodeID = n.NodeID
 				rec.AuthStatus = n.Status
-				if rec.Hostname == "" {
-					rec.Hostname = n.Hostname
+				if strings.TrimSpace(rec.Hostname) == "" {
+					rec.Hostname = strings.TrimSpace(n.Hostname)
 				}
 				seenNode[n.NodeID] = true
 			} else {
@@ -170,7 +172,7 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 					Status:      st,
 					AuthStatus:  n.Status,
 					NodeID:      n.NodeID,
-					Hostname:    n.Hostname,
+					Hostname:    strings.TrimSpace(n.Hostname),
 					LastSeenAt:  n.LastSeenAt,
 					CreatedAt:   n.CreatedAt,
 					UpdatedAt:   n.LastSeenAt,

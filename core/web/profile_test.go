@@ -93,3 +93,45 @@ func TestConsoleExecutorStatusTabsMarkers(t *testing.T) {
 		t.Fatalf("app.css must not contain external HTTP reference")
 	}
 }
+
+// TestConsoleExecutorHostnameMarkers 验证执行器来源设备徽标、设备筛选、下拉标签与 Helper 记录展示。
+func TestConsoleExecutorHostnameMarkers(t *testing.T) {
+	js, err := FS.ReadFile("app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	script := string(js)
+	for _, marker := range []string{
+		"executorHostFilter",
+		"record.hostname",
+		"data-executor-hostname=",
+		"executor-host-badge",
+		"未知设备",
+		"data-executor-host-filter",
+		"executor-strip-actions",
+		"helperExecutorDisplayLabel",
+		" @ ",
+	} {
+		if !strings.Contains(script, marker) {
+			t.Fatalf("app.js missing hostname marker %s", marker)
+		}
+	}
+	if strings.Contains(script, "console.") {
+		t.Fatalf("app.js must not contain console.*")
+	}
+	css, err := FS.ReadFile("app.css")
+	if err != nil {
+		t.Fatalf("read app.css: %v", err)
+	}
+	cssText := string(css)
+	for _, marker := range []string{
+		".executor-host-badge",
+		".executor-host-badge.is-unknown",
+		".executor-host-filter",
+		".executor-strip-actions",
+	} {
+		if !strings.Contains(cssText, marker) {
+			t.Fatalf("app.css missing hostname style %s", marker)
+		}
+	}
+}

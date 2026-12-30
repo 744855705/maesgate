@@ -286,9 +286,17 @@ func TestExecutorRegisterAndHeartbeatEnforceIdentityBinding(t *testing.T) {
 		"executor_id":  "dsh",
 		"display_name": "DSH",
 		"kind":         "dsh",
+		"hostname":     "  dev-box-01  ",
 	})
 	if code != http.StatusOK {
 		t.Fatalf("own executor register = %d %v, want 200", code, body)
+	}
+	registered, err := h.server.executors.Get(context.Background(), "dsh")
+	if err != nil {
+		t.Fatalf("get registered dsh executor: %v", err)
+	}
+	if registered.Hostname != "dev-box-01" {
+		t.Fatalf("registered hostname = %q want trimmed dev-box-01", registered.Hostname)
 	}
 	code, body = h.do(http.MethodPost, "/api/v1/executors/dsh/heartbeat", h.execToken, nil)
 	if code != http.StatusOK {
@@ -317,5 +325,51 @@ func TestExecutorRegisterAndHeartbeatEnforceIdentityBinding(t *testing.T) {
 	}
 	if rec.Status != "offline" {
 		t.Fatalf("dsh status after rejected spoof = %q, want offline", rec.Status)
+	}
+}
+
+// TestExecutorHostnameListAndNodeFallback 覆盖 GET /api/v1/executors 返回注册 hostname 及 agent_nodes 回退来源设备。
+func TestExecutorHostnameListAndNodeFallback(t *testing.T) {
+	h := newHarness(t)
+	code, body := h.do(http.MethodPost, "/api/v1/executors/register", h.execToken, map[string]any{
+		"executor_id":  "dsh",
+		"display_name": "DSH",
+		"kind":         "dsh",
+		"hostname":     "dev-box-01",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("register executor = %d %v, want 200", code, body)
+	}
+	code, hello := clusterRequest(t, h, http.MethodPost, "/api/v1/nodes/hello", nil, map[string]any{
+		"node_id":  "node-host-fallback",
+		"role":     RoleExecutor,
+		"host_app": "dsh",
+		"agent_id": "remote-exec",
+		"hostname": "  worker-box  ",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("node hello = %d %v, want 200", code, hello)
+	}
+	code, list := h.do(http.MethodGet, "/api/v1/executors", h.archToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("list executors = %d %v, want 200", code, list)
+	}
+	raw, _ := list["executors"].([]any)
+	foundRegistered := false
+	foundFallback := false
+	for _, item := range raw {
+		m, _ := item.(map[string]any)
+		if m["executor_id"] == "dsh" && m["hostname"] == "dev-box-01" {
+			foundRegistered = true
+		}
+		if m["executor_id"] == "remote-exec" && m["hostname"] == "worker-box" && m["node_id"] == "node-host-fallback" {
+			foundFallback = true
+		}
+	}
+	if !foundRegistered {
+		t.Fatalf("registered executor hostname missing from list: %+v", raw)
+	}
+	if !foundFallback {
+		t.Fatalf("agent_nodes hostname fallback missing from list: %+v", raw)
 	}
 }
