@@ -7,7 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +16,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/agentcli"
@@ -29,15 +31,18 @@ const LoopbackHost = "127.0.0.1"
 // AgentProtocolVersion is advertised to the Hub during node hello.
 const AgentProtocolVersion = "v1"
 
-//go:embed static/index.html
-var indexHTML []byte
+//go:embed static
+var staticFS embed.FS
 
 // Server exposes the settings page and its same-origin JSON API.
 type Server struct {
-	store   *agentcli.Store
-	client  *http.Client
-	mux     *http.ServeMux
-	version string
+	store       *agentcli.Store
+	client      *http.Client
+	mux         *http.ServeMux
+	version     string
+	connMu      sync.Mutex
+	connections map[string]*connectionState
+	connWG      sync.WaitGroup
 }
 
 // New builds a settings server over an existing agentcli state store.
@@ -46,10 +51,11 @@ func New(store *agentcli.Store) (*Server, error) {
 		return nil, errors.New("agentui: state store is required")
 	}
 	s := &Server{
-		store:   store,
-		client:  &http.Client{},
-		mux:     http.NewServeMux(),
-		version: "2.0.0",
+		store:       store,
+		client:      &http.Client{},
+		mux:         http.NewServeMux(),
+		version:     "2.0.0",
+		connections: make(map[string]*connectionState),
 	}
 	s.registerRoutes()
 	return s, nil
@@ -67,18 +73,35 @@ func (s *Server) Handler() http.Handler { return s.mux }
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
+	s.mux.HandleFunc("GET /static/{path...}", s.handleStaticAsset)
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/overview", s.handleOverview)
+	s.mux.HandleFunc("GET /api/v1/hosts", s.handleHosts)
+	s.mux.HandleFunc("GET /api/v1/themes", s.handleThemesList)
+	s.mux.HandleFunc("GET /themes/base.css", s.handleThemeBaseCSS)
+	s.mux.HandleFunc("GET /themes/{id}/{path...}", s.handleThemeAsset)
+	s.mux.HandleFunc("GET /sdk/theme-manager.js", s.handleThemeManagerJS)
 	s.mux.HandleFunc("GET /api/v1/hubs", s.handleListHubs)
 	s.mux.HandleFunc("POST /api/v1/hubs", s.handleAddHub)
 	s.mux.HandleFunc("DELETE /api/v1/hubs/{alias}", s.handleRemoveHub)
 	s.mux.HandleFunc("POST /api/v1/hubs/{alias}/default", s.handleSetDefaultHub)
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
+	s.mux.HandleFunc("POST /api/v1/agents", s.handleRegisterAgent)
 	s.mux.HandleFunc("POST /api/v1/agents/{agent_id}/hubs/{alias}/wait-auth", s.handleWaitAuth)
 	s.mux.HandleFunc("POST /api/v1/agents/{agent_id}/hubs/{alias}/pair", s.handlePair)
 	s.mux.HandleFunc("POST /api/v1/agents/{agent_id}/hubs/{alias}/test", s.handleTestConnection)
 	s.mux.HandleFunc("DELETE /api/v1/agents/{agent_id}/hubs/{alias}/credential", s.handleUnbind)
 	s.mux.HandleFunc("DELETE /api/v1/agents/{agent_id}", s.handleUnregisterAgent)
+	s.mux.HandleFunc("GET /api/v1/connections", s.handleListConnections)
+	s.mux.HandleFunc("POST /api/v1/connections/{agent_id}/start", s.handleStartConnection)
+	s.mux.HandleFunc("POST /api/v1/connections/{agent_id}/stop", s.handleStopConnection)
+	s.mux.HandleFunc("POST /api/v1/workspace/inspect", s.handleWorkspaceInspect)
+	s.mux.HandleFunc("POST /api/v1/workspace/init", s.handleWorkspaceInit)
+	s.mux.HandleFunc("POST /api/v1/workspace/sync", s.handleWorkspaceSync)
+	s.mux.HandleFunc("POST /api/v1/workspace/preflight", s.handleWorkspacePreflight)
+	s.mux.HandleFunc("POST /api/v1/git/worktrees", s.handleListWorktrees)
+	s.mux.HandleFunc("POST /api/v1/git/worktrees/clean", s.handleCleanWorktree)
+	s.mux.HandleFunc("POST /api/v1/git/branches/delete", s.handleDeleteBranch)
 }
 
 // Listen creates the loopback listener on a random port when port is 0.
@@ -121,9 +144,11 @@ func (s *Server) Serve(ctx context.Context, port int) (string, error) {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)
+		s.shutdownConnections()
 		<-errCh
 		return baseURL, nil
 	case err := <-errCh:
+		s.shutdownConnections()
 		return baseURL, err
 	}
 }
@@ -134,12 +159,17 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET is supported")
 		return
 	}
+	data, err := staticFS.ReadFile("static/index.html")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "index_unavailable", "settings page asset is unavailable")
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
-		_, _ = w.Write(indexHTML)
+		_, _ = w.Write(data)
 	}
 }
 
@@ -150,98 +180,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"version": s.version,
 		"bind":    LoopbackHost,
 	})
-}
-
-type overviewPayload struct {
-	DefaultHub string      `json:"default_hub"`
-	Hubs       []hubView   `json:"hubs"`
-	Agents     []agentView `json:"agents"`
-}
-
-type hubView struct {
-	agentcli.HubProfile
-	IsDefault bool            `json:"is_default"`
-	Agents    []hubAgentState `json:"agents"`
-}
-
-type hubAgentState struct {
-	AgentID     string `json:"agent_id"`
-	Role        string `json:"role"`
-	Authorized  bool   `json:"authorized"`
-	CredentialE string `json:"credential_error,omitempty"`
-}
-
-type agentView struct {
-	agentcli.AgentIdentity
-	Hubs []agentHubState `json:"hubs"`
-}
-
-type agentHubState struct {
-	HubID      string `json:"hub_id"`
-	Alias      string `json:"alias"`
-	Authorized bool   `json:"authorized"`
-}
-
-func (s *Server) overview() (overviewPayload, error) {
-	hubs, err := s.store.ListHubs()
-	if err != nil {
-		return overviewPayload{}, err
-	}
-	agents, err := s.store.ListAgents()
-	if err != nil {
-		return overviewPayload{}, err
-	}
-	defaultAlias := ""
-	if def, err := s.store.DefaultHub(); err == nil && def != nil {
-		defaultAlias = def.Alias
-	} else if err != nil && !errors.Is(err, agentcli.ErrNoDefaultHub) && !errors.Is(err, agentcli.ErrHubNotFound) {
-		return overviewPayload{}, err
-	}
-	hubViews := make([]hubView, 0, len(hubs))
-	for _, hub := range hubs {
-		view := hubView{HubProfile: hub, IsDefault: hub.Alias == defaultAlias, Agents: []hubAgentState{}}
-		for _, agent := range agents {
-			state := hubAgentState{AgentID: agent.AgentID, Role: agent.Role}
-			if _, err := s.store.LoadCredential(hub.HubID, agent.AgentID); err == nil {
-				state.Authorized = true
-			} else if !errors.Is(err, agentcli.ErrCredentialNotFound) {
-				state.CredentialE = err.Error()
-			}
-			view.Agents = append(view.Agents, state)
-		}
-		hubViews = append(hubViews, view)
-	}
-	agentViews := make([]agentView, 0, len(agents))
-	for _, agent := range agents {
-		view := agentView{AgentIdentity: agent, Hubs: []agentHubState{}}
-		for _, hub := range hubs {
-			state := agentHubState{HubID: hub.HubID, Alias: hub.Alias}
-			if _, err := s.store.LoadCredential(hub.HubID, agent.AgentID); err == nil {
-				state.Authorized = true
-			}
-			view.Hubs = append(view.Hubs, state)
-		}
-		agentViews = append(agentViews, view)
-	}
-	return overviewPayload{DefaultHub: defaultAlias, Hubs: hubViews, Agents: agentViews}, nil
-}
-
-func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.overview()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "overview_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, payload)
-}
-
-func (s *Server) handleListHubs(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.overview()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "list_hubs_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"default_hub": payload.DefaultHub, "hubs": payload.Hubs})
 }
 
 func (s *Server) handleAddHub(w http.ResponseWriter, r *http.Request) {
@@ -285,35 +223,128 @@ func (s *Server) handleSetDefaultHub(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "default_hub": hub.Alias, "hub": hub})
 }
 
-func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.overview()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "list_agents_failed", err.Error())
+func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Host          string   `json:"host"`
+		Role          string   `json:"role"`
+		HostConfigDir string   `json:"host_config_dir"`
+		Workspaces    []string `json:"workspaces"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agents": payload.Agents})
+	host := strings.ToLower(strings.TrimSpace(body.Host))
+	if host == "" {
+		writeError(w, http.StatusBadRequest, "invalid_body", "host is required")
+		return
+	}
+	role := strings.ToLower(strings.TrimSpace(body.Role))
+	if role == "" {
+		writeError(w, http.StatusBadRequest, "invalid_body", "role is required")
+		return
+	}
+	agent, err := s.store.RegisterAgent(agentcli.AgentIdentity{
+		Host:          host,
+		Role:          role,
+		HostConfigDir: strings.TrimSpace(body.HostConfigDir),
+		Workspaces:    body.Workspaces,
+	})
+	if err != nil {
+		writeError(w, statusForStoreError(err), "register_agent_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "agent": agent})
 }
 
 func (s *Server) handleUnregisterAgent(w http.ResponseWriter, r *http.Request) {
 	agentID := strings.TrimSpace(r.PathValue("agent_id"))
-	if err := s.store.UnregisterAgent(agentID); err != nil {
-		writeError(w, statusForStoreError(err), "unregister_agent_failed", err.Error())
-		return
+	source := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source")))
+	switch source {
+	case "", "cli", "auto":
+		err := s.store.UnregisterAgent(agentID)
+		if err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": agentID, "source": "cli"})
+			return
+		}
+		if !errors.Is(err, agentcli.ErrAgentNotFound) {
+			writeError(w, statusForStoreError(err), "unregister_agent_failed", err.Error())
+			return
+		}
+		bridge, bridgeErr := s.findBridgeCredential(agentID)
+		if bridgeErr != nil {
+			writeError(w, http.StatusInternalServerError, "unregister_agent_failed", bridgeErr.Error())
+			return
+		}
+		if bridge == nil {
+			writeError(w, http.StatusNotFound, "unregister_agent_failed", err.Error())
+			return
+		}
+		if err := s.store.DeleteBridgeCredential(agentID); err != nil {
+			writeError(w, statusForStoreError(err), "unregister_agent_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": agentID, "source": "bridge"})
+	case "bridge":
+		bridge, bridgeErr := s.findBridgeCredential(agentID)
+		if bridgeErr != nil {
+			writeError(w, http.StatusInternalServerError, "unregister_agent_failed", bridgeErr.Error())
+			return
+		}
+		if bridge == nil {
+			writeError(w, http.StatusNotFound, "unregister_agent_failed", fmt.Sprintf("%v: %q", agentcli.ErrAgentNotFound, agentID))
+			return
+		}
+		if err := s.store.DeleteBridgeCredential(agentID); err != nil {
+			writeError(w, statusForStoreError(err), "unregister_agent_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": agentID, "source": "bridge"})
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_source", "source must be cli or bridge")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": agentID})
 }
 
 func (s *Server) handleUnbind(w http.ResponseWriter, r *http.Request) {
-	hub, agent, err := s.resolveAgentHub(r)
+	hub, err := s.store.GetHub(strings.TrimSpace(r.PathValue("alias")))
 	if err != nil {
 		writeError(w, statusForStoreError(err), "unbind_failed", err.Error())
 		return
 	}
-	if err := s.store.DeleteCredential(hub.HubID, agent.AgentID); err != nil {
-		writeError(w, http.StatusInternalServerError, "unbind_failed", err.Error())
+	agentID := strings.TrimSpace(r.PathValue("agent_id"))
+	if _, err := s.store.GetAgent(agentID); err == nil {
+		_, loadErr := s.store.LoadCredential(hub.HubID, agentID)
+		if err := s.store.DeleteCredential(hub.HubID, agentID); err != nil {
+			writeError(w, statusForStoreError(err), "unbind_failed", err.Error())
+			return
+		}
+		if errors.Is(loadErr, agentcli.ErrCredentialNotFound) {
+			if bridge, bridgeErr := s.findBridgeCredential(agentID); bridgeErr == nil && bridge != nil {
+				if err := s.store.DeleteBridgeCredential(agentID); err != nil {
+					writeError(w, statusForStoreError(err), "unbind_failed", err.Error())
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agentID, "unbound": true, "source": "bridge"})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agentID, "unbound": true, "source": "cli"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agent.AgentID, "unbound": true})
+	bridge, bridgeErr := s.findBridgeCredential(agentID)
+	if bridgeErr != nil {
+		writeError(w, http.StatusInternalServerError, "unbind_failed", bridgeErr.Error())
+		return
+	}
+	if bridge == nil {
+		writeError(w, http.StatusNotFound, "unbind_failed", fmt.Sprintf("%v: %q", agentcli.ErrAgentNotFound, agentID))
+		return
+	}
+	if err := s.store.DeleteBridgeCredential(agentID); err != nil {
+		writeError(w, statusForStoreError(err), "unbind_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agentID, "unbound": true, "source": "bridge"})
 }
 
 func (s *Server) handleWaitAuth(w http.ResponseWriter, r *http.Request) {
@@ -386,7 +417,13 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
-	hub, agent, err := s.resolveAgentHub(r)
+	hub, err := s.store.GetHub(strings.TrimSpace(r.PathValue("alias")))
+	if err != nil {
+		writeError(w, statusForStoreError(err), "test_failed", err.Error())
+		return
+	}
+	agentID := strings.TrimSpace(r.PathValue("agent_id"))
+	target, err := s.resolveIdentityTarget(hub, agentID)
 	if err != nil {
 		writeError(w, statusForStoreError(err), "test_failed", err.Error())
 		return
@@ -394,13 +431,18 @@ func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	result := map[string]any{
-		"ok":         false,
-		"hub":        hub.Alias,
-		"url":        hub.URL,
-		"reachable":  false,
-		"authorized": false,
-		"agent_id":   agent.AgentID,
-		"role":       agent.Role,
+		"ok":          false,
+		"hub":         hub.Alias,
+		"url":         hub.URL,
+		"reachable":   false,
+		"authorized":  target.HasToken,
+		"token_valid": false,
+		"agent_id":    target.AgentID,
+		"role":        target.Role,
+		"source":      target.Source,
+	}
+	if target.CredentialError != "" {
+		result["credential_error"] = target.CredentialError
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(hub.URL, "/")+"/api/v1/health", nil)
 	if err != nil {
@@ -442,19 +484,193 @@ func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
 	if version, ok := health["version"].(string); ok && strings.TrimSpace(version) != "" {
 		result["hub_version"] = version
 	}
-	if credential, err := s.store.LoadCredential(hub.HubID, agent.AgentID); err == nil && credential != nil {
-		result["authorized"] = strings.TrimSpace(credential.Token) != ""
-	} else if err != nil && !errors.Is(err, agentcli.ErrCredentialNotFound) {
-		result["credential_error"] = err.Error()
-	}
 	if protocol, ok := health["protocol_version"].(string); ok && strings.TrimSpace(protocol) != "" {
 		result["protocol_version"] = protocol
 		result["compatible"] = strings.TrimPrefix(protocol, "v") == strings.TrimPrefix(AgentProtocolVersion, "v")
 	} else {
 		result["compatible"] = true
 	}
+	if target.HasToken && target.Token != "" {
+		payload, tokenErr := s.requestHubJSON(ctx, hub, target.Token, http.MethodGet, "/api/v1/executors", nil)
+		if tokenErr != nil {
+			result["token_error"] = tokenErr.Error()
+		} else {
+			result["token_valid"] = true
+			result["hub_ok"] = payload["ok"]
+			if executors, ok := payload["executors"].([]any); ok {
+				result["executor_count"] = len(executors)
+			}
+		}
+	}
 	result["ok"] = result["reachable"] == true
 	writeJSON(w, http.StatusOK, result)
+}
+
+type identityTarget struct {
+	AgentID         string
+	Role            string
+	Host            string
+	Source          string
+	Token           string
+	HasToken        bool
+	NodeID          string
+	CredentialError string
+	Bridge          *agentcli.BridgeCredentialSummary
+}
+
+type localCredential struct {
+	AgentID string
+	Role    string
+	Host    string
+	Source  string
+	Token   string
+	NodeID  string
+}
+
+func normalizeServerURL(raw string) string {
+	return agentcli.NormalizeRemoteURL(strings.TrimSpace(raw))
+}
+
+func bridgeHostApp(agentID string) string {
+	agentID = strings.TrimSpace(agentID)
+	if idx := strings.Index(agentID, "-"); idx > 0 {
+		return agentID[:idx]
+	}
+	return agentID
+}
+
+func (s *Server) findBridgeCredential(agentID string) (*agentcli.BridgeCredentialSummary, error) {
+	list, err := s.store.ListBridgeCredentials()
+	if err != nil {
+		return nil, err
+	}
+	agentID = strings.TrimSpace(agentID)
+	for i := range list {
+		if list[i].AgentID == agentID {
+			return &list[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *Server) resolveIdentityTarget(hub *agentcli.HubProfile, agentID string) (*identityTarget, error) {
+	agentID = strings.TrimSpace(agentID)
+	agent, err := s.store.GetAgent(agentID)
+	if err == nil {
+		target := &identityTarget{
+			AgentID: agent.AgentID,
+			Role:    agent.Role,
+			Host:    agent.Host,
+			Source:  "cli",
+		}
+		credential, credErr := s.store.LoadCredential(hub.HubID, agent.AgentID)
+		if credErr == nil {
+			target.Token = strings.TrimSpace(credential.Token)
+			target.HasToken = target.Token != ""
+			target.NodeID = credential.NodeID
+		} else if !errors.Is(credErr, agentcli.ErrCredentialNotFound) {
+			target.CredentialError = credErr.Error()
+		}
+		return target, nil
+	}
+	if !errors.Is(err, agentcli.ErrAgentNotFound) {
+		return nil, err
+	}
+	bridge, bridgeErr := s.findBridgeCredential(agentID)
+	if bridgeErr != nil {
+		return nil, bridgeErr
+	}
+	if bridge == nil {
+		return nil, err
+	}
+	target := &identityTarget{
+		AgentID:  bridge.AgentID,
+		Role:     bridge.Role,
+		Host:     bridgeHostApp(bridge.AgentID),
+		Source:   "bridge",
+		HasToken: bridge.HasToken,
+		NodeID:   bridge.NodeID,
+		Bridge:   bridge,
+	}
+	if bridge.HasToken {
+		token, tokenErr := s.store.LoadBridgeCredentialToken(bridge.AgentID)
+		if tokenErr != nil {
+			target.HasToken = false
+			target.CredentialError = tokenErr.Error()
+		} else {
+			target.Token = token
+		}
+	}
+	return target, nil
+}
+
+func (s *Server) pickHubCredential(hub *agentcli.HubProfile) (*localCredential, error) {
+	agents, err := s.store.ListAgents()
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(agents, func(i, j int) bool { return agents[i].AgentID < agents[j].AgentID })
+	for _, role := range []string{agentcli.RoleArchitect, agentcli.RoleExecutor} {
+		for _, agent := range agents {
+			if agent.Role != role {
+				continue
+			}
+			credential, credErr := s.store.LoadCredential(hub.HubID, agent.AgentID)
+			if credErr != nil {
+				continue
+			}
+			token := strings.TrimSpace(credential.Token)
+			if token == "" {
+				continue
+			}
+			return &localCredential{
+				AgentID: agent.AgentID,
+				Role:    agent.Role,
+				Host:    agent.Host,
+				Source:  "cli",
+				Token:   token,
+				NodeID:  credential.NodeID,
+			}, nil
+		}
+	}
+	bridges, err := s.store.ListBridgeCredentials()
+	if err != nil {
+		return nil, err
+	}
+	hubURL := normalizeServerURL(hub.URL)
+	for _, bridge := range bridges {
+		if !bridge.HasToken || normalizeServerURL(bridge.ServerURL) != hubURL || hubURL == "" {
+			continue
+		}
+		token, tokenErr := s.store.LoadBridgeCredentialToken(bridge.AgentID)
+		if tokenErr != nil {
+			continue
+		}
+		return &localCredential{
+			AgentID: bridge.AgentID,
+			Role:    bridge.Role,
+			Host:    bridgeHostApp(bridge.AgentID),
+			Source:  "bridge",
+			Token:   token,
+			NodeID:  bridge.NodeID,
+		}, nil
+	}
+	return nil, fmt.Errorf("no authorized local credential for hub %q", hub.Alias)
+}
+
+func (s *Server) defaultAgentID() (string, error) {
+	agents, err := s.store.ListAgents()
+	if err != nil {
+		return "", err
+	}
+	switch len(agents) {
+	case 0:
+		return "", errors.New("no registered agent; register an identity first")
+	case 1:
+		return agents[0].AgentID, nil
+	default:
+		return "", errors.New("multiple agents registered; specify agent_id")
+	}
 }
 
 func (s *Server) resolveAgentHub(r *http.Request) (*agentcli.HubProfile, *agentcli.AgentIdentity, error) {
@@ -628,10 +844,19 @@ func hostname() string {
 
 func statusForStoreError(err error) int {
 	switch {
-	case errors.Is(err, agentcli.ErrHubNotFound), errors.Is(err, agentcli.ErrAgentNotFound), errors.Is(err, agentcli.ErrCredentialNotFound):
+	case errors.Is(err, agentcli.ErrHubNotFound), errors.Is(err, agentcli.ErrAgentNotFound), errors.Is(err, agentcli.ErrCredentialNotFound), errors.Is(err, agentcli.ErrWorkspaceNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, agentcli.ErrHubExists):
 		return http.StatusConflict
+	case errors.Is(err, agentcli.ErrWorkspaceNotDirectory), errors.Is(err, agentcli.ErrNotGitRepository),
+		errors.Is(err, agentcli.ErrAlreadyGitRepository), errors.Is(err, agentcli.ErrInvalidRemoteURL),
+		errors.Is(err, agentcli.ErrMissingToken), errors.Is(err, agentcli.ErrInvalidRef),
+		errors.Is(err, agentcli.ErrInvalidWorktree), errors.Is(err, agentcli.ErrWorktreeExists),
+		errors.Is(err, agentcli.ErrBaseCommitNotFound), errors.Is(err, agentcli.ErrInvalidID),
+		errors.Is(err, agentcli.ErrInsecureCredential), errors.Is(err, agentcli.ErrCredentialMismatch):
+		return http.StatusBadRequest
+	case errors.Is(err, agentcli.ErrGitUnavailable):
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusBadRequest
 	}
