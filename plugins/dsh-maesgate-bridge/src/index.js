@@ -723,6 +723,32 @@ class DSHExecutorAdapter {
     }
   }
 
+  async disposeSession(req) {
+    const sessionId = readString(req?.sessionId);
+    if (!sessionId) return false;
+    const workspaceRegistry = softService(this._ctx, 'workspaceRegistry', this._log);
+    const workspaceController = softService(this._ctx, 'workspaceController', this._log);
+    try {
+      if (typeof workspaceRegistry?.archiveSession === 'function') {
+        const result = workspaceRegistry.archiveSession(sessionId, { stopActivity: true });
+        if (result && typeof result.then === 'function') await result;
+        this._log.info(`[maesgate-bridge] archived discarded session ${sessionId} via workspaceRegistry`);
+        return true;
+      }
+      if (typeof workspaceController?.archiveSession === 'function') {
+        const result = workspaceController.archiveSession({ sessionId, stopActivity: true });
+        if (result && typeof result.then === 'function') await result;
+        this._log.info(`[maesgate-bridge] archived discarded session ${sessionId} via workspaceController`);
+        return true;
+      }
+      this._log.debug(`[maesgate-bridge] archiveSession unavailable for discarded session ${sessionId}`);
+      return false;
+    } catch (err) {
+      this._log.debug(`[maesgate-bridge] disposeSession(${sessionId}) skipped (${describeError(err)})`);
+      return false;
+    }
+  }
+
   subscribeEvents(emit) {
     const disposers = [];
     const register = (eventName, handler) => {

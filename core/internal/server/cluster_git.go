@@ -700,10 +700,10 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	executorID := strings.TrimSpace(req.ExecutorID)
 	if executorID == "" {
-		executorID = strings.TrimSpace(task.Executor)
+		executorID = strings.TrimSpace(task.TargetExecutor)
 	}
 	if executorID == "" {
-		executorID = strings.TrimSpace(task.TargetExecutor)
+		executorID = strings.TrimSpace(task.Executor)
 	}
 	if executorID == "" {
 		executorID = strings.TrimSpace(group.DefaultExecutor)

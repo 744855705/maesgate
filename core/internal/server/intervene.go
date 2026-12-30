@@ -260,17 +260,25 @@ func (s *Server) writeInterveneErr(w http.ResponseWriter, err error) {
 	s.writeErr(w, err)
 }
 
-// recordInterruptAndCancel 强停并可选归档当前绑定会话（归档=removeManaged true，由桥接删除旧会话）。
+// recordInterruptAndCancel 强停并可选归档当前绑定会话（归档=removeManaged true，由桥接删除/归档旧会话，并写入 session_discarded 审计事件）。
 func (s *Server) recordInterruptAndCancel(ctx context.Context, task *model.Task, reason string, removeManaged bool) {
 	if task == nil || strings.TrimSpace(task.SessionID) == "" {
 		return
 	}
+	oldSessionID := strings.TrimSpace(task.SessionID)
 	recorded, seq, err := s.engine.RecordSessionInterrupted(ctx, task.TaskID, reason)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.logger.Printf("record interrupt %s: %v", task.TaskID, err)
 		}
 		recorded, seq = task, task.LastSeq
+	}
+	if removeManaged {
+		_ = s.appendClusterEvent(ctx, task.GroupID, task.TaskID, "session_discarded", map[string]any{
+			"old_session_id":    oldSessionID,
+			"reason":            strings.TrimSpace(reason),
+			"archive_requested": true,
+		}, "architect")
 	}
 	s.publishNewEvents(ctx)
 	s.publishCancelSession(recorded, seq, reason, removeManaged)

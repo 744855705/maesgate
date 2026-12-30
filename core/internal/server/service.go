@@ -384,7 +384,8 @@ func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summar
 	}
 
 	// Stage 1：真实 Managed Git 任务分支存在且能定位执行器 → 派发执行器智能体渐进合入任务组集成分支。
-	executorID := firstNonEmpty(strings.TrimSpace(task.Executor), strings.TrimSpace(task.TargetExecutor), strings.TrimSpace(group.DefaultExecutor))
+	// 优先使用 task.TargetExecutor（对应实时 launcher SSE 通道，如 dsh-web），其次回退 task.Executor 与组默认执行器。
+	executorID := firstNonEmpty(strings.TrimSpace(task.TargetExecutor), strings.TrimSpace(task.Executor), strings.TrimSpace(group.DefaultExecutor))
 	if taskBranchHead != "" && executorID != "" && s.authSvc != nil && s.store != nil {
 		mt, dispErr := s.dispatchTaskIntegrationMerge(ctx, group, task, repoID, taskBranchRef, taskBranchHead, executorID, summary)
 		if dispErr != nil {

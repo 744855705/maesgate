@@ -9,7 +9,7 @@
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
     "task_escalated", "task_cancelled", "wake_session", "launch_session", "cancel_session",
     "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated",
-    "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "executor_question", "question_answered",
+    "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "session_discarded", "executor_question", "question_answered",
     "merge_task_created", "merge_task_dispatched", "merge_task_merged", "merge_task_conflict", "merge_task_failed", "task_branch_deleted"
   ];
   var STATUS_LABELS = {
@@ -3536,6 +3536,10 @@
       } else if (eventType === "session_interrupted") {
         var intReason = String(rawPayload.reason || "已强制停止当前回合");
         msgBody = `<div class="progress-message">⏹ 强制急停：${escapeHtml(intReason)}</div>`;
+      } else if (eventType === "session_discarded") {
+        var discReason = String(rawPayload.reason || "旧会话已废弃并触发归档");
+        var discOld = String(rawPayload.old_session_id || "");
+        msgBody = `<div class="progress-message">🗑 旧会话已废弃并归档：${escapeHtml(discReason)}${discOld ? `（原会话 <code>${escapeHtml(discOld)}</code>）` : ""}</div>`;
       } else if (eventType === "session_nudged" && isInterrupt) {
         msgBody = `<div class="progress-message">⚡ 强制打断并轻推：${escapeHtml(String(rawPayload.message || ""))}</div>`;
       }
