@@ -181,6 +181,7 @@ var schema = []string{
 	display_name   TEXT NOT NULL DEFAULT '',
 	kind           TEXT NOT NULL DEFAULT '',
 	profile        TEXT NOT NULL DEFAULT '',
+	hostname       TEXT NOT NULL DEFAULT '',
 	auto_session   INTEGER NOT NULL DEFAULT 0,
 	steer          INTEGER NOT NULL DEFAULT 0,
 	interrupt      INTEGER NOT NULL DEFAULT 0,
@@ -397,4 +398,5 @@ var columnMigrations = []columnMigration{
 	{table: "executors", column: "git_identity_json", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "executors", column: "helper", ddl: "INTEGER NOT NULL DEFAULT 0"},
 	{table: "executors", column: "profile", ddl: "TEXT NOT NULL DEFAULT ''"},
+	{table: "executors", column: "hostname", ddl: "TEXT NOT NULL DEFAULT ''"},
 }

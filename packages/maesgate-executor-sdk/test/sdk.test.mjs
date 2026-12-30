@@ -254,8 +254,9 @@ test('runtime registers executor first, subscribes with executor_id and exposes 
   const runtime = mountRuntime(t, adapter, { serverUrl: mock.baseUrl, tokenPath });
 
   assert.ok(await waitFor(() => mock.state.live.size === 1 && mock.state.registrations.length >= 1 && mock.state.tasksFetches >= 1));
-  const { git_identity: gitIdentity, ...registered } = mock.state.registrations[0];
+  const { git_identity: gitIdentity, hostname, ...registered } = mock.state.registrations[0];
   assert.equal(typeof gitIdentity?.configured, 'boolean');
+  assert.equal(hostname, os.hostname().trim() || undefined);
   assert.deepEqual(registered, {
     executor_id: 'mock-exec',
     display_name: 'Mock Executor',

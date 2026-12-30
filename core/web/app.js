@@ -52,7 +52,7 @@
     activeTab: "board", issues: [], runtimeByTask: {},
     issueBusy: false, messageBusy: false, nudgeBusy: false, questionBusy: false,
     groupStatusFilter: "active", repoFilter: "", datePreset: "all", dateFrom: "", dateTo: "", groupSearch: "",
-    architectFilter: "", executorFilter: "", executors: [], executorsError: "", executorStatusTab: "online",
+    architectFilter: "", executorFilter: "", executors: [], executorsError: "", executorStatusTab: "online", executorHostFilter: "",
     editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {},
     selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false,
     groupDetailData: null, taskDetailBundle: null, groupDiffData: null, groupMetricsData: null,
@@ -735,11 +735,19 @@
     var executorId = String(record && record.executor_id || "").trim();
     var name = String(record && record.display_name || "").trim();
     var profile = String(record && record.profile || "").trim();
-    var label = name && name !== executorId ? name + " · " + executorId : (name || executorId);
+    var hostname = String(record && record.hostname || "").trim();
+    var includeId = !!(name && name !== executorId);
+    var label = name || executorId;
     if (profile && !executorProfileInfoShown(name, profile)) {
       label = name && name !== executorId
-        ? name + " [profile:" + profile + "] · " + executorId
+        ? name + " [profile:" + profile + "]"
         : label + " [profile:" + profile + "]";
+    }
+    if (hostname) {
+      label = label ? label + " @ " + hostname : hostname;
+    }
+    if (includeId) {
+      label = label ? label + " · " + executorId : executorId;
     }
     return label;
   }
@@ -747,6 +755,16 @@
   function executorOptionLabel(executorId) {
     var record = state.executors.find(function (item) { return String(item.executor_id || "") === executorId; });
     return executorDisplayLabel(record ? record : { executor_id: executorId });
+  }
+
+  function helperExecutorDisplayLabel(executorId) {
+    var id = String(executorId || "").trim();
+    if (!id) { return "—"; }
+    var record = (Array.isArray(state.executors) ? state.executors : []).find(function (item) {
+      return String(item && item.executor_id || "").trim() === id;
+    });
+    var hostname = record ? String(record.hostname || "").trim() : "";
+    return hostname ? id + " @ " + hostname : id;
   }
 
   function renderAssignmentFilters() {
@@ -803,15 +821,28 @@
     var box = byId("executor-strip");
     if (!box) { return; }
     var list = Array.isArray(state.executors) ? state.executors : [];
-    var unauthorizedList = list.filter(function (record) { return isExecutorUnauthorized(record); });
-    var onlineList = list.filter(function (record) { return !isExecutorUnauthorized(record) && String(record && record.status || "") === "online"; });
-    var offlineList = list.filter(function (record) { return !isExecutorUnauthorized(record) && String(record && record.status || "") !== "online"; });
+    var hostnames = sortedUniqueValues(list.map(function (record) { return record && record.hostname; }));
+    if (state.executorHostFilter && hostnames.indexOf(state.executorHostFilter) === -1) {
+      state.executorHostFilter = "";
+    }
+    var hostFilter = state.executorHostFilter;
+    var scopedList = hostFilter
+      ? list.filter(function (record) { return String(record && record.hostname || "").trim() === hostFilter; })
+      : list;
+    var unauthorizedList = scopedList.filter(function (record) { return isExecutorUnauthorized(record); });
+    var onlineList = scopedList.filter(function (record) { return !isExecutorUnauthorized(record) && String(record && record.status || "") === "online"; });
+    var offlineList = scopedList.filter(function (record) { return !isExecutorUnauthorized(record) && String(record && record.status || "") !== "online"; });
     var statusTab = state.executorStatusTab === "offline"
       ? "offline"
       : (state.executorStatusTab === "unauthorized" ? "unauthorized" : "online");
     var visibleList = statusTab === "offline"
       ? offlineList
       : (statusTab === "unauthorized" ? unauthorizedList : onlineList);
+    var hostFilterHtml = hostnames.length
+      ? `<label class="executor-host-filter"><span>来源设备</span><select data-executor-host-filter="1" aria-label="按来源设备筛选"><option value="">全部设备</option>` + hostnames.map(function (hostname) {
+        return `<option value="${escapeHtml(hostname)}"${hostname === hostFilter ? " selected" : ""}>${escapeHtml(hostname)}</option>`;
+      }).join("") + `</select></label>`
+      : "";
     var headHtml = `<div class="executor-strip-head">
       <div>
         <div class="executor-title-row">
@@ -824,7 +855,10 @@
         </div>
         <p class="muted">GET /api/v1/executors · 已注册执行器、鉴权状态、能力标签与当前负载（未授权卡片可直接一键授权）</p>
       </div>
-      <button class="btn btn-ghost btn-sm" type="button" data-executor-refresh="1">刷新执行器</button>
+      <div class="executor-strip-actions">
+        ${hostFilterHtml}
+        <button class="btn btn-ghost btn-sm" type="button" data-executor-refresh="1">刷新执行器</button>
+      </div>
     </div>`;
     var errorHtml = state.executorsError ? `<div class="notice error" role="alert">${escapeHtml(state.executorsError)}</div>` : "";
     var emptyText = statusTab === "offline"
@@ -839,6 +873,10 @@
           var nodeId = String(record.node_id || executorId).trim();
           var displayName = String(record.display_name || "").trim() || executorId || "未命名执行器";
           var profile = String(record.profile || "").trim();
+          var hostname = String(record.hostname || "").trim();
+          var hostBadge = hostname
+            ? `<span class="executor-host-badge" data-executor-hostname="${escapeHtml(hostname)}" title="来源设备：${escapeHtml(hostname)}">🖥️ ${escapeHtml(hostname)}</span>`
+            : `<span class="executor-host-badge is-unknown" data-executor-hostname="" title="执行器未上报来源设备">🖥️ 未知设备</span>`;
           var authStatus = String(record.auth_status || "authorized").trim().toLowerCase();
           var unauthorized = isExecutorUnauthorized(record);
           var online = String(record.status || "") === "online";
@@ -867,6 +905,7 @@
                 <strong>${escapeHtml(displayName)}</strong>
                 <code>${escapeHtml(executorId || "—")}</code>
                 ${profile ? `<span class="executor-profile-badge" data-executor-profile="${escapeHtml(profile)}">profile: ${escapeHtml(profile)}</span>` : ""}
+                ${hostBadge}
               </div>
               <span class="executor-status-badge ${badgeClass}">${badgeLabel}</span>
             </div>
@@ -900,7 +939,8 @@
     var dots = onlineList.slice(0, 8).map(function (record) {
       var name = String(record.display_name || record.executor_id || "执行器");
       var executorId = String(record.executor_id || "");
-      return `<span class="executor-dot is-online" title="${escapeHtml(name)}${executorId ? " · " + escapeHtml(executorId) : ""}" aria-hidden="true"></span>`;
+      var hostname = String(record.hostname || "").trim();
+      return `<span class="executor-dot is-online" title="${escapeHtml(name)}${executorId ? " · " + escapeHtml(executorId) : ""}${hostname ? " @ " + escapeHtml(hostname) : ""}" aria-hidden="true"></span>`;
     }).join("");
     if (onlineList.length > 8) {
       dots += `<span class="executor-dot-more" aria-hidden="true">+${escapeHtml(onlineList.length - 8)}</span>`;
@@ -1099,7 +1139,7 @@
         <button type="button" class="btn btn-ghost btn-sm" data-helper-run-open="${escapeHtml(runId)}">打开复核</button>
       </div>
       <div class="helper-run-meta">
-        <span>执行器 <strong>${escapeHtml(record.executor_id || "—")}</strong></span>
+        <span>执行器 <strong>${escapeHtml(helperExecutorDisplayLabel(record.executor_id))}</strong></span>
         <span>模型 <strong>${escapeHtml(record.model_id || "—")}</strong></span>
         <span>推理强度 <strong>${escapeHtml(record.reasoning_effort || "—")}</strong></span>
         <span>耗时 <strong>${escapeHtml(formatHelperElapsed(record.elapsed_ms))}</strong></span>
@@ -1400,7 +1440,7 @@
     if (record.workspace_mutated) {
       parts.push(`<span class="helper-tag helper-mutated-badge" title="workspace_mutated">⚠ 工作区被污染（workspace_mutated）</span>`);
     }
-    parts.push(`<span class="helper-meta-item">执行器 <strong>${escapeHtml(record.executor_id || "—")}</strong></span>`);
+    parts.push(`<span class="helper-meta-item">执行器 <strong>${escapeHtml(helperExecutorDisplayLabel(record.executor_id))}</strong></span>`);
     parts.push(`<span class="helper-meta-item">模型 <strong>${escapeHtml(record.model_id || "—")}</strong>${record.provider ? " · " + escapeHtml(record.provider) : ""}</span>`);
     parts.push(`<span class="helper-meta-item">推理强度 <strong>${escapeHtml(record.reasoning_effort || "—")}</strong></span>`);
     parts.push(`<span class="helper-meta-item">耗时 <strong>${escapeHtml(formatHelperElapsed(record.elapsed_ms))}</strong></span>`);
@@ -4190,6 +4230,12 @@
       var btn = event.target.closest("button[data-executor-refresh]");
       if (!btn) { return; }
       void loadBoard();
+    });
+    byId("executor-strip").addEventListener("change", function (event) {
+      var hostSelect = event.target.closest("select[data-executor-host-filter]");
+      if (!hostSelect) { return; }
+      state.executorHostFilter = hostSelect.value || "";
+      renderExecutorStrip();
     });
     byId("group-status-filter").addEventListener("click", function (event) {
       var btn = event.target.closest("button[data-group-status]");

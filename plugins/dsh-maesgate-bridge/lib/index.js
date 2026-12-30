@@ -1264,6 +1264,7 @@ const __maesgateSdk = (() => {
       };
       if (helperExecutor) capabilities.helper = true;
       const profile = readString(adapter.profile);
+      const hostname = String(os.hostname() || '').trim();
       const regPayload = {
         executor_id: adapter.id,
         display_name: adapter.displayName,
@@ -1272,6 +1273,9 @@ const __maesgateSdk = (() => {
       };
       if (profile) {
         regPayload.profile = profile;
+      }
+      if (hostname) {
+        regPayload.hostname = hostname;
       }
       if (models.length > 0) {
         regPayload.models = models;
