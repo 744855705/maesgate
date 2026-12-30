@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -282,9 +283,18 @@ func TestSettingsPageHasNoExternalReferences(t *testing.T) {
 		t.Fatalf("read index: %v", err)
 	}
 	html := string(raw)
-	for _, forbidden := range []string{"http://", "https://", "//cdn", "<script src=", "<link ", "@import"} {
+	for _, forbidden := range []string{"http://", "https://", "//cdn", "@import"} {
 		if strings.Contains(html, forbidden) {
 			t.Fatalf("settings page must not reference external assets, found %q", forbidden)
+		}
+	}
+	refs := extractLocalAssetRefs(html)
+	if len(refs) == 0 {
+		t.Fatal("settings page must reference local static assets")
+	}
+	for _, ref := range refs {
+		if !strings.HasPrefix(ref, "/") && !strings.HasPrefix(ref, "data:") {
+			t.Fatalf("settings page must only reference local assets, found %q", ref)
 		}
 	}
 	for _, required := range []string{"Hub 绑定", "本机身份", "等待一键授权", "粘贴配对码", "测试连接", "解绑"} {
@@ -294,6 +304,156 @@ func TestSettingsPageHasNoExternalReferences(t *testing.T) {
 	}
 	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") {
 		t.Fatalf("CSP header missing loopback-only default-src: %q", csp)
+	}
+}
+
+func extractLocalAssetRefs(html string) []string {
+	re := regexp.MustCompile(`(?:src|href)="([^"]+)"`)
+	seen := map[string]bool{}
+	refs := []string{}
+	for _, match := range re.FindAllStringSubmatch(html, -1) {
+		ref := match[1]
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
+func TestSettingsStaticModulesAndThemeControls(t *testing.T) {
+	_, baseURL := newTestUI(t)
+	code, headers, raw := rawCall(t, http.MethodGet, baseURL+"/", nil)
+	if code != http.StatusOK {
+		t.Fatalf("index status = %d", code)
+	}
+	if csp := headers.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") {
+		t.Fatalf("index CSP missing loopback-only default-src: %q", csp)
+	}
+	index := string(raw)
+
+	for _, marker := range []string{
+		`id="agentui-shell"`,
+		`id="theme-select"`,
+		`id="color-mode-switch"`,
+		`data-color-mode-option="light"`,
+		`data-color-mode-option="dark"`,
+		`data-color-mode-option="system"`,
+		`src="/sdk/theme-manager.js"`,
+		`href="/themes/base.css"`,
+		`src="/static/app.js"`,
+		`href="/static/app.css"`,
+	} {
+		if !strings.Contains(index, marker) {
+			t.Fatalf("index missing theme marker %q", marker)
+		}
+	}
+
+	for _, marker := range []string{
+		`data-section="executors"`,
+		`data-section="hubs"`,
+		`data-section="workspace"`,
+		`data-section="git"`,
+		`data-section="hosts"`,
+		`data-section-panel="executors"`,
+		`data-section-panel="hubs"`,
+		`data-section-panel="workspace"`,
+		`data-section-panel="git"`,
+		`data-section-panel="hosts"`,
+		`id="identity-list"`,
+		`id="hub-executors"`,
+		`id="register-agent-form"`,
+		`id="add-hub-form"`,
+		`data-workspace-action="inspect"`,
+		`data-workspace-action="init"`,
+		`data-workspace-action="sync"`,
+		`data-workspace-action="preflight"`,
+		`data-git-action="list"`,
+		`data-git-action="clean"`,
+		`data-git-action="branch-delete"`,
+		`id="hosts-refresh"`,
+		`id="hosts-result"`,
+	} {
+		if !strings.Contains(index, marker) {
+			t.Fatalf("index missing operation mount point %q", marker)
+		}
+	}
+
+	assets := map[string]string{}
+	for _, ref := range extractLocalAssetRefs(index) {
+		if !strings.HasPrefix(ref, "/") {
+			continue
+		}
+		status, assetHeaders, body := rawCall(t, http.MethodGet, baseURL+ref, nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET %s status = %d body=%s", ref, status, body)
+		}
+		if assetHeaders.Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET %s cache-control = %q", ref, assetHeaders.Get("Cache-Control"))
+		}
+		if len(body) == 0 {
+			t.Fatalf("GET %s body is empty", ref)
+		}
+		switch {
+		case strings.HasSuffix(ref, ".css"):
+			if !strings.Contains(assetHeaders.Get("Content-Type"), "text/css") {
+				t.Fatalf("GET %s content-type = %q, want text/css", ref, assetHeaders.Get("Content-Type"))
+			}
+		case strings.HasSuffix(ref, ".js"):
+			if !strings.Contains(assetHeaders.Get("Content-Type"), "text/javascript") {
+				t.Fatalf("GET %s content-type = %q, want text/javascript", ref, assetHeaders.Get("Content-Type"))
+			}
+		}
+		assets[ref] = string(body)
+	}
+	for _, want := range []string{
+		"/static/app.js", "/static/app.css",
+		"/static/modules/api.js", "/static/modules/dom.js", "/static/modules/theme.js",
+		"/static/modules/overview.js", "/static/modules/hubs.js", "/static/modules/workspace.js",
+		"/static/modules/gitops.js", "/static/modules/hosts.js",
+	} {
+		if _, ok := assets[want]; !ok {
+			t.Fatalf("index does not reference split asset %s", want)
+		}
+	}
+
+	all := index
+	for _, content := range assets {
+		all += "\n" + content
+	}
+	for _, forbidden := range []string{"http://", "https://", "//cdn", "@import", "eval(", "new Function", "console.", "innerHTML"} {
+		if strings.Contains(all, forbidden) {
+			t.Fatalf("static assets must be offline and safe, found %q", forbidden)
+		}
+	}
+	for _, marker := range []string{"MaesGateThemeManager", "mg-theme", "mg-color-mode", "data-theme", "data-color-mode"} {
+		if !strings.Contains(all, marker) {
+			t.Fatalf("static assets missing theme marker %q", marker)
+		}
+	}
+	for _, endpoint := range []string{
+		"/api/v1/overview", "/api/v1/connections", "/api/v1/agents", "/api/v1/hubs",
+		"/api/v1/workspace/inspect", "/api/v1/workspace/init", "/api/v1/workspace/sync", "/api/v1/workspace/preflight",
+		"/api/v1/git/worktrees", "/api/v1/git/worktrees/clean", "/api/v1/git/branches/delete", "/api/v1/hosts",
+	} {
+		if !strings.Contains(all, endpoint) {
+			t.Fatalf("static assets missing API endpoint %q", endpoint)
+		}
+	}
+
+	css := assets["/static/app.css"]
+	if css == "" {
+		t.Fatal("app.css is empty")
+	}
+	colorLiteral := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
+	if colorLiteral.MatchString(css) {
+		t.Fatalf("app.css must use semantic CSS variables only, found hardcoded color %q", colorLiteral.FindString(css))
+	}
+	for _, forbidden := range []string{"rgb(", "rgba(", "hsl(", "hsla("} {
+		if strings.Contains(css, forbidden) {
+			t.Fatalf("app.css must not hardcode colors, found %q", forbidden)
+		}
 	}
 }
 
