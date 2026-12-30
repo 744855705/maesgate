@@ -106,6 +106,11 @@ func (s *Server) handleUIEvents(w http.ResponseWriter, r *http.Request) {
 // 断线重连后自动补推尚未建会话的 ready 任务，保证 DSH 重启期间的窗口不丢。
 func (s *Server) handleLauncherEvents(w http.ResponseWriter, r *http.Request) {
 	executorID := strings.TrimSpace(r.URL.Query().Get("executor_id"))
+	if p, ok := principalOf(r); ok && p.isExecutorNode() && !p.matchesExecutor(executorID) {
+		// 执行器节点只能订阅自身 executor_id 的通道，禁止跨执行器订阅或伪造他人在线。
+		writeFlatError(w, http.StatusForbidden, "executor_mismatch", "executor_id does not match authenticated executor identity")
+		return
+	}
 	subscription, err := s.launcher.Subscribe(r.Context(), executorID)
 	if err != nil {
 		s.writeErr(w, err)
