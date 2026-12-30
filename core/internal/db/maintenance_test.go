@@ -233,3 +233,59 @@ func TestPruneOldDataNoRowsDoesNotFail(t *testing.T) {
 		t.Fatal("non-positive OlderThan must be rejected")
 	}
 }
+
+// TestPruneOldDataRemovesExpiredAndRevokedAuthSessions 覆盖 P2-11：清理逻辑接入过期/吊销会话裁剪。
+func TestPruneOldDataRemovesExpiredAndRevokedAuthSessions(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	base := now.Add(-48 * time.Hour).Format(time.RFC3339Nano)
+	seed := func(id, expiresAt string) {
+		t.Helper()
+		if err := store.CreateAuthSession(ctx, AuthSession{
+			SessionID:  id,
+			AdminID:    "admin",
+			CSRFToken:  "csrf-" + id,
+			CreatedAt:  base,
+			ExpiresAt:  expiresAt,
+			LastSeenAt: base,
+			TTLSeconds: 3600,
+		}); err != nil {
+			t.Fatalf("seed auth session %s: %v", id, err)
+		}
+	}
+	seed("s-expired", now.Add(-time.Hour).Format(time.RFC3339Nano))
+	seed("s-revoked", now.Add(24*time.Hour).Format(time.RFC3339Nano))
+	seed("s-active", now.Add(24*time.Hour).Format(time.RFC3339Nano))
+	if err := store.RevokeAuthSession(ctx, "s-revoked", now.Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("revoke seed session: %v", err)
+	}
+
+	dry, err := store.PruneOldData(ctx, PruneOptions{OlderThan: 24 * time.Hour, DryRun: true})
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if dry.DeletedAuthSessions != 2 {
+		t.Fatalf("dry run DeletedAuthSessions = %d, want 2", dry.DeletedAuthSessions)
+	}
+	if got := countRows(t, store, `SELECT COUNT(*) FROM auth_sessions`); got != 3 {
+		t.Fatalf("dry run must not delete auth_sessions, count=%d", got)
+	}
+
+	report, err := store.PruneOldData(ctx, PruneOptions{OlderThan: 24 * time.Hour})
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if report.DeletedAuthSessions != 2 {
+		t.Fatalf("prune DeletedAuthSessions = %d, want 2", report.DeletedAuthSessions)
+	}
+	if !report.Checkpointed {
+		t.Fatal("deleting auth sessions must trigger WAL checkpoint")
+	}
+	if got := countRows(t, store, `SELECT COUNT(*) FROM auth_sessions WHERE session_id = 's-active'`); got != 1 {
+		t.Fatalf("active auth session must be kept, count=%d", got)
+	}
+	if got := countRows(t, store, `SELECT COUNT(*) FROM auth_sessions WHERE session_id IN ('s-expired','s-revoked')`); got != 0 {
+		t.Fatalf("expired/revoked auth sessions should be deleted, count=%d", got)
+	}
+}

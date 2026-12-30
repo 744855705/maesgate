@@ -39,11 +39,19 @@ func (s *Service) RegisterNodeHello(ctx context.Context, node db.AgentNode) (db.
 		}
 		existingAgent := strings.TrimSpace(existing.AgentID)
 		incomingAgent := strings.TrimSpace(node.AgentID)
-		if existingAgent != "" && incomingAgent != "" && existingAgent != incomingAgent {
-			return db.AgentNode{}, "", fmt.Errorf("%w: node %s agent_id=%s hello_agent_id=%s", ErrNodeIdentityConflict, node.NodeID, existingAgent, incomingAgent)
-		}
-		if existingAgent != "" {
-			node.AgentID = existing.AgentID
+		if existing.Status != "pending" {
+			// 已授权/已吊销节点的 agent_id 永久冻结（哪怕原值为空），重新 hello 不得写入或修改。
+			if incomingAgent != "" && incomingAgent != existingAgent {
+				return db.AgentNode{}, "", fmt.Errorf("%w: node %s agent_id=%s hello_agent_id=%s", ErrNodeIdentityConflict, node.NodeID, existingAgent, incomingAgent)
+			}
+			node.AgentID = existingAgent
+		} else {
+			if existingAgent != "" && incomingAgent != "" && existingAgent != incomingAgent {
+				return db.AgentNode{}, "", fmt.Errorf("%w: node %s agent_id=%s hello_agent_id=%s", ErrNodeIdentityConflict, node.NodeID, existingAgent, incomingAgent)
+			}
+			if existingAgent != "" {
+				node.AgentID = existing.AgentID
+			}
 		}
 		node.Role = existing.Role
 		node.Status = existing.Status
@@ -188,6 +196,10 @@ func (s *Service) ExchangePairingCode(ctx context.Context, plainCode, nodeID str
 	node, err := s.store.GetAgentNode(ctx, targetNodeID)
 	if err != nil {
 		return "", db.NodeCredential{}, err
+	}
+	// 配对码的 role 必须与目标节点 role 一致，防止用低权限/错角色配对码提升或跨角色兑换。
+	if rec.Role != "" && node.Role != rec.Role {
+		return "", db.NodeCredential{}, ErrPairingCodeInvalid
 	}
 	if err := s.store.RevokeNodeCredentials(ctx, node.NodeID, s.now().Format(time.RFC3339Nano)); err != nil {
 		return "", db.NodeCredential{}, err

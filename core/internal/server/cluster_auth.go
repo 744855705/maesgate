@@ -128,15 +128,21 @@ func (p *pendingNodeRegistry) notify(nodeID string, push pendingNodePush) bool {
 
 // adminSession 解析并校验管理会话 Cookie。
 func (s *Server) adminSession(r *http.Request) (db.AuthSession, bool) {
+	sess, _, ok := s.adminSessionWithRenewal(r)
+	return sess, ok
+}
+
+// adminSessionWithRenewal 解析管理会话 Cookie，并返回本次校验是否触发了滑动续期。
+func (s *Server) adminSessionWithRenewal(r *http.Request) (db.AuthSession, bool, bool) {
 	cookie, err := r.Cookie(adminSessionCookie)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		return db.AuthSession{}, false
+		return db.AuthSession{}, false, false
 	}
-	sess, err := s.authSvc.ValidateSession(r.Context(), strings.TrimSpace(cookie.Value))
+	sess, renewed, err := s.authSvc.ValidateSessionWithRenewal(r.Context(), strings.TrimSpace(cookie.Value))
 	if err != nil {
-		return db.AuthSession{}, false
+		return db.AuthSession{}, false, false
 	}
-	return sess, true
+	return sess, renewed, true
 }
 
 // guardAdmin 保护管理员端点：
@@ -157,7 +163,7 @@ func (s *Server) guardAdmin(requireCSRF bool, fn http.HandlerFunc) http.HandlerF
 			fn(w, r.WithContext(withPrincipal(r.Context(), p)))
 			return
 		}
-		sess, ok := s.adminSession(r)
+		sess, renewed, ok := s.adminSessionWithRenewal(r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid admin session")
 			return
@@ -165,6 +171,9 @@ func (s *Server) guardAdmin(requireCSRF bool, fn http.HandlerFunc) http.HandlerF
 		if requireCSRF && !s.authSvc.VerifyCSRF(sess, strings.TrimSpace(r.Header.Get(csrfHeader))) {
 			writeError(w, http.StatusForbidden, "csrf_invalid", "missing or invalid CSRF token")
 			return
+		}
+		if renewed {
+			setAdminSessionCookie(w, sess)
 		}
 		p := authPrincipal{level: roleArchitect, role: RoleArchitect, admin: true}
 		fn(w, r.WithContext(withPrincipal(r.Context(), p)))
@@ -305,13 +314,14 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 // setAdminSessionCookie 写入持久化 Admin Session Cookie（带 Expires + Max-Age，关闭浏览器或刷新页面不丢失登录态，
 // 并在会话活跃时随服务端滑动续期同步刷新浏览器过期时间）。
 func setAdminSessionCookie(w http.ResponseWriter, sess db.AuthSession) {
+	now := time.Now().UTC()
 	exp, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(sess.ExpiresAt))
-	if err != nil || !exp.After(time.Now().UTC()) {
-		exp = time.Now().UTC().Add(clusterauth.DefaultSessionTTL)
+	if err != nil || !exp.After(now) {
+		exp = now.Add(clusterauth.DefaultSessionTTL)
 	}
-	maxAge := int(time.Until(exp).Seconds())
-	if maxAge < 60 {
-		maxAge = int(clusterauth.DefaultSessionTTL.Seconds())
+	maxAge := int(exp.Sub(now).Seconds())
+	if maxAge < 1 {
+		maxAge = 1
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     adminSessionCookie,

@@ -21,11 +21,12 @@ type PruneOptions struct {
 
 // PruneReport 汇总一次清理的统计结果。
 type PruneReport struct {
-	DryRun            bool
-	Cutoff            string
-	DeletedEvents     int64
-	DeletedHelperRuns int64
-	Checkpointed      bool
+	DryRun              bool
+	Cutoff              string
+	DeletedEvents       int64
+	DeletedHelperRuns   int64
+	DeletedAuthSessions int64
+	Checkpointed        bool
 }
 
 // eventsPruneWhere 只清理「归属终态任务组（done/abandoned）或无活跃组」的旧事件：
@@ -133,6 +134,11 @@ func (s *Store) PruneOldData(ctx context.Context, opts PruneOptions) (*PruneRepo
 			"SELECT COUNT(*) FROM helper_runs WHERE "+helperRunsPruneWhere, cutoff).Scan(&report.DeletedHelperRuns); err != nil {
 			return nil, fmt.Errorf("db: count prunable helper runs: %w", err)
 		}
+		prunableSessions, err := s.CountPrunableAuthSessions(ctx, "")
+		if err != nil {
+			return nil, fmt.Errorf("db: count prunable auth sessions: %w", err)
+		}
+		report.DeletedAuthSessions = prunableSessions
 		return report, nil
 	}
 
@@ -160,7 +166,12 @@ func (s *Store) PruneOldData(ctx context.Context, opts PruneOptions) (*PruneRepo
 	if err != nil {
 		return nil, err
 	}
-	if report.DeletedEvents+report.DeletedHelperRuns > 0 {
+	deletedAuthSessions, err := s.PruneExpiredAuthSessions(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("db: prune expired auth sessions: %w", err)
+	}
+	report.DeletedAuthSessions = deletedAuthSessions
+	if report.DeletedEvents+report.DeletedHelperRuns+report.DeletedAuthSessions > 0 {
 		rows, err := s.db.QueryContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
 		if err != nil {
 			return report, fmt.Errorf("db: checkpoint after prune: %w", err)

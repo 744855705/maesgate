@@ -26,6 +26,17 @@ type AuthSession struct {
 	ExpiresAt  string `json:"expires_at"`
 	LastSeenAt string `json:"last_seen_at"`
 	RevokedAt  string `json:"revoked_at,omitempty"`
+	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
+}
+
+// init 把 auth_sessions.ttl_seconds 补列登记进统一迁移清单，
+// 用于持久化会话原始 TTL，避免滑动续期按时间差反推造成递增漂移。
+func init() {
+	columnMigrations = append(columnMigrations, columnMigration{
+		table:  "auth_sessions",
+		column: "ttl_seconds",
+		ddl:    "INTEGER NOT NULL DEFAULT 0",
+	})
 }
 
 type AgentNode struct {
@@ -198,18 +209,18 @@ func (s *Store) CreateAuthSession(ctx context.Context, sess AuthSession) error {
 		sess.LastSeenAt = sess.CreatedAt
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO auth_sessions (session_id, admin_id, csrf_token, created_at, expires_at, last_seen_at, revoked_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, sess.SessionID, sess.AdminID, sess.CSRFToken, sess.CreatedAt, sess.ExpiresAt, sess.LastSeenAt, sess.RevokedAt)
+		INSERT INTO auth_sessions (session_id, admin_id, csrf_token, created_at, expires_at, last_seen_at, revoked_at, ttl_seconds)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, sess.SessionID, sess.AdminID, sess.CSRFToken, sess.CreatedAt, sess.ExpiresAt, sess.LastSeenAt, sess.RevokedAt, sess.TTLSeconds)
 	return err
 }
 
 func (s *Store) GetAuthSession(ctx context.Context, sessionID string) (AuthSession, error) {
 	var sess AuthSession
 	err := s.db.QueryRowContext(ctx, `
-		SELECT session_id, admin_id, csrf_token, created_at, expires_at, last_seen_at, revoked_at
+		SELECT session_id, admin_id, csrf_token, created_at, expires_at, last_seen_at, revoked_at, ttl_seconds
 		FROM auth_sessions WHERE session_id = ?
-	`, sessionID).Scan(&sess.SessionID, &sess.AdminID, &sess.CSRFToken, &sess.CreatedAt, &sess.ExpiresAt, &sess.LastSeenAt, &sess.RevokedAt)
+	`, sessionID).Scan(&sess.SessionID, &sess.AdminID, &sess.CSRFToken, &sess.CreatedAt, &sess.ExpiresAt, &sess.LastSeenAt, &sess.RevokedAt, &sess.TTLSeconds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AuthSession{}, ErrNotFound
 	}
@@ -239,7 +250,7 @@ func (s *Store) ListActiveAuthSessions(ctx context.Context, now string) ([]AuthS
 		now = nowRFC3339()
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT session_id, admin_id, csrf_token, created_at, expires_at, last_seen_at, revoked_at
+		SELECT session_id, admin_id, csrf_token, created_at, expires_at, last_seen_at, revoked_at, ttl_seconds
 		FROM auth_sessions
 		WHERE revoked_at = '' AND expires_at > ?
 		ORDER BY created_at DESC
@@ -251,7 +262,7 @@ func (s *Store) ListActiveAuthSessions(ctx context.Context, now string) ([]AuthS
 	var out []AuthSession
 	for rows.Next() {
 		var sess AuthSession
-		if err := rows.Scan(&sess.SessionID, &sess.AdminID, &sess.CSRFToken, &sess.CreatedAt, &sess.ExpiresAt, &sess.LastSeenAt, &sess.RevokedAt); err != nil {
+		if err := rows.Scan(&sess.SessionID, &sess.AdminID, &sess.CSRFToken, &sess.CreatedAt, &sess.ExpiresAt, &sess.LastSeenAt, &sess.RevokedAt, &sess.TTLSeconds); err != nil {
 			return nil, err
 		}
 		out = append(out, sess)
@@ -287,6 +298,30 @@ func (s *Store) PruneExpiredAuthSessions(ctx context.Context, now string) (int64
 	return res.RowsAffected()
 }
 
+// CountPrunableAuthSessions 统计已过期或已吊销、可被清理的 auth_sessions 数量。
+func (s *Store) CountPrunableAuthSessions(ctx context.Context, now string) (int64, error) {
+	if now == "" {
+		now = nowRFC3339()
+	}
+	var n int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM auth_sessions WHERE expires_at <= ? OR revoked_at <> ''`, now).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// RevokeAllAuthSessions 吊销全部尚未吊销的 Admin Session。
+func (s *Store) RevokeAllAuthSessions(ctx context.Context, ts string) (int64, error) {
+	if ts == "" {
+		ts = nowRFC3339()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE auth_sessions SET revoked_at = ? WHERE revoked_at = ''`, ts)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // --- agent_nodes ---
 
 func (s *Store) UpsertAgentNode(ctx context.Context, node AgentNode) error {
@@ -314,7 +349,7 @@ func (s *Store) UpsertAgentNode(ctx context.Context, node AgentNode) error {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_id) DO UPDATE SET
 			host_app=excluded.host_app,
-			agent_id=CASE WHEN agent_nodes.agent_id = '' THEN excluded.agent_id ELSE agent_nodes.agent_id END,
+			agent_id=CASE WHEN agent_nodes.agent_id = '' AND agent_nodes.status = 'pending' THEN excluded.agent_id ELSE agent_nodes.agent_id END,
 			hostname=excluded.hostname,
 			agent_cli_version=excluded.agent_cli_version,
 			git_version=excluded.git_version,
