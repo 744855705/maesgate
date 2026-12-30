@@ -22,6 +22,9 @@ func (e *Engine) BeginMerge(ctx context.Context, taskID string) (*model.Task, in
 		if err != nil {
 			return err
 		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
+			return err
+		}
 		if t.Status != model.StatusPendingVerify {
 			return fmt.Errorf("%w: begin merge requires pending_verify, task %s is %s", model.ErrInvalidTransition, taskID, t.Status)
 		}
@@ -197,7 +200,7 @@ func maybeConvergeGroupTerminalTx(ctx context.Context, tx *sql.Tx, groupID, trig
 		}
 		return false, err
 	}
-	if g.Status == model.GroupPendingMerge || g.Status == model.GroupDone || g.Status == model.GroupAbandoned {
+	if g.Status == model.GroupPendingMerge || g.Status == model.GroupFrozen || g.Status == model.GroupDone || g.Status == model.GroupAbandoned {
 		return false, nil
 	}
 	tasks, err := listTasksTx(ctx, tx, groupID, "")
@@ -281,6 +284,9 @@ func maybeConvergeGroupTerminalTx(ctx context.Context, tx *sql.Tx, groupID, trig
 	), "system"); err != nil {
 		return false, err
 	}
+	if err := unfreezeParentGroupTx(ctx, tx, g, "child_abandoned"); err != nil {
+		return false, err
+	}
 	return false, nil
 }
 
@@ -296,6 +302,9 @@ func (e *Engine) ResolveEscalation(ctx context.Context, taskID, action, reason s
 	err := e.mutate(ctx, func(tx *sql.Tx) error {
 		t, err := getTaskTx(ctx, tx, taskID)
 		if err != nil {
+			return err
+		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
 			return err
 		}
 		if t.Status != model.StatusEscalated {
@@ -352,6 +361,9 @@ func (e *Engine) CancelTask(ctx context.Context, taskID, reason string) (*model.
 		if err != nil {
 			return err
 		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
+			return err
+		}
 		if t.Status == model.StatusDone {
 			return fmt.Errorf("%w: task %s is already done", model.ErrInvalidTransition, taskID)
 		}
@@ -378,7 +390,8 @@ func (e *Engine) CancelTask(ctx context.Context, taskID, reason string) (*model.
 	return task, seq, nil
 }
 
-// CompleteGroupMerge 在执行器完成任务组级别合入目标分支后，将任务组从 pending_merge（或 running）推进为 done。
+// CompleteGroupMerge 在执行器完成任务组级别合入目标分支后，将任务组从 pending_merge（或 running）推进为 done，
+// 并在同一事务内将沿 parent_group_id 向上全部已冻结（frozen）的祖先任务组级联收敛为 done。
 func (e *Engine) CompleteGroupMerge(ctx context.Context, groupID, mergeCommit string) (*model.Group, int64, error) {
 	var updated *model.Group
 	var seq int64
@@ -387,20 +400,56 @@ func (e *Engine) CompleteGroupMerge(ctx context.Context, groupID, mergeCommit st
 		if err != nil {
 			return err
 		}
+		if err := ensureGroupNotFrozen(g); err != nil {
+			return err
+		}
 		if g.Status == model.GroupDone {
 			updated = g
 			return nil
 		}
+		now := model.Now()
+		commit := strings.TrimSpace(mergeCommit)
 		g.Status = model.GroupDone
-		g.UpdatedAt = model.Now()
+		g.UpdatedAt = now
 		if err := updateGroupTx(ctx, tx, *g); err != nil {
 			return err
 		}
 		s, err := appendEventTx(ctx, tx, groupID, "", eventGroupDone, eventPayload(
-			"merge_commit", strings.TrimSpace(mergeCommit),
+			"merge_commit", commit,
 		), "executor")
 		if err != nil {
 			return err
+		}
+		// 级联收敛整条串行祖先链（G_root ← ... ← parent ← groupID）。
+		seen := map[string]bool{g.GroupID: true}
+		curParent := strings.TrimSpace(g.ParentGroupID)
+		for curParent != "" {
+			if seen[curParent] {
+				break
+			}
+			seen[curParent] = true
+			anc, aErr := getGroupTx(ctx, tx, curParent)
+			if aErr != nil {
+				if errors.Is(aErr, model.ErrNotFound) {
+					break
+				}
+				return aErr
+			}
+			if anc.Status == model.GroupFrozen || anc.Status == model.GroupPendingMerge {
+				anc.Status = model.GroupDone
+				anc.MergedViaGroupID = groupID
+				anc.UpdatedAt = now
+				if err := updateGroupTx(ctx, tx, *anc); err != nil {
+					return err
+				}
+				if _, err := appendEventTx(ctx, tx, anc.GroupID, "", eventGroupDone, eventPayload(
+					"merge_commit", commit,
+					"merged_via_group_id", groupID,
+				), "executor"); err != nil {
+					return err
+				}
+			}
+			curParent = strings.TrimSpace(anc.ParentGroupID)
 		}
 		updated = g
 		seq = s

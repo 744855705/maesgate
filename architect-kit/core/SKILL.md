@@ -43,6 +43,7 @@ description: MaesGate 2.0 Architect orchestrator skill (pure HTTP API + Managed 
 - **合入目标分支（Managed Git · 硬红线）**：
   - **严禁架构师未经用户指令在本地自行执行 `git merge` 合入主分支！** 架构师与执行器可能不在同一台机器上。
   - 全部子任务终验通过后，任务组自动进入 **`pending_merge`（待合并）** 状态；等待用户在 Web 控制台任务组上点击「合并任务组」或明确授权后，统一通过 `POST /api/v1/groups/{id}/git/merge` 将整组合并任务下发给执行器智能体完成合入与 `.worktrees/` 清理，合入汇报 `merged` 后任务组自动转为 `done`。
+  - **串行链条渐进推进（Stacked Group Chaining）**：若需在用户尚未点击合入主干前基于已有 `pending_merge` 任务组继续渐进推进，建组时传入 `parent_group_id: "<父组ID>"`。服务端会自动把父组 Managed Git 集成分支承接到新组裸仓，同时将父组置为 **`frozen`（完全冻结，禁止任何写/追加/合并操作，严格单链禁止分叉）**；待链尾最新任务组完成 Stage 2 合入目标分支时，整条祖先链将一次性合入并原子级联收敛为 `done`（若子组在 `staged` 时被删除或运行中收敛为 `abandoned`，父组自动解冻回 `pending_merge`）。
 
 ## 4. 故障分级介入
 

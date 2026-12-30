@@ -30,6 +30,9 @@ func (e *Engine) AddTask(ctx context.Context, groupID string, in CreateTaskInput
 		if err != nil {
 			return err
 		}
+		if err := ensureGroupNotFrozen(g); err != nil {
+			return err
+		}
 		if g.Status == model.GroupAbandoned {
 			return fmt.Errorf("%w: group %s is abandoned, cannot append tasks", model.ErrInvalidTransition, groupID)
 		}

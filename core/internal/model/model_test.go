@@ -46,6 +46,7 @@ func TestGroupStatusValues(t *testing.T) {
 		model.GroupStaged:       "staged",
 		model.GroupRunning:      "running",
 		model.GroupPendingMerge: "pending_merge",
+		model.GroupFrozen:       "frozen",
 		model.GroupDone:         "done",
 		model.GroupAbandoned:    "abandoned",
 	} {
@@ -78,15 +79,15 @@ func TestIsActiveDistinguishesOccupiedStates(t *testing.T) {
 	}
 }
 
-// TestSentinelErrorsAreDistinct 7 个哨兵错误必须互不相等，且支持 errors.Is 包裹判定。
+// TestSentinelErrorsAreDistinct 8 个哨兵错误必须互不相等，且支持 errors.Is 包裹判定。
 func TestSentinelErrorsAreDistinct(t *testing.T) {
 	sentinels := []error{
 		model.ErrCycleDetected, model.ErrUnknownDependency, model.ErrInvalidTransition,
 		model.ErrDepsNotSatisfied, model.ErrAlreadyClaimed, model.ErrNotFound,
-		model.ErrDuplicateID,
+		model.ErrDuplicateID, model.ErrGroupFrozen,
 	}
-	if len(sentinels) != 7 {
-		t.Fatalf("expected 7 sentinel errors, got %d", len(sentinels))
+	if len(sentinels) != 8 {
+		t.Fatalf("expected 8 sentinel errors, got %d", len(sentinels))
 	}
 	for i := range sentinels {
 		if sentinels[i] == nil {

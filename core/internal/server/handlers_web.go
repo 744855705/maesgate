@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -289,6 +290,60 @@ func resolveTaskRelations(current *model.Task, allTasks []model.Task) ([]taskLin
 	return upstream, downstream
 }
 
+// groupChainNode 是任务组串行链条（G1 → G2 → G3）上的轻量节点摘要。
+type groupChainNode struct {
+	GroupID          string            `json:"group_id"`
+	Title            string            `json:"title"`
+	Status           model.GroupStatus `json:"status"`
+	ParentGroupID    string            `json:"parent_group_id,omitempty"`
+	TakenOverBy      string            `json:"taken_over_by,omitempty"`
+	MergedViaGroupID string            `json:"merged_via_group_id,omitempty"`
+	Current          bool              `json:"current,omitempty"`
+}
+
+// buildGroupChainView 从当前组向上溯源至根组，并向下追踪接管子链，输出完整串行链条视图。
+func (s *Server) buildGroupChainView(ctx context.Context, current *model.Group) []groupChainNode {
+	if current == nil || s.engine == nil {
+		return []groupChainNode{}
+	}
+	ancestors, err := s.engine.GetGroupChain(ctx, current.GroupID)
+	if err != nil || len(ancestors) == 0 {
+		ancestors = []model.Group{*current}
+	}
+	seen := make(map[string]bool, len(ancestors)+4)
+	out := make([]groupChainNode, 0, len(ancestors)+2)
+	for _, g := range ancestors {
+		seen[g.GroupID] = true
+		out = append(out, groupChainNode{
+			GroupID:          g.GroupID,
+			Title:            g.Title,
+			Status:           g.Status,
+			ParentGroupID:    g.ParentGroupID,
+			TakenOverBy:      g.TakenOverBy,
+			MergedViaGroupID: g.MergedViaGroupID,
+			Current:          g.GroupID == current.GroupID,
+		})
+	}
+	nextID := strings.TrimSpace(current.TakenOverBy)
+	for nextID != "" && !seen[nextID] {
+		seen[nextID] = true
+		child, cErr := s.engine.GetGroup(ctx, nextID)
+		if cErr != nil || child == nil {
+			break
+		}
+		out = append(out, groupChainNode{
+			GroupID:          child.GroupID,
+			Title:            child.Title,
+			Status:           child.Status,
+			ParentGroupID:    child.ParentGroupID,
+			TakenOverBy:      child.TakenOverBy,
+			MergedViaGroupID: child.MergedViaGroupID,
+		})
+		nextID = strings.TrimSpace(child.TakenOverBy)
+	}
+	return out
+}
+
 // handleGroupDetail 返回任务组全页详情所需的全部结构化数据：名称、备注、目的、目标、影响面、原始设计文档、交接单、Git 变更、进度统计与事件流。
 func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -373,10 +428,12 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recovery, _ := s.engine.GetGroupRecovery(ctx, group.GroupID)
+	chain := s.buildGroupChainView(ctx, group)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"group":       group,
 		"tasks":       tasks,
+		"chain":       chain,
 		"task_badges": badges,
 		"stats":       stats,
 		"design_doc":  designDoc,

@@ -36,6 +36,7 @@ description: Single-entry Architect orchestrator for MaesGate 2.0 (pure HTTP API
 5. **Managed Git 合入收口（硬红线）**：
    - **严禁架构师未经用户明确指令在本地自行执行 `git merge` 合入目标分支！**
    - 每个子任务终验通过后，核心自动生成 Stage 1 合并任务，由执行器智能体把该子任务分支合入任务组集成分支 `refs/heads/maesgate/<group_id>/base` 并解锁下游；全部子任务终验通过后，任务组自动进入 **`pending_merge`（待合并）** 状态；等待用户在 Web 控制台任务组卡片/详情页点击「合并任务组」或明确授权后，统一通过 `POST /api/v1/groups/{id}/git/merge` 下发 Stage 2 合并任务，由执行器智能体把集成分支合入目标分支并汇报 `merged`，任务组自动转为 `done`。
+   - **渐进式串行推进（任务组串联）**：若需基于已进入 `pending_merge` 的前序任务组继续推进而无需人工先合入主干，可在建组时传入 `parent_group_id: "<父组ID>"`。服务端会自动承接父组 Managed Git 集成分支并完全冻结父组（`frozen`，严格单链禁止分叉）；后续合并链尾组时，上游已冻结祖先组会一并合入目标分支并级联转为 `done`（子组删除或终止则父组自动解冻）。
 
 ## 3. 故障分级介入
 

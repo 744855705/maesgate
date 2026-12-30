@@ -94,7 +94,7 @@ func (s *Server) ensureTaskWorktree(ctx context.Context, taskID string) (*model.
 	if err != nil {
 		return nil, err
 	}
-	base := strings.TrimSpace(firstNonEmpty(task.EffectiveBaseCommit, group.BaseCommit))
+	base := strings.TrimSpace(firstNonEmpty(s.groupIntegrationTip(ctx, group), task.EffectiveBaseCommit, group.BaseCommit))
 	branch := firstNonEmpty(task.BranchName, s.taskBranch(group, task.TaskID))
 	wtPath := firstNonEmpty(task.WorktreePath, filepath.Join(".worktrees", task.TaskID))
 	if s.groupIsolationMode(group) == model.IsolationNone {
@@ -116,7 +116,7 @@ func (s *Server) ensureDispatchedWorktree(ctx context.Context, group *model.Grou
 	if err != nil {
 		return nil, "", err
 	}
-	base := strings.TrimSpace(firstNonEmpty(task.EffectiveBaseCommit, group.BaseCommit))
+	base := strings.TrimSpace(firstNonEmpty(s.groupIntegrationTip(ctx, group), task.EffectiveBaseCommit, group.BaseCommit))
 	branch := firstNonEmpty(task.BranchName, s.taskBranch(group, task.TaskID))
 	wtPath := firstNonEmpty(task.WorktreePath, filepath.Join(".worktrees", task.TaskID))
 	if s.groupIsolationMode(group) == model.IsolationNone {

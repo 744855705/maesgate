@@ -27,6 +27,9 @@ var (
 
 	// ErrDuplicateID 表示 TaskID 或 GroupID 已存在。
 	ErrDuplicateID = errors.New("maesgate: duplicate id")
+
+	// ErrGroupFrozen 表示任务组已被子任务组接管并完全冻结，禁止任何写或合并操作。
+	ErrGroupFrozen = errors.New("maesgate: group is frozen")
 )
 
 // 审批单裁决取值（Approval.Decision）。

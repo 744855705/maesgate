@@ -48,6 +48,7 @@ const (
 	GroupStaged       GroupStatus = "staged"
 	GroupRunning      GroupStatus = "running"
 	GroupPendingMerge GroupStatus = "pending_merge"
+	GroupFrozen       GroupStatus = "frozen"
 	GroupDone         GroupStatus = "done"
 	GroupAbandoned    GroupStatus = "abandoned"
 )

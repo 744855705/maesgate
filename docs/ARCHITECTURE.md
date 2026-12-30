@@ -147,6 +147,7 @@ stateDiagram-v2
 ## 4. 真并行与 `git worktree` 集成方案
 
 - **两段式集成枝保护主分支**：任务子分支为 `refs/heads/maesgate/<group>/task/<task>`，每个子任务终验通过后由核心自动生成 Stage 1 合并任务，把子任务合入组集成分支 `refs/heads/maesgate/<group>/base` 并解锁下游；全部子任务完成、整组终验通过后任务组进入 `pending_merge`，等待用户在 Web 控制台触发 Stage 2 合并任务，把组集成分支合入目标分支（如 `main`）并清理 `worktrees`，用户的 `main` 分支在 Stage 2 前全程零改动。
+- **串行任务组链条（Stacked Group Chaining）**：当一个任务组进入 `pending_merge` 后，可直接新建子任务组并指定 `parent_group_id` 承接其 Managed Git 集成分支继续渐进推进（服务端裸仓间直接 seed，全程不碰项目远端仓库）。父组被接管后立即进入 `frozen` 完全冻结态（严格单链禁止分叉，禁止任何写/追加/合并操作）；链尾子组完成 Stage 2 合入目标分支时，所有已冻结祖先组随同一次性合入并原子级联收敛为 `done`（若子组在 `staged` 阶段删除或运行中收敛为 `abandoned`，父组自动解冻回 `pending_merge`）。
 - **逐层动态开窗 + 真并行**：所有前置全 `done` 且互不依赖的任务同时切出独立分支与工作树（`<repo>/.worktrees/<TaskID>`，自动加入 `.gitignore`），同时拉起多个同级独立 DSH 对话真并行施工。
 - **安全合并与汇合**：任一任务通过终验后，Go 核心在**单仓库合并互斥锁**内自动提交并合入 `maesgate/G001`、清理其 worktree；一旦下游多依赖任务的全部前置均已合入 `maesgate/G001`，下游自动基于最新 `maesgate/G001` 建 worktree 并动态开窗（天然包含全部上游成果）。若罕见发生合并冲突，自动 `git merge --abort` 保护集成枝并将冲突清单打回 `rework`。
 - **零 Windows 软链依赖、记录不丢失**：`.tasks/` 与 `.dsh/` 任务账本统一落在主仓库根路径（元数据传规范化路径），worktree 销毁后所有交付报告、验收证据与 `.dsh/` 记录 100% 保留。

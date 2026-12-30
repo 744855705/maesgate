@@ -562,6 +562,8 @@ func httpStatusFor(err error) (int, string) {
 		return http.StatusConflict, "already_claimed"
 	case errors.Is(err, model.ErrDuplicateID):
 		return http.StatusConflict, "duplicate_id"
+	case errors.Is(err, model.ErrGroupFrozen):
+		return http.StatusConflict, "group_frozen"
 	case errors.Is(err, model.ErrDepsNotSatisfied):
 		return http.StatusConflict, "deps_not_satisfied"
 	case errors.Is(err, model.ErrCycleDetected):

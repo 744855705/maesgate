@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/744855705/maesgate/core/internal/dag"
 	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/gitwt"
+	"github.com/744855705/maesgate/core/internal/mgit"
 	"github.com/744855705/maesgate/core/internal/model"
 	"github.com/744855705/maesgate/core/internal/notify"
 )
@@ -42,6 +44,7 @@ type createGroupRequest struct {
 	IsolationMode  string              `json:"isolation_mode"`
 	MaxTokens      int64               `json:"max_tokens"`
 	MaxDurationSec int64               `json:"max_duration_sec"`
+	ParentGroupID  string              `json:"parent_group_id"`
 	Tasks          []createTaskRequest `json:"tasks"`
 }
 
@@ -93,10 +96,6 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.RepoPath) == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "repo_path is required")
-		return
-	}
 	if len(req.Tasks) == 0 {
 		writeError(w, http.StatusBadRequest, "bad_request", "tasks must not be empty")
 		return
@@ -104,6 +103,50 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID := strings.TrimSpace(req.GroupID)
 	caller := s.callerArchitect(r)
+	parentGroupID := strings.TrimSpace(req.ParentGroupID)
+	if parentGroupID != "" {
+		parentGroup, err := s.engine.GetGroup(ctx, parentGroupID)
+		if err != nil {
+			s.writeErr(w, err)
+			return
+		}
+		if caller != "" && !s.authorizer.CanAccessGroup(caller, parentGroup) {
+			writeArchitectMismatch(w, parentGroup.GroupID)
+			return
+		}
+		if parentGroup.Status == model.GroupFrozen {
+			s.writeErr(w, groupFrozenErr(parentGroup))
+			return
+		}
+		if parentGroup.Status != model.GroupPendingMerge {
+			writeError(w, http.StatusConflict, "parent_not_pending_merge",
+				"parent group "+parentGroup.GroupID+" is "+string(parentGroup.Status)+", only pending_merge groups can be taken over")
+			return
+		}
+		if s.store != nil {
+			if mts, mErr := s.store.ListMergeTasksByGroup(ctx, parentGroup.GroupID); mErr == nil {
+				for _, mt := range mts {
+					if mergeTaskActive(mt.Status) {
+						writeError(w, http.StatusConflict, "parent_merge_in_progress",
+							"parent group "+parentGroup.GroupID+" has an active merge task "+mt.MergeTaskID)
+						return
+					}
+				}
+			}
+		}
+		if strings.TrimSpace(req.RepoPath) == "" {
+			req.RepoPath = parentGroup.RepoPath
+		}
+		if tip := s.groupIntegrationTip(ctx, parentGroup); tip != "" {
+			req.BaseCommit = tip
+		} else if strings.TrimSpace(req.BaseCommit) == "" {
+			req.BaseCommit = parentGroup.BaseCommit
+		}
+	}
+	if strings.TrimSpace(req.RepoPath) == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "repo_path is required")
+		return
+	}
 	ownerArchitect := s.authorizer.NormalizeID(req.OwnerArchitect)
 	if caller != "" {
 		if ownerArchitect != "" && ownerArchitect != caller {
@@ -144,6 +187,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		IsolationMode:          isolationMode,
 		MaxTokens:              req.MaxTokens,
 		MaxDurationSec:         req.MaxDurationSec,
+		ParentGroupID:          parentGroupID,
 		Tasks:                  make([]dag.CreateTaskInput, 0, len(req.Tasks)),
 	}
 	for _, task := range req.Tasks {
@@ -171,6 +215,18 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	if group.ParentGroupID != "" {
+		seededTip, seedErr := s.seedChildGroupFromParent(ctx, group.ParentGroupID, group.GroupID)
+		if seedErr != nil {
+			_ = s.engine.DeleteStagedGroup(ctx, group.GroupID)
+			s.publishNewEvents(ctx)
+			writeError(w, http.StatusInternalServerError, "seed_parent_branch_failed", seedErr.Error())
+			return
+		}
+		if seededTip != "" {
+			integrationHead = seededTip
+		}
+	}
 	s.publishNewEvents(ctx)
 	var heldTasks []model.Task
 	for _, t := range tasks {
@@ -185,9 +241,41 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		"ok":                 true,
 		"group":              group,
 		"tasks":              tasks,
+		"parent_group_id":    group.ParentGroupID,
 		"integration_branch": group.IntegrationBranch,
 		"integration_head":   integrationHead,
 	})
+}
+
+// groupFrozenErr 构造统一的冻结错误，交由 writeErr 映射为 409 group_frozen。
+func groupFrozenErr(g *model.Group) error {
+	if g == nil {
+		return model.ErrGroupFrozen
+	}
+	if by := strings.TrimSpace(g.TakenOverBy); by != "" {
+		return fmt.Errorf("%w: group %s is frozen and taken over by %s", model.ErrGroupFrozen, g.GroupID, by)
+	}
+	return fmt.Errorf("%w: group %s is frozen", model.ErrGroupFrozen, g.GroupID)
+}
+
+// seedChildGroupFromParent 将父任务组的 Managed Git 集成分支承接到子任务组裸仓。
+// 若父组尚未初始化 Managed Git 裸仓或集成分支（如纯控制面无 Git 场景），平滑返回空串。
+func (s *Server) seedChildGroupFromParent(ctx context.Context, parentGroupID, childGroupID string) (string, error) {
+	if s.mgitStore == nil || strings.TrimSpace(parentGroupID) == "" || strings.TrimSpace(childGroupID) == "" {
+		return "", nil
+	}
+	srcRepoID := managedRepoID("", parentGroupID)
+	dstRepoID := managedRepoID("", childGroupID)
+	srcRef := normalizeBranchRef(mgit.GroupBaseRef(parentGroupID))
+	dstRef := normalizeBranchRef(mgit.GroupBaseRef(childGroupID))
+	tip, err := s.mgitStore.SeedBranchFromRepo(ctx, srcRepoID, srcRef, dstRepoID, dstRef)
+	if err != nil {
+		if errors.Is(err, mgit.ErrRepoNotFound) || errors.Is(err, mgit.ErrRefNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	return tip, nil
 }
 
 // handleListGroups 列出任务组；支持 ?repo= / ?repo_path= / ?status= / ?architect= / ?executor= 过滤。
@@ -283,10 +371,12 @@ func (s *Server) handleGetGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groupRecovery, _ := s.engine.GetGroupRecovery(r.Context(), group.GroupID)
+	chain := s.buildGroupChainView(ctx, group)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"group":    group,
 		"tasks":    tasks,
+		"chain":    chain,
 		"recovery": groupRecovery,
 	})
 }
@@ -467,9 +557,25 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	if pre.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(pre))
+		return
+	}
 	if pre.Status != model.GroupStaged {
 		s.writeErr(w, model.ErrInvalidTransition)
 		return
+	}
+	baseOverride := strings.TrimSpace(req.BaseCommit)
+	if pre.ParentGroupID != "" {
+		// 串行子组启动前幂等确认父组集成分支已承接到子组裸仓，锁定其 tip 作为基线。
+		seededTip, seedErr := s.seedChildGroupFromParent(ctx, pre.ParentGroupID, pre.GroupID)
+		if seedErr != nil {
+			writeError(w, http.StatusInternalServerError, "seed_parent_branch_failed", seedErr.Error())
+			return
+		}
+		if seededTip != "" {
+			baseOverride = seededTip
+		}
 	}
 	startExecutor := firstNonEmpty(strings.TrimSpace(req.Executor), strings.TrimSpace(req.DefaultExecutor), strings.TrimSpace(pre.DefaultExecutor))
 	startModel := firstNonEmpty(strings.TrimSpace(req.Model), strings.TrimSpace(req.DefaultModel), strings.TrimSpace(pre.DefaultModel))
@@ -502,7 +608,6 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 		s.setGroupGitOverride(groupID, gitOverride)
 	}
 
-	baseOverride := strings.TrimSpace(req.BaseCommit)
 	ready, err := s.engine.StartGroupWithOptions(ctx, groupID, dag.StartGroupOptions{
 		BaseCommit:             baseOverride,
 		DefaultExecutor:        startExecutor,
@@ -1147,6 +1252,10 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 	task, err := s.engine.GetTask(r.Context(), taskID)
 	if err != nil {
 		s.writeErr(w, err)
+		return
+	}
+	if grp, gErr := s.engine.GetGroup(r.Context(), task.GroupID); gErr == nil && grp.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(grp))
 		return
 	}
 	if strings.TrimSpace(task.SessionID) == "" {

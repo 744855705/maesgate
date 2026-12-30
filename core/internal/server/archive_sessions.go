@@ -230,6 +230,10 @@ func (s *Server) handleGroupSessions(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
+		return
+	}
 	items, err := s.collectGroupSessions(ctx, group)
 	if err != nil {
 		s.writeErr(w, err)
@@ -296,6 +300,10 @@ func (s *Server) handleArchiveGroupSessions(w http.ResponseWriter, r *http.Reque
 		s.writeErr(w, err)
 		return
 	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
+		return
+	}
 	items, err := s.collectGroupSessions(ctx, group)
 	if err != nil {
 		s.writeErr(w, err)
@@ -343,6 +351,10 @@ func (s *Server) handleArchiveTaskSession(w http.ResponseWriter, r *http.Request
 	group, err := s.engine.GetGroup(ctx, task.GroupID)
 	if err != nil {
 		s.writeErr(w, err)
+		return
+	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
 		return
 	}
 	allItems, err := s.collectGroupSessions(ctx, group)

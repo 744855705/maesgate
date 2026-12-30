@@ -284,11 +284,12 @@ func (s *Server) getTaskTool() tool {
 func (s *Server) createGroupTool() tool {
 	return tool{
 		Name:        "create_group",
-		Description: "注册一个 staged 任务组并建立集成枝 maesgate/<GroupID>（主分支零改动）。",
+		Description: "注册一个 staged 任务组并建立集成枝 maesgate/<GroupID>（主分支零改动）；支持指定 parent_group_id 串联处于 pending_merge 的父任务组（自动冻结父组并承接其集成分支代码）。",
 		InputSchema: jsonObject(map[string]any{
 			"group_id":           strProp("任务组 ID，例如 G001"),
-			"repo_path":          strProp("仓库绝对路径"),
-			"base_commit":        strProp("基准提交（短哈希或分支名）"),
+			"repo_path":          strProp("仓库绝对路径（指定 parent_group_id 时可省略并自动继承父组）"),
+			"base_commit":        strProp("基准提交（短哈希或分支名；指定 parent_group_id 时自动锚定父组集成分支 tip）"),
+			"parent_group_id":    strProp("可选：处于 pending_merge 的父任务组 ID，建立严格单链、冻结父组并接管其合并权"),
 			"title":              strProp("任务组标题"),
 			"integration_branch":       strProp("可选：集成枝名，默认 maesgate/<GroupID>"),
 			"default_executor":         strProp("可选：组级默认目标执行器 ID（仅暂存时留空）"),
@@ -313,12 +314,13 @@ func (s *Server) createGroupTool() tool {
 					"required": []string{"task_id"},
 				},
 			},
-		}, "repo_path", "tasks"),
+		}, "tasks"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
 				GroupID                string `json:"group_id"`
 				RepoPath               string `json:"repo_path"`
 				BaseCommit             string `json:"base_commit"`
+				ParentGroupID          string `json:"parent_group_id"`
 				Title                  string `json:"title"`
 				IntegrationBranch      string `json:"integration_branch"`
 				DefaultExecutor        string `json:"default_executor"`
@@ -339,8 +341,10 @@ func (s *Server) createGroupTool() tool {
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
 			}
-			if err := s.requiredString("repo_path", in.RepoPath); err != nil {
-				return nil, err
+			if strings.TrimSpace(in.ParentGroupID) == "" {
+				if err := s.requiredString("repo_path", in.RepoPath); err != nil {
+					return nil, err
+				}
 			}
 			if len(in.Tasks) == 0 {
 				return nil, fmt.Errorf("tasks must not be empty")

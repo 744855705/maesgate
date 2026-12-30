@@ -43,6 +43,9 @@ func (e *Engine) AddIssue(ctx context.Context, taskID, source, severity, locatio
 		if err != nil {
 			return err
 		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
+			return err
+		}
 		nextID, err := nextIssueIDTx(ctx, tx, taskID)
 		if err != nil {
 			return err
@@ -101,6 +104,9 @@ func (e *Engine) UpdateIssue(ctx context.Context, taskID, issueID, status, resol
 	err := e.mutate(ctx, func(tx *sql.Tx) error {
 		t, err := getTaskTx(ctx, tx, taskID)
 		if err != nil {
+			return err
+		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
 			return err
 		}
 		current, err := getIssueTx(ctx, tx, taskID, issueID)

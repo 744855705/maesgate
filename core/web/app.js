@@ -3,7 +3,7 @@
 
   var EVENT_KEYS = ["escalated", "merge_conflict", "group_done", "manual_gate", "task_done", "pending_verify", "rework"];
   var SSE_EVENTS = [
-    "group_created", "group_started", "group_pending_merge", "group_done", "group_abandoned", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
+    "group_created", "group_started", "group_pending_merge", "group_frozen", "group_unfrozen", "group_done", "group_abandoned", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
     "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting", "task_progress",
     "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
@@ -36,7 +36,7 @@
   var boardIssueLimit = 60;
   var boardRuntimeLimit = 60;
   var GROUP_STATUS_LABELS = {
-    staged: "📦 已暂存·待启动", running: "🟢 进行中", pending_merge: "🔀 待合并", done: "✅ 已完成", abandoned: "⛔ 已终止"
+    staged: "📦 已暂存·待启动", running: "🟢 进行中", pending_merge: "🔀 待合并", frozen: "🔒 已冻结·已被接管", done: "✅ 已完成", abandoned: "⛔ 已终止"
   };
   var PAGE_TITLES = {
     board: "任务总览", nodes: "执行器与节点", helper: "Helper 留痕",
@@ -662,6 +662,7 @@
 
   function groupStatusBadgeClass(status) {
     if (status === "done" || status === "abandoned") { return status; }
+    if (status === "frozen") { return "frozen"; }
     if (status === "pending_merge") { return "pending"; }
     if (status === "running") { return "in-progress"; }
     return "staged";
@@ -1531,7 +1532,7 @@
   }
 
   function updateGroupStatusCounts() {
-    var counts = { active: 0, running: 0, pending_merge: 0, staged: 0, done: 0, abandoned: 0, all: 0 };
+    var counts = { active: 0, running: 0, pending_merge: 0, frozen: 0, staged: 0, done: 0, abandoned: 0, all: 0 };
     state.groups.forEach(function (group) {
       if (!matchesGroupBaseFilters(group, false)) { return; }
       var st = String(group.status || "staged");
@@ -1544,10 +1545,11 @@
         counts.active += 1;
         if (st === "running") { counts.running += 1; }
         else if (st === "pending_merge") { counts.pending_merge += 1; }
+        else if (st === "frozen") { counts.frozen += 1; }
         else { counts.staged += 1; }
       }
     });
-    ["active", "running", "pending_merge", "staged", "done", "abandoned", "all"].forEach(function (key) {
+    ["active", "running", "pending_merge", "frozen", "staged", "done", "abandoned", "all"].forEach(function (key) {
       var el = byId("gcount-" + key);
       if (el) { el.textContent = String(counts[key]); }
     });
@@ -1568,10 +1570,44 @@
       });
       return hasUrgent ? 0 : 1;
     }
+    if (st === "pending_merge") { return 1; }
     if (st === "staged") { return 2; }
-    if (st === "done") { return 3; }
-    if (st === "abandoned") { return 4; }
-    return 3;
+    if (st === "frozen") { return 3; }
+    if (st === "done") { return 4; }
+    if (st === "abandoned") { return 5; }
+    return 4;
+  }
+
+  function groupAncestorChainIds(groupId) {
+    var byIdMap = {};
+    state.groups.forEach(function (g) { byIdMap[g.group_id] = g; });
+    var ids = [];
+    var seen = {};
+    var cur = String(groupId || "").trim();
+    while (cur && !seen[cur]) {
+      seen[cur] = true;
+      ids.unshift(cur);
+      var node = byIdMap[cur];
+      cur = node && node.parent_group_id ? String(node.parent_group_id).trim() : "";
+    }
+    return ids;
+  }
+
+  function renderGroupChainMetaHtml(group) {
+    var parts = [];
+    var parentId = String(group && group.parent_group_id || "").trim();
+    var takenOverBy = String(group && group.taken_over_by || "").trim();
+    var mergedVia = String(group && group.merged_via_group_id || "").trim();
+    if (parentId) {
+      parts.push(`<span class="group-chain-chip">🔗 继承自 <button class="link-btn" type="button" data-open-group="${escapeHtml(parentId)}">${escapeHtml(parentId)}</button></span>`);
+    }
+    if (String(group && group.status || "") === "frozen" && takenOverBy) {
+      parts.push(`<span class="group-chain-chip chip-frozen">🔒 已冻结 · 由 <button class="link-btn" type="button" data-open-group="${escapeHtml(takenOverBy)}">${escapeHtml(takenOverBy)}</button> 接管合并</span>`);
+    }
+    if (String(group && group.status || "") === "done" && mergedVia) {
+      parts.push(`<span class="group-chain-chip chip-ok">✅ 随 <button class="link-btn" type="button" data-open-group="${escapeHtml(mergedVia)}">${escapeHtml(mergedVia)}</button> 一并合入</span>`);
+    }
+    return parts.length ? `<div class="group-chain-strip">${parts.join("")}</div>` : "";
   }
 
   function visibleGroups() {
@@ -1762,27 +1798,29 @@
     var mode = String(group.dispatch_mode || "gated");
     var status = String(group.status || "staged");
     var readyCount = dispatchableTasks(group.group_id).length;
+    var isFrozen = status === "frozen";
     var recovery = recoveryForGroup(group.group_id);
-    var needsIntervention = groupNeedsIntervention(group.group_id);
+    var needsIntervention = !isFrozen && groupNeedsIntervention(group.group_id);
     var interventionTaskId = groupInterventionTaskId(group.group_id);
     var interventionBadge = needsIntervention ? `<span class="intervention-badge">⚠ 需要介入</span>` : "";
     var interventionButton = needsIntervention && interventionTaskId
       ? `<button class="btn btn-danger btn-sm" type="button" data-jump-task="${escapeHtml(interventionTaskId)}">去处理介入</button>`
       : "";
     var recoveryStrip = recovery ? recoverySummaryHtml(recovery) : "";
-    var dispatchButton = readyCount > 0
+    var dispatchButton = !isFrozen && readyCount > 0
       ? `<button class="btn btn-primary" type="button" data-dispatch-group="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>`
       : "";
     var mergeButton = status === "pending_merge"
       ? `<button class="btn btn-primary btn-sm" type="button" data-group-git-merge="${escapeHtml(group.group_id)}">🔀 合并任务组</button>`
       : "";
     var hasSessions = tasks.some(function (t) { return !!String(t.session_id || "").trim(); }) || status === "done" || status === "pending_merge";
-    var archiveSessionsButton = hasSessions && status !== "staged"
+    var archiveSessionsButton = !isFrozen && hasSessions && status !== "staged"
       ? `<button class="btn btn-ghost btn-sm" type="button" data-group-archive-sessions="${escapeHtml(group.group_id)}" title="在执行器端归档本任务组关联的对话（任务系统仍保留 session_id 以便按 ID 溯源）">📦 归档对话</button>`
       : "";
     var deleteButton = status === "staged"
       ? `<button class="btn btn-danger btn-sm" type="button" data-delete-group="${escapeHtml(group.group_id)}">删除暂存</button>`
       : "";
+    var chainMetaHtml = renderGroupChainMetaHtml(group);
     // 任务组内子任务进度统计条（直接挂在任务组信息下方，避免在主页面顶部展示全局聚合数字）
     var gStats = { done: 0, running: 0, pending: 0, escalated: 0, held: 0, ready: 0 };
     tasks.forEach(function (t) {
@@ -1802,13 +1840,14 @@
       ${gStats.escalated ? `<span class="group-stat-chip chip-danger">🔴 需人工 ${gStats.escalated}</span>` : ""}
     </div>`;
     var isDone = isTerminalGroupStatus(status);
-    var collapsed = isDone && !state.expandedDoneGroups[group.group_id];
-    var collapseButton = isDone
+    var canCollapse = isDone || isFrozen;
+    var collapsed = canCollapse && !state.expandedDoneGroups[group.group_id];
+    var collapseButton = canCollapse
       ? `<button class="btn btn-ghost btn-sm" type="button" data-toggle-group="${escapeHtml(group.group_id)}">${collapsed ? "展开任务" : "收起任务"}</button>`
       : "";
     var ymd = groupDateYMD(group);
     var notes = String(group.notes || "").trim();
-    var editingNotes = state.editingNotesGroupId === group.group_id;
+    var editingNotes = !isFrozen && state.editingNotesGroupId === group.group_id;
     var notesHtml = editingNotes
       ? `<div class="group-notes-editor" data-notes-editor="${escapeHtml(group.group_id)}">
           <textarea class="notes-textarea" rows="2" data-notes-input="${escapeHtml(group.group_id)}" placeholder="输入给人类查看的备注（留空可清空；标题不可改）">${escapeHtml(group.notes || "")}</textarea>
@@ -1819,7 +1858,7 @@
         </div>`
       : `<div class="group-notes-row">
           <span class="notes-text">${notes ? "📝 " + escapeHtml(notes) : '<span class="muted">📝 暂无备注</span>'}</span>
-          <button class="btn btn-ghost btn-sm" type="button" data-edit-notes="${escapeHtml(group.group_id)}">${notes ? "编辑备注" : "添加备注"}</button>
+          ${isFrozen ? "" : `<button class="btn btn-ghost btn-sm" type="button" data-edit-notes="${escapeHtml(group.group_id)}">${notes ? "编辑备注" : "添加备注"}</button>`}
         </div>`;
     return `<section class="group-card group-status-${escapeHtml(status)}" data-group-id="${escapeHtml(group.group_id)}">
       <header class="group-head">
@@ -1845,6 +1884,7 @@
             <span>集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
             ${group.manifest_path ? `<span>交接单 <code>${escapeHtml(group.manifest_path)}</code></span>` : ""}
           </p>
+          ${chainMetaHtml}
           ${notesHtml}
           ${groupStatsHtml}
         </div>
@@ -1859,6 +1899,7 @@
           ${collapseButton}
         </div>
       </header>
+      ${chainBarHtml}
       ${recoveryStrip}
       ${collapsed ? "" : (edges.length ? `<div class="dag-strip"><span class="dag-label">DAG 依赖</span>${edges.join("")}</div>` : "")}
       ${collapsed ? "" : `<div class="task-grid">${cards || `<div class="empty">该组暂无任务</div>`}</div>`}
@@ -2266,23 +2307,38 @@
     var interventionBadge = needsIntervention ? `<span class="intervention-badge">⚠ 需要介入</span>` : "";
     var recoveryStrip = recovery ? recoverySummaryHtml(recovery) : "";
 
+    var isFrozen = status === "frozen";
+    var chainNodes = Array.isArray(detail.chain) ? detail.chain : [];
     var groupSessions = state.groupSessionsData && state.groupSessionsData.group_id === group.group_id && Array.isArray(state.groupSessionsData.sessions)
       ? state.groupSessionsData.sessions
       : [];
     var groupSessionsTotal = groupSessions.length;
     var groupSessionsArchived = groupSessions.filter(function (item) { return !!item.archived; }).length;
-    var showGroupArchiveBtn = status !== "staged" && (groupSessionsTotal > 0 || tasks.some(function (t) { return !!String(t.session_id || "").trim(); }) || status === "done" || status === "pending_merge");
+    var showGroupArchiveBtn = !isFrozen && status !== "staged" && (groupSessionsTotal > 0 || tasks.some(function (t) { return !!String(t.session_id || "").trim(); }) || status === "done" || status === "pending_merge");
     var groupArchiveLabel = groupSessionsTotal > 0
       ? ("📦 归档执行器对话（" + groupSessionsArchived + "/" + groupSessionsTotal + "）")
       : "📦 归档执行器对话";
+    var takenOverTarget = String(group.taken_over_by || "").trim();
     byId("group-page-crumb").textContent = (group.group_id || "任务组") + " · " + (group.title || "");
-    byId("group-page-actions").innerHTML = `
+    byId("group-page-actions").innerHTML = isFrozen
+      ? (takenOverTarget ? `<button class="btn btn-primary btn-sm" type="button" data-open-group="${escapeHtml(takenOverTarget)}">🔗 前往接管子组 ${escapeHtml(takenOverTarget)}</button>` : `<span class="status-badge status-frozen">🔒 已冻结（只读）</span>`)
+      : `
       ${status === "pending_merge" ? `<button class="btn btn-primary btn-sm" type="button" data-group-git-merge="${escapeHtml(group.group_id)}">🔀 合并任务组</button>` : ""}
       ${showGroupArchiveBtn ? `<button class="btn btn-ghost btn-sm" type="button" data-group-archive-sessions="${escapeHtml(group.group_id)}" title="在执行器端归档本任务组关联的对话，任务系统仍保留 session_id 以便按 ID 检索">${escapeHtml(groupArchiveLabel)}</button>` : ""}
       ${needsIntervention && interventionTaskId ? `<button class="btn btn-danger btn-sm" type="button" data-jump-task="${escapeHtml(interventionTaskId)}">去处理介入</button>` : ""}
       ${readyCount > 0 ? `<button class="btn btn-primary btn-sm" type="button" data-group-page-dispatch="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>` : ""}
       ${status === "staged" ? `<button class="btn btn-danger btn-sm" type="button" data-group-detail-delete="${escapeHtml(group.group_id)}">删除暂存组</button>` : ""}
     `;
+    var chainBarHtml = chainNodes.length > 1
+      ? `<div class="group-chain-bar" aria-label="任务组串行链条"><span class="group-chain-bar-label">🔗 串行链条</span>` +
+        chainNodes.map(function (node) {
+          var label = (node.group_id || "") + (node.status ? " · " + (GROUP_STATUS_LABELS[node.status] || node.status) : "");
+          if (node.current) {
+            return `<span class="group-chain-node current">${escapeHtml(label)}</span>`;
+          }
+          return `<button class="group-chain-node" type="button" data-open-group="${escapeHtml(node.group_id)}">${escapeHtml(label)}</button>`;
+        }).join(`<span class="group-chain-arrow">→</span>`) + `</div>`
+      : renderGroupChainMetaHtml(group);
 
     byId("group-page-hero").innerHTML = `
       <div class="hero-top">
@@ -2310,6 +2366,7 @@
           </div>
         </div>
       </div>
+      ${chainBarHtml}
       ${recoveryStrip}
       <div class="progress-wrap">
         <div class="progress-head">
@@ -2366,11 +2423,13 @@
         ${decisionsHtml}
       </div>
       <div class="overview-notes-box">
-        <label class="overview-label" for="group-detail-notes-input">📝 人类备注（可在此直接修改保存；标题锁定不可改）</label>
-        <textarea id="group-detail-notes-input" class="notes-textarea" rows="3" placeholder="记录给人类查看的说明、排期、验收结论或注意事项（留空保存可清空）">${escapeHtml(preservedNotes)}</textarea>
+        <label class="overview-label" for="group-detail-notes-input">📝 人类备注${isFrozen ? "（当前任务组已被接管冻结，仅只读）" : "（可在此直接修改保存；标题锁定不可改）"}</label>
+        ${isFrozen
+          ? `<div class="overview-value">${escapeHtml(group.notes || "（暂无备注）")}</div>`
+          : `<textarea id="group-detail-notes-input" class="notes-textarea" rows="3" placeholder="记录给人类查看的说明、排期、验收结论或注意事项（留空保存可清空）">${escapeHtml(preservedNotes)}</textarea>
         <div class="form-actions">
           <button id="group-detail-notes-save" class="btn btn-primary btn-sm" type="button" data-group-notes-save="${escapeHtml(group.group_id)}">保存备注</button>
-        </div>
+        </div>`}
       </div>
     `;
 
@@ -2388,11 +2447,11 @@
       if (b.open_issues > 0) { alerts.push(`<span class="issue-alert">⚠ ${b.open_issues} 问题</span>`); }
       if (b.open_questions > 0) { alerts.push(`<span class="issue-alert">❓ ${b.open_questions} 提问</span>`); }
       if (t.reject_count > 0 || t.rework_count > 0) { alerts.push(`<span class="counters">打回 ${t.reject_count} · 返工 ${t.rework_count}</span>`); }
-      var gateBtn = held
+      var gateBtn = isFrozen ? "" : (held
         ? `<button class="btn btn-ok btn-sm" type="button" data-quick-release="${escapeHtml(t.task_id)}">✅ 放行</button>`
         : (canManualHold(t)
             ? `<button class="btn btn-ghost btn-sm" type="button" data-quick-hold="${escapeHtml(t.task_id)}">✋ Block</button>`
-            : "");
+            : ""));
       return `<div class="group-task-row${held ? " row-held" : ""}">
         <button type="button" class="group-task-main" data-jump-task="${escapeHtml(t.task_id)}">
           <span class="task-id">${escapeHtml(t.task_id)}</span>
@@ -3008,7 +3067,11 @@
 
   async function mergeGroupToBase(groupId, button) {
     if (!groupId) { return; }
-    var targetBranch = window.prompt("确认下发任务组 " + groupId + " 的合并任务给执行器智能体？\n请输入要合入的目标分支：", "main");
+    var chainIds = groupAncestorChainIds(groupId);
+    var chainHint = chainIds.length > 1
+      ? ("\n本次将一并合入整条串行任务组链条：" + chainIds.join(" → ") + "（上游已冻结任务组将同步转为已完成）。")
+      : "";
+    var targetBranch = window.prompt("确认下发任务组 " + groupId + " 的合并任务给执行器智能体？" + chainHint + "\n请输入要合入的目标分支：", "main");
     if (targetBranch === null) { return; }
     targetBranch = String(targetBranch || "").trim() || "main";
     if (button) { button.disabled = true; }
@@ -4510,6 +4573,11 @@
       }
     });
     byId("page-group-detail").addEventListener("click", function (event) {
+      var openGroupBtn = event.target.closest("[data-open-group]");
+      if (openGroupBtn) {
+        openGroupPage(openGroupBtn.getAttribute("data-open-group"), true);
+        return;
+      }
       var copySessionBtn = event.target.closest("button[data-copy-session-id]");
       if (copySessionBtn) {
         void copySessionId(copySessionBtn.getAttribute("data-copy-session-id"));

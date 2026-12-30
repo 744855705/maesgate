@@ -27,6 +27,9 @@ func (e *Engine) HoldTask(ctx context.Context, taskID, reason string) (*model.Ta
 		if err != nil {
 			return err
 		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
+			return err
+		}
 		switch t.Status {
 		case model.StatusStaged, model.StatusBlocked:
 			// 保持原状态，仅打上人工闸门标记。
@@ -75,6 +78,9 @@ func (e *Engine) ReleaseTask(ctx context.Context, taskID, reason string) (update
 	err = e.mutate(ctx, func(tx *sql.Tx) error {
 		t, err := getTaskTx(ctx, tx, taskID)
 		if err != nil {
+			return err
+		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
 			return err
 		}
 		if !t.ManualHold {

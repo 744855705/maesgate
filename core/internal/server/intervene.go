@@ -111,6 +111,10 @@ func (s *Server) handleInterveneInternal(w http.ResponseWriter, r *http.Request,
 		s.writeErr(w, err)
 		return
 	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
+		return
+	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		reason = "人工介入 " + action

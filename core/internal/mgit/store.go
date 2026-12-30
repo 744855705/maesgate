@@ -487,6 +487,51 @@ func (s *Store) MergeBase(ctx context.Context, repoID, a, b string) (string, err
 	return "", fmt.Errorf("mgit: merge-base in %q: %w: %s", repoID, err, strings.TrimSpace(stderr.String()))
 }
 
+// SeedBranchFromRepo copies srcRef (and its commit history) from bare
+// repository srcRepoID into bare repository dstRepoID as dstRef using a local
+// bare-to-bare fetch. It initializes dstRepoID if needed and returns the
+// resolved tip commit SHA without touching any external remote or worktree.
+func (s *Store) SeedBranchFromRepo(ctx context.Context, srcRepoID, srcRef, dstRepoID, dstRef string) (string, error) {
+	if err := ctxErr(ctx); err != nil {
+		return "", err
+	}
+	srcDir, err := s.requireRepo(srcRepoID)
+	if err != nil {
+		return "", err
+	}
+	if err := validateRefName(srcRef); err != nil {
+		return "", err
+	}
+	if err := validateRefName(dstRef); err != nil {
+		return "", err
+	}
+	tip, err := s.BranchTip(ctx, srcRepoID, srcRef)
+	if err != nil {
+		return "", err
+	}
+	dstDir, err := s.EnsureRepo(ctx, dstRepoID)
+	if err != nil {
+		return "", err
+	}
+	refspec := "+" + srcRef + ":" + dstRef
+	cmd := exec.CommandContext(ctx, "git", "-C", dstDir, "fetch", "--no-tags", "--quiet", srcDir, refspec)
+	cmd.Env = gitEnv(nil)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if ctxErr(ctx) != nil {
+			return "", ctxErr(ctx)
+		}
+		return "", fmt.Errorf("mgit: seed %s (%s) -> %s (%s): %w: %s", srcRepoID, srcRef, dstRepoID, dstRef, err, strings.TrimSpace(string(out)))
+	}
+	seededTip, err := s.BranchTip(ctx, dstRepoID, dstRef)
+	if err != nil {
+		return "", fmt.Errorf("mgit: verify seeded ref %s in %s: %w", dstRef, dstRepoID, err)
+	}
+	if !strings.EqualFold(seededTip, tip) {
+		return "", fmt.Errorf("mgit: seeded tip mismatch in %s: got %s, want %s", dstRepoID, seededTip, tip)
+	}
+	return seededTip, nil
+}
+
 // RootCommit returns the root commit reachable from ref. When a history has
 // multiple roots the lexicographically smallest SHA is returned so callers get
 // a deterministic repo_fingerprint input.

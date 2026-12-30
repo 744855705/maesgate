@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -60,6 +61,49 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 			}
 		}
 
+		parentID := strings.TrimSpace(in.ParentGroupID)
+		repoPath := strings.TrimSpace(in.RepoPath)
+		baseCommit := strings.TrimSpace(in.BaseCommit)
+		var parentGroup *model.Group
+		if parentID != "" {
+			if parentID == groupID {
+				return fmt.Errorf("%w: group %s cannot be its own parent", model.ErrInvalidTransition, groupID)
+			}
+			pg, err := getGroupTx(ctx, tx, parentID)
+			if err != nil {
+				return err
+			}
+			if pg.Status == model.GroupFrozen {
+				return ensureGroupNotFrozen(pg)
+			}
+			if pg.Status != model.GroupPendingMerge {
+				return fmt.Errorf("%w: parent group %s is %s, only pending_merge groups can be taken over", model.ErrInvalidTransition, parentID, pg.Status)
+			}
+			if by := strings.TrimSpace(pg.TakenOverBy); by != "" {
+				return fmt.Errorf("%w: parent group %s is already taken over by %s", model.ErrGroupFrozen, parentID, by)
+			}
+			var existingChild string
+			err = tx.QueryRowContext(ctx,
+				`SELECT group_id FROM groups WHERE parent_group_id = ? AND status <> ? LIMIT 1`,
+				parentID, string(model.GroupAbandoned)).Scan(&existingChild)
+			if err == nil && strings.TrimSpace(existingChild) != "" {
+				return fmt.Errorf("%w: parent group %s is already taken over by %s", model.ErrGroupFrozen, parentID, existingChild)
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("dag: check child of parent group %s: %w", parentID, err)
+			}
+			parentRepo := strings.TrimSpace(pg.RepoPath)
+			if repoPath == "" {
+				repoPath = parentRepo
+			} else if parentRepo != "" && filepath.Clean(repoPath) != filepath.Clean(parentRepo) {
+				return fmt.Errorf("%w: child group repo_path %q does not match parent group %s repo_path %q", model.ErrInvalidTransition, repoPath, parentID, parentRepo)
+			}
+			if baseCommit == "" {
+				baseCommit = strings.TrimSpace(pg.BaseCommit)
+			}
+			parentGroup = pg
+		}
+
 		branch := strings.TrimSpace(in.IntegrationBranch)
 		if branch == "" {
 			branch = "maesgate/" + groupID
@@ -67,8 +111,8 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 		now := model.Now()
 		group = model.Group{
 			GroupID:                groupID,
-			RepoPath:               in.RepoPath,
-			BaseCommit:             in.BaseCommit,
+			RepoPath:               repoPath,
+			BaseCommit:             baseCommit,
 			IntegrationBranch:      branch,
 			Title:                  in.Title,
 			Notes:                  in.Notes,
@@ -87,11 +131,26 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 			IsolationMode:          isolationMode,
 			MaxTokens:              in.MaxTokens,
 			MaxDurationSec:         in.MaxDurationSec,
+			ParentGroupID:          parentID,
 			CreatedAt:              now,
 			UpdatedAt:              now,
 		}
 		if err := insertGroupTx(ctx, tx, group); err != nil {
 			return err
+		}
+
+		if parentGroup != nil {
+			parentGroup.Status = model.GroupFrozen
+			parentGroup.TakenOverBy = groupID
+			parentGroup.UpdatedAt = now
+			if err := updateGroupTx(ctx, tx, *parentGroup); err != nil {
+				return err
+			}
+			if _, err := appendEventTx(ctx, tx, parentGroup.GroupID, "", eventGroupFrozen, eventPayload(
+				"taken_over_by", groupID,
+			), "architect"); err != nil {
+				return err
+			}
 		}
 
 		tasks = make([]model.Task, 0, len(in.Tasks))
@@ -143,13 +202,17 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 			tasks = append(tasks, task)
 		}
 
-		_, err := appendEventTx(ctx, tx, groupID, "", eventGroupCreated, eventPayload(
+		createdKV := []string{
 			"title", in.Title,
-			"base_commit", in.BaseCommit,
+			"base_commit", baseCommit,
 			"task_count", strconv.Itoa(len(tasks)),
 			"integration_branch", branch,
 			"dispatch_mode", dispatchMode,
-		), "architect")
+		}
+		if parentID != "" {
+			createdKV = append(createdKV, "parent_group_id", parentID)
+		}
+		_, err := appendEventTx(ctx, tx, groupID, "", eventGroupCreated, eventPayload(createdKV...), "architect")
 		return err
 	})
 	if err != nil {
@@ -181,8 +244,20 @@ func (e *Engine) StartGroupWithOptions(ctx context.Context, groupID string, opts
 		if err != nil {
 			return err
 		}
+		if err := ensureGroupNotFrozen(g); err != nil {
+			return err
+		}
 		if g.Status != model.GroupStaged {
 			return fmt.Errorf("%w: group %s is %s, only staged can start", model.ErrInvalidTransition, groupID, g.Status)
+		}
+		if parentID := strings.TrimSpace(g.ParentGroupID); parentID != "" {
+			pg, err := getGroupTx(ctx, tx, parentID)
+			if err != nil {
+				return err
+			}
+			if pg.Status != model.GroupFrozen || strings.TrimSpace(pg.TakenOverBy) != g.GroupID {
+				return fmt.Errorf("%w: parent group %s is not frozen for child %s", model.ErrInvalidTransition, parentID, g.GroupID)
+			}
 		}
 		if trimmed := strings.TrimSpace(opts.BaseCommit); trimmed != "" {
 			g.BaseCommit = trimmed
@@ -268,6 +343,9 @@ func (e *Engine) UpdateGroupNotes(ctx context.Context, groupID, notes string) (*
 		if err != nil {
 			return err
 		}
+		if err := ensureGroupNotFrozen(g); err != nil {
+			return err
+		}
 		g.Notes = notes
 		g.UpdatedAt = model.Now()
 		if err := updateGroupTx(ctx, tx, *g); err != nil {
@@ -298,6 +376,9 @@ func (e *Engine) UpdateTaskNotes(ctx context.Context, taskID, notes string) (*mo
 		if err != nil {
 			return err
 		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
+			return err
+		}
 		t.Notes = notes
 		if err := touchTask(ctx, tx, t); err != nil {
 			return err
@@ -326,6 +407,9 @@ func (e *Engine) DeleteStagedGroup(ctx context.Context, groupID string) error {
 		if err != nil {
 			return err
 		}
+		if err := ensureGroupNotFrozen(g); err != nil {
+			return err
+		}
 		if g.Status != model.GroupStaged {
 			return fmt.Errorf("%w: group %s is %s, only staged groups can be deleted", model.ErrInvalidTransition, groupID, g.Status)
 		}
@@ -342,6 +426,9 @@ func (e *Engine) DeleteStagedGroup(ctx context.Context, groupID string) error {
 			if _, err := tx.ExecContext(ctx, stmt, groupID); err != nil {
 				return fmt.Errorf("dag: delete staged group %s: %w", groupID, err)
 			}
+		}
+		if err := unfreezeParentGroupTx(ctx, tx, g, "child_deleted"); err != nil {
+			return err
 		}
 		_, err = appendEventTx(ctx, tx, groupID, "", eventGroupDeleted, eventPayload(
 			"group_id", groupID,
@@ -371,12 +458,47 @@ func (e *Engine) GetGroup(ctx context.Context, groupID string) (*model.Group, er
 	return g, nil
 }
 
+// GetGroupChain 返回从根任务组到指定任务组的完整串行链条 [root, ..., parent, current]。
+func (e *Engine) GetGroupChain(ctx context.Context, groupID string) ([]model.Group, error) {
+	if err := e.ready(); err != nil {
+		return nil, err
+	}
+	var rev []model.Group
+	err := e.store.InTx(ctx, func(tx *sql.Tx) error {
+		seen := map[string]bool{}
+		curID := strings.TrimSpace(groupID)
+		for curID != "" {
+			if seen[curID] {
+				break
+			}
+			seen[curID] = true
+			g, err := getGroupTx(ctx, tx, curID)
+			if err != nil {
+				if len(rev) > 0 && errors.Is(err, model.ErrNotFound) {
+					break
+				}
+				return err
+			}
+			rev = append(rev, *g)
+			curID = strings.TrimSpace(g.ParentGroupID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev, nil
+}
+
 // ListGroups 列出任务组；repoPath 非空时只返回该仓库的组。
 func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group, error) {
 	if err := e.ready(); err != nil {
 		return nil, err
 	}
-	const cols = `SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, isolation_mode, max_tokens, max_duration_sec, created_at, updated_at FROM groups`
+	const cols = `SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, isolation_mode, max_tokens, max_duration_sec, parent_group_id, taken_over_by, merged_via_group_id, created_at, updated_at FROM groups`
 	query := cols + ` ORDER BY created_at DESC, group_id DESC`
 	args := []any{}
 	if strings.TrimSpace(repoPath) != "" {
@@ -394,7 +516,9 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 		if err := rows.Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch,
 			&g.Title, &g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.DesignDocPath, &g.ManifestPath,
 			&g.OwnerArchitect, &g.DefaultExecutor, &g.DefaultModel, &g.DefaultModelProvider, &g.DefaultReasoningEffort,
-			&g.Status, &g.DispatchMode, &g.IsolationMode, &g.MaxTokens, &g.MaxDurationSec, &g.CreatedAt, &g.UpdatedAt); err != nil {
+			&g.Status, &g.DispatchMode, &g.IsolationMode, &g.MaxTokens, &g.MaxDurationSec,
+			&g.ParentGroupID, &g.TakenOverBy, &g.MergedViaGroupID,
+			&g.CreatedAt, &g.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("dag: scan group: %w", err)
 		}
 		// 旧库补列后理论上不会出现空值；仍兜底回退 gated，避免空串逃过上层判定。
@@ -412,11 +536,13 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 // insertGroupTx 写入任务组行。
 func insertGroupTx(ctx context.Context, tx *sql.Tx, g model.Group) error {
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, isolation_mode, max_tokens, max_duration_sec, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, isolation_mode, max_tokens, max_duration_sec, parent_group_id, taken_over_by, merged_via_group_id, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		g.GroupID, g.RepoPath, g.BaseCommit, g.IntegrationBranch, g.Title, g.Notes, g.Purpose, g.Goal, g.ImpactScope, g.DesignDocPath, g.ManifestPath,
 		g.OwnerArchitect, g.DefaultExecutor, g.DefaultModel, g.DefaultModelProvider, g.DefaultReasoningEffort,
-		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.IsolationMode, g.MaxTokens, g.MaxDurationSec, g.CreatedAt, g.UpdatedAt)
+		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.IsolationMode, g.MaxTokens, g.MaxDurationSec,
+		g.ParentGroupID, g.TakenOverBy, g.MergedViaGroupID,
+		g.CreatedAt, g.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("dag: insert group %s: %w", g.GroupID, err)
 	}
@@ -429,10 +555,12 @@ func updateGroupTx(ctx context.Context, tx *sql.Tx, g model.Group) error {
 		`UPDATE groups SET repo_path = ?, base_commit = ?, integration_branch = ?,
 		   notes = ?, purpose = ?, goal = ?, impact_scope = ?, design_doc_path = ?, manifest_path = ?,
 		   default_executor = ?, default_model = ?, default_model_provider = ?, default_reasoning_effort = ?,
-		   status = ?, dispatch_mode = ?, isolation_mode = ?, max_tokens = ?, max_duration_sec = ?, updated_at = ? WHERE group_id = ?`,
+		   status = ?, dispatch_mode = ?, isolation_mode = ?, max_tokens = ?, max_duration_sec = ?,
+		   parent_group_id = ?, taken_over_by = ?, merged_via_group_id = ?, updated_at = ? WHERE group_id = ?`,
 		g.RepoPath, g.BaseCommit, g.IntegrationBranch, g.Notes, g.Purpose, g.Goal, g.ImpactScope, g.DesignDocPath, g.ManifestPath,
 		g.DefaultExecutor, g.DefaultModel, g.DefaultModelProvider, g.DefaultReasoningEffort,
-		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.IsolationMode, g.MaxTokens, g.MaxDurationSec, g.UpdatedAt, g.GroupID)
+		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.IsolationMode, g.MaxTokens, g.MaxDurationSec,
+		g.ParentGroupID, g.TakenOverBy, g.MergedViaGroupID, g.UpdatedAt, g.GroupID)
 	if err != nil {
 		return fmt.Errorf("dag: update group %s: %w", g.GroupID, err)
 	}
@@ -448,6 +576,9 @@ func (e *Engine) UpdateTaskExecutionTarget(ctx context.Context, taskID, executor
 	err := e.store.InTx(ctx, func(tx *sql.Tx) error {
 		t, err := getTaskTx(ctx, tx, taskID)
 		if err != nil {
+			return err
+		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
 			return err
 		}
 		if v := strings.TrimSpace(executor); v != "" {

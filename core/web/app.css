@@ -894,3 +894,19 @@ body.sidebar-collapsed .theme-controls { width: 100%; }
 .group-stat-chip.chip-running { background: var(--mg-accent-soft); border-color: var(--mg-accent); color: var(--mg-accent); }
 .group-stat-chip.chip-pending, .group-stat-chip.chip-warn { background: var(--mg-warn-soft); border-color: var(--mg-warn); color: var(--mg-warn); }
 .group-stat-chip.chip-danger { background: var(--mg-danger-soft); border-color: var(--mg-danger); color: var(--mg-danger); }
+
+/* 任务组串行链条与已冻结态 */
+.status-badge.status-frozen { background: var(--mg-surface-elevated); border-color: var(--mg-border); color: var(--mg-text-secondary); }
+.group-card.group-status-frozen { opacity: 0.86; border-style: dashed; }
+.group-chain-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin-top: 0.4rem; }
+.group-chain-chip { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.16rem 0.55rem; border-radius: 999px; font-size: 0.75rem; background: var(--mg-surface-elevated); border: 1px solid var(--mg-border-subtle); color: var(--mg-text-secondary); }
+.group-chain-chip.chip-frozen { border-style: dashed; color: var(--mg-text-secondary); }
+.group-chain-chip.chip-ok { background: var(--mg-ok-soft); border-color: var(--mg-ok); color: var(--mg-ok); }
+.link-btn { background: transparent; border: none; padding: 0; color: var(--mg-accent); font-weight: 600; text-decoration: underline; cursor: pointer; }
+.link-btn:hover { opacity: 0.85; }
+.group-chain-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.65rem; padding: 0.45rem 0.65rem; border-radius: var(--mg-radius-md); background: var(--mg-surface-elevated); border: 1px solid var(--mg-border-subtle); }
+.group-chain-bar-label { font-size: 0.76rem; font-weight: 600; color: var(--mg-text-secondary); margin-right: 0.25rem; }
+.group-chain-node { display: inline-flex; align-items: center; padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.75rem; border: 1px solid var(--mg-border); background: var(--mg-surface); color: var(--mg-text); }
+button.group-chain-node:hover { border-color: var(--mg-accent); color: var(--mg-accent); }
+.group-chain-node.current { border-color: var(--mg-accent); background: var(--mg-accent-soft); color: var(--mg-accent); font-weight: 600; }
+.group-chain-arrow { color: var(--mg-text-muted); font-size: 0.78rem; }

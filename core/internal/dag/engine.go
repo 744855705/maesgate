@@ -16,9 +16,11 @@ const (
 
 // 事件类型常量，集中管理便于 SSE/推送侧按名字订阅。
 const (
-	eventGroupCreated    = "group_created"
-	eventGroupStarted    = "group_started"
+	eventGroupCreated      = "group_created"
+	eventGroupStarted      = "group_started"
 	eventGroupPendingMerge = "group_pending_merge"
+	eventGroupFrozen       = "group_frozen"
+	eventGroupUnfrozen     = "group_unfrozen"
 	eventGroupDone         = "group_done"
 	eventGroupAbandoned    = "group_abandoned"
 	eventGroupUpdated    = "group_updated"
@@ -117,7 +119,9 @@ type CreateGroupInput struct {
 	// MaxTokens / MaxDurationSec 是组级可选预算护栏；0 表示不限制。
 	MaxTokens      int64
 	MaxDurationSec int64
-	Tasks          []CreateTaskInput
+	// ParentGroupID 可选：指定处于 pending_merge 的父任务组 ID，建立严格单链并冻结父组。
+	ParentGroupID string
+	Tasks         []CreateTaskInput
 }
 
 // StartGroupOptions 描述启动任务组时可选的基线与执行配置覆盖。

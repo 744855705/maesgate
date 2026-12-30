@@ -90,6 +90,9 @@ func TestTasksFirstSidebarLayoutMarkers(t *testing.T) {
 	if !strings.Contains(page, `data-group-status="pending_merge"`) {
 		t.Fatalf("index.html missing pending_merge group status filter pill")
 	}
+	if !strings.Contains(page, `data-group-status="frozen"`) {
+		t.Fatalf("index.html missing frozen group status filter pill")
+	}
 	boardStart := strings.Index(page, `id="tab-board"`)
 	boardEnd := strings.Index(page, `id="tab-notify"`)
 	if boardStart < 0 || boardEnd <= boardStart {

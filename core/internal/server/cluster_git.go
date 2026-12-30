@@ -536,6 +536,14 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
+		return
+	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
+		return
+	}
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
 		taskID = strings.TrimSpace(req.SourceTaskID)
@@ -674,6 +682,15 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 	if expectedBaseTip == "" {
 		if tip, tipErr := s.mgitStore.BranchTip(ctx, repoID, baseBranchRef); tipErr == nil {
 			expectedBaseTip = tip
+		}
+	}
+	if expectedBaseTip == "" && isGroupLevelMerge && strings.TrimSpace(group.ParentGroupID) != "" {
+		if chain, cErr := s.engine.GetGroupChain(ctx, groupID); cErr == nil && len(chain) > 1 {
+			if rootBase := strings.TrimSpace(chain[0].BaseCommit); rootBase != "" {
+				if ok, cExistsErr := s.mgitStore.CommitExists(ctx, repoID, rootBase); cExistsErr == nil && ok {
+					expectedBaseTip = rootBase
+				}
+			}
 		}
 	}
 	if expectedBaseTip == "" {
@@ -1070,12 +1087,23 @@ func (s *Server) mergeLaunchPrompt(group *model.Group, mergeTask db.MergeTask, b
 
 	// Stage 2：唯一任务组集成分支（refs/heads/maesgate/<groupID>/base）→ 最终目标分支（如 main）
 	if normalizeBranchRef(mergeTask.SourceTaskBranch) == groupBaseRef {
+		chainNote := ""
+		if strings.TrimSpace(group.ParentGroupID) != "" && s.engine != nil {
+			if chain, cErr := s.engine.GetGroupChain(context.Background(), group.GroupID); cErr == nil && len(chain) > 1 {
+				ids := make([]string, 0, len(chain))
+				for _, item := range chain {
+					ids = append(ids, item.GroupID)
+				}
+				chainNote = fmt.Sprintf("- 串行任务组链条: `%s`（本次合入将一次性把链条中全部前置任务组的提交一并合入目标分支，合并回报后上游已冻结任务组会自动级联转为 done）\n", strings.Join(ids, " -> "))
+			}
+		}
 		return fmt.Sprintf(
 			"你是 MaesGate 2.0 托管的合并执行器会话（Stage 2 整组合入），负责将任务组 `%s`（%s）的唯一集成分支 `%s` 一次性合入目标分支 `%s`。\n\n"+
 				"【合并上下文】\n"+
 				"- Merge Task ID: `%s`\n"+
 				"- 工作区路径: `%s`\n"+
 				"- 源任务组集成分支: `%s` @ `%s`（已包含组内全部已完成子任务的渐进合入成果）\n"+
+				"%s"+
 				"- 目标分支: `%s`（ref: `%s`，目标分支当前基线: `%s`）\n"+
 				"- Managed Git 仓库: `/git/%s.git`\n\n"+
 				"【执行步骤】\n"+
@@ -1092,6 +1120,7 @@ func (s *Server) mergeLaunchPrompt(group *model.Group, mergeTask db.MergeTask, b
 			mergeTask.MergeTaskID,
 			group.RepoPath,
 			groupBaseRef, mergeTask.HeadCommit,
+			chainNote,
 			shortBase, mergeTask.TargetBaseBranch, firstNonEmpty(mergeTask.ExpectedBaseTip, mergeTask.TaskBaseCommit),
 			repoID,
 			mergeTask.MergeTaskID,
@@ -1541,6 +1570,10 @@ func (s *Server) handleDeleteTaskBranch(w http.ResponseWriter, r *http.Request) 
 	group, err := s.engine.GetGroup(ctx, groupID)
 	if err != nil {
 		s.writeErr(w, err)
+		return
+	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
 		return
 	}
 	task, err := s.engine.GetTask(ctx, taskID)

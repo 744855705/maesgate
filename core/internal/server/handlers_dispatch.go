@@ -60,6 +60,15 @@ func (s *Server) handleAddTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publishNewEvents(ctx)
+	group, err := s.engine.GetGroup(ctx, task.GroupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
+		return
+	}
 	if task.ManualHold {
 		s.notifyManualGateCreated(ctx, groupID, []model.Task{*task})
 	}
@@ -108,6 +117,10 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 	group, err := s.engine.GetGroup(ctx, groupID)
 	if err != nil {
 		s.writeErr(w, err)
+		return
+	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
 		return
 	}
 	if rec := s.groupRecoveryBlocked(ctx, groupID); rec != nil {
@@ -212,6 +225,15 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	group, err := s.engine.GetGroup(ctx, task.GroupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if group.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(group))
+		return
+	}
 	if task.ManualHold {
 		writeError(w, http.StatusConflict, "manual_hold",
 			"task "+taskID+" is held by manual gate; release it before dispatching")
@@ -225,11 +247,6 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 	if task.Status != model.StatusReady {
 		writeError(w, http.StatusConflict, "invalid_transition",
 			"dispatch requires ready, task "+taskID+" is "+string(task.Status))
-		return
-	}
-	group, err := s.engine.GetGroup(ctx, task.GroupID)
-	if err != nil {
-		s.writeErr(w, err)
 		return
 	}
 	gitOverride := gitwt.GitIdentity{
@@ -357,6 +374,10 @@ func (s *Server) handleArchitectMessage(w http.ResponseWriter, r *http.Request) 
 	task, err := s.engine.GetTask(ctx, taskID)
 	if err != nil {
 		s.writeErr(w, err)
+		return
+	}
+	if grp, gErr := s.engine.GetGroup(ctx, task.GroupID); gErr == nil && grp.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(grp))
 		return
 	}
 	if (mode == messageModeSession || req.Interrupt) && strings.TrimSpace(task.SessionID) == "" {

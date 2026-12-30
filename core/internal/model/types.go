@@ -38,8 +38,14 @@ type Group struct {
 	// MaxTokens / MaxDurationSec 是组级可选预算护栏；0 表示不限制。
 	MaxTokens      int64  `json:"max_tokens,omitempty"`
 	MaxDurationSec int64  `json:"max_duration_sec,omitempty"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	// ParentGroupID 指向串行链条中的直接父任务组（G1 ← G2 ← G3）；为空表示独立根组。
+	ParentGroupID string `json:"parent_group_id,omitempty"`
+	// TakenOverBy 指向当前接管本组的活跃子任务组 ID；非空时本组处于完全冻结态。
+	TakenOverBy string `json:"taken_over_by,omitempty"`
+	// MergedViaGroupID 在级联合并收口时记录实际合入目标分支的下游链尾组 ID。
+	MergedViaGroupID string `json:"merged_via_group_id,omitempty"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
 }
 
 // Task 是单个任务的全量状态快照。

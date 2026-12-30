@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/744855705/maesgate/core/internal/model"
 )
@@ -144,12 +145,14 @@ func appendEventTx(ctx context.Context, tx *sql.Tx, groupID, taskID, eventType, 
 func getGroupTx(ctx context.Context, tx *sql.Tx, groupID string) (*model.Group, error) {
 	var g model.Group
 	err := tx.QueryRowContext(ctx,
-		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, isolation_mode, max_tokens, max_duration_sec, created_at, updated_at
+		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, isolation_mode, max_tokens, max_duration_sec, parent_group_id, taken_over_by, merged_via_group_id, created_at, updated_at
 		 FROM groups WHERE group_id = ?`, groupID).
 		Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch, &g.Title,
 			&g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.DesignDocPath, &g.ManifestPath,
 			&g.OwnerArchitect, &g.DefaultExecutor, &g.DefaultModel, &g.DefaultModelProvider, &g.DefaultReasoningEffort,
-			&g.Status, &g.DispatchMode, &g.IsolationMode, &g.MaxTokens, &g.MaxDurationSec, &g.CreatedAt, &g.UpdatedAt)
+			&g.Status, &g.DispatchMode, &g.IsolationMode, &g.MaxTokens, &g.MaxDurationSec,
+			&g.ParentGroupID, &g.TakenOverBy, &g.MergedViaGroupID,
+			&g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: group %s", model.ErrNotFound, groupID)
@@ -161,6 +164,64 @@ func getGroupTx(ctx context.Context, tx *sql.Tx, groupID string) (*model.Group, 
 		g.DispatchMode = model.DispatchGated
 	}
 	return &g, nil
+}
+
+// ensureGroupNotFrozen 拦截所有针对已冻结（被子组接管）任务组的写操作。
+func ensureGroupNotFrozen(g *model.Group) error {
+	if g == nil || g.Status != model.GroupFrozen {
+		return nil
+	}
+	if by := strings.TrimSpace(g.TakenOverBy); by != "" {
+		return fmt.Errorf("%w: group %s is frozen and taken over by %s", model.ErrGroupFrozen, g.GroupID, by)
+	}
+	return fmt.Errorf("%w: group %s is frozen", model.ErrGroupFrozen, g.GroupID)
+}
+
+// requireGroupNotFrozenTx 在事务内按 groupID 校验任务组未处于冻结态。
+func requireGroupNotFrozenTx(ctx context.Context, tx *sql.Tx, groupID string) error {
+	g, err := getGroupTx(ctx, tx, groupID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	return ensureGroupNotFrozen(g)
+}
+
+// unfreezeParentGroupTx 在子任务组删除或终止后，于同一事务内解冻直接父组回 pending_merge。
+func unfreezeParentGroupTx(ctx context.Context, tx *sql.Tx, child *model.Group, reason string) error {
+	if child == nil {
+		return nil
+	}
+	parentID := strings.TrimSpace(child.ParentGroupID)
+	if parentID == "" {
+		return nil
+	}
+	parent, err := getGroupTx(ctx, tx, parentID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if parent.Status != model.GroupFrozen {
+		return nil
+	}
+	if by := strings.TrimSpace(parent.TakenOverBy); by != "" && by != child.GroupID {
+		return nil
+	}
+	parent.Status = model.GroupPendingMerge
+	parent.TakenOverBy = ""
+	parent.UpdatedAt = model.Now()
+	if err := updateGroupTx(ctx, tx, *parent); err != nil {
+		return err
+	}
+	_, err = appendEventTx(ctx, tx, parent.GroupID, "", eventGroupUnfrozen, eventPayload(
+		"child_group_id", child.GroupID,
+		"reason", reason,
+	), "system")
+	return err
 }
 
 // taskStatusesTx 一次性取出本组全部任务的 ID→状态映射，供解锁与组完成判定使用。

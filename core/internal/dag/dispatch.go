@@ -25,6 +25,9 @@ func (e *Engine) MarkTaskDispatched(ctx context.Context, taskID, effectiveBaseCo
 		if err != nil {
 			return err
 		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
+			return err
+		}
 		if t.Status != model.StatusReady {
 			return fmt.Errorf("%w: dispatch requires ready, task %s is %s", model.ErrInvalidTransition, taskID, t.Status)
 		}
@@ -71,6 +74,9 @@ func (e *Engine) RecordArchitectMessageWithOptions(ctx context.Context, taskID, 
 	err := e.mutate(ctx, func(tx *sql.Tx) error {
 		t, err := getTaskTx(ctx, tx, taskID)
 		if err != nil {
+			return err
+		}
+		if err := requireGroupNotFrozenTx(ctx, tx, t.GroupID); err != nil {
 			return err
 		}
 		if t.Status == model.StatusCancelled {

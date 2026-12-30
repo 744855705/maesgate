@@ -101,6 +101,10 @@ func (s *Server) handleNudge(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	if grp, gErr := s.engine.GetGroup(ctx, task.GroupID); gErr == nil && grp.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(grp))
+		return
+	}
 	if strings.TrimSpace(task.SessionID) == "" {
 		writeError(w, http.StatusConflict, "no_session", "task "+taskID+" has no bound session to nudge")
 		return
@@ -140,6 +144,10 @@ func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 	task, err := s.engine.GetTask(ctx, taskID)
 	if err != nil {
 		s.writeErr(w, err)
+		return
+	}
+	if grp, gErr := s.engine.GetGroup(ctx, task.GroupID); gErr == nil && grp.Status == model.GroupFrozen {
+		s.writeErr(w, groupFrozenErr(grp))
 		return
 	}
 	if strings.TrimSpace(task.SessionID) == "" {
