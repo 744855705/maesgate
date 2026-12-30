@@ -29,6 +29,9 @@ var (
 	ErrRefDeletionRejected = errors.New("mgit: ref deletion via push is not allowed")
 	// ErrRoleNotAllowed is returned when a non-executor identity pushes.
 	ErrRoleNotAllowed = errors.New("mgit: role is not allowed to update refs")
+	// ErrMergeLineageInvalid is returned when a granted base/target push does
+	// not descend from the merge task's expected base tip or head commit.
+	ErrMergeLineageInvalid = errors.New("mgit: merge lineage mismatch")
 )
 
 // RefUpdateInput is one pre-receive ref update together with the identity and
@@ -54,6 +57,12 @@ type RefUpdateInput struct {
 	// grant and must match the ref being updated.
 	MergeGrantGroup string
 	MergeGrantRef   string
+
+	// ExpectedBaseTip and HeadCommit are the merge task lineage anchors. When
+	// non-empty on a granted base/target update, both must be ancestors of
+	// NewSHA so a one-time grant cannot fast-forward unreviewed commits.
+	ExpectedBaseTip string
+	HeadCommit      string
 
 	// NonFastForward is true when OldSHA is not an ancestor of NewSHA. The
 	// hook computes it with Store.EvaluateRefUpdate; base updates must stay
@@ -202,6 +211,28 @@ func (s *Store) EvaluateRefUpdate(ctx context.Context, repoID string, in RefUpda
 	isGrantedTarget := in.MergeGrantValid && in.MergeGrantRef != "" && in.Ref == in.MergeGrantRef
 	if !isBase && !isGrantedTarget {
 		return nil
+	}
+	// 血缘校验：受保护 base/target 的新 tip 必须同时包含合并任务的期望基线与待合入头提交，
+	// 防止执行器持一次性 grant 将未审核提交快进写入目标分支。
+	if in.NewSHA != "" && !IsZeroSHA(in.NewSHA) {
+		for _, anchor := range []struct {
+			name string
+			sha  string
+		}{
+			{name: "expected base tip", sha: strings.TrimSpace(in.ExpectedBaseTip)},
+			{name: "task head", sha: strings.TrimSpace(in.HeadCommit)},
+		} {
+			if anchor.sha == "" {
+				continue
+			}
+			ok, err := s.IsAncestor(ctx, repoID, anchor.sha, in.NewSHA)
+			if err != nil {
+				return fmt.Errorf("%w: check %s ancestry for %s: %v", ErrMergeLineageInvalid, anchor.name, in.Ref, err)
+			}
+			if !ok {
+				return fmt.Errorf("%w: %s %s is not an ancestor of %s in %s", ErrMergeLineageInvalid, anchor.name, anchor.sha, in.NewSHA, in.Ref)
+			}
+		}
 	}
 	if in.OldSHA == "" || IsZeroSHA(in.OldSHA) || in.NewSHA == "" || IsZeroSHA(in.NewSHA) {
 		return nil

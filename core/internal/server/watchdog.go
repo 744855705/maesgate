@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/config"
+	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/model"
 	"github.com/744855705/maesgate/core/internal/notify"
 )
@@ -170,71 +171,140 @@ func (s *Server) runWatchdogSweep(ctx context.Context) {
 const (
 	mergeQueuedRedispatchAfter = 10 * time.Second
 	mergeQueuedTimeout         = 2 * time.Minute
+	mergeActiveTimeout         = 15 * time.Minute
 )
 
-// reconcileQueuedMergeTasks 巡检仍停留在 queued（未被执行器认领建会话）的合并任务：
-// 超过 10s 自动重投 launch_session 补偿；超过 2m 仍无执行器接单则自动置为 failed 并发出 merge_task_failed，
-// 绝不允许合并任务永久卡在中间态。
+// parseMergeTaskTime 解析合并任务时间戳（兼容 TimeFormat 与 RFC3339）。
+func parseMergeTaskTime(stamp string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(stamp)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(model.TimeFormat, trimmed); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+// reconcileQueuedMergeTasks 巡检合并任务中间态：
+//   - queued 超过 10s 按 UpdatedAt 节流重投（不每 5s tick 盲清租约），超过 2m 置 failed 并回退源任务；
+//   - dispatched/pushing 超过 15m 卡死则置 failed 并回退源任务。
 func (s *Server) reconcileQueuedMergeTasks(ctx context.Context, now time.Time) {
 	if s.store == nil || s.engine == nil {
 		return
 	}
-	for _, status := range []model.GroupStatus{model.GroupPendingMerge, model.GroupRunning} {
-		groups, err := s.engine.ListGroups(ctx, string(status))
+	groups, err := s.engine.ListGroups(ctx, "")
+	if err != nil {
+		return
+	}
+	for i := range groups {
+		if ctx.Err() != nil {
+			return
+		}
+		group := groups[i]
+		mergeTasks, err := s.store.ListMergeTasksByGroup(ctx, group.GroupID)
 		if err != nil {
 			continue
 		}
-		for i := range groups {
-			if ctx.Err() != nil {
-				return
-			}
-			group := groups[i]
-			mergeTasks, err := s.store.ListMergeTasksByGroup(ctx, group.GroupID)
-			if err != nil {
-				continue
-			}
-			for _, mt := range mergeTasks {
-				if mt.Status != "queued" {
-					continue
-				}
-				createdAt, err := time.Parse(model.TimeFormat, strings.TrimSpace(mt.CreatedAt))
-				if err != nil {
-					if t2, err2 := time.Parse(time.RFC3339, strings.TrimSpace(mt.CreatedAt)); err2 == nil {
-						createdAt = t2
-					} else {
-						continue
-					}
-				}
-				age := now.Sub(createdAt)
-				if age < mergeQueuedRedispatchAfter {
-					continue
-				}
-				if age >= mergeQueuedTimeout {
-					reason := fmt.Sprintf("合并任务 %s 超过 %s 未被执行器 %s 认领，已自动退出等待（可重新点击合并）",
-						mt.MergeTaskID, mergeQueuedTimeout, firstNonEmpty(mt.ExecutorID, "(未指定)"))
-					if s.leases != nil {
-						s.leases.release(mt.MergeTaskID)
-					}
-					if err := s.store.UpdateMergeTaskResult(ctx, mt.MergeTaskID, "failed", "", "[]", reason); err == nil {
-						_ = s.appendClusterEvent(ctx, mt.GroupID, mt.SourceTaskID, "merge_task_failed", map[string]any{
-							"merge_task_id": mt.MergeTaskID,
-							"executor_id":   mt.ExecutorID,
-							"error":         reason,
-						}, "system")
-						s.publishNewEvents(ctx)
-					}
-					continue
-				}
-				// 10s ~ 2m 窗口内：清理未绑定租约并定时补投 launch_session。
-				if s.leases != nil {
-					s.leases.release(mt.MergeTaskID)
-				}
-				repoID := managedRepoID(mt.ProjectID, mt.GroupID)
-				branches := s.collectGroupMergeBranches(ctx, group.GroupID, repoID, nil)
-				s.launchMergeTask(ctx, &group, nil, mt, branches)
+		for _, mt := range mergeTasks {
+			switch mt.Status {
+			case "queued":
+				s.reconcileQueuedMergeTask(ctx, &group, mt, now)
+			case "dispatched", "pushing":
+				s.reconcileActiveMergeTaskTimeout(ctx, mt, now)
 			}
 		}
 	}
+}
+
+// reconcileQueuedMergeTask 处理单个 queued 合并任务的节流重投与 2m 超时。
+func (s *Server) reconcileQueuedMergeTask(ctx context.Context, group *model.Group, mt db.MergeTask, now time.Time) {
+	createdAt, ok := parseMergeTaskTime(mt.CreatedAt)
+	if !ok {
+		return
+	}
+	age := now.Sub(createdAt)
+	if age < mergeQueuedRedispatchAfter {
+		return
+	}
+	if age >= mergeQueuedTimeout {
+		reason := fmt.Sprintf("合并任务 %s 超过 %s 未被执行器 %s 认领，已自动退出等待（可重新点击合并）",
+			mt.MergeTaskID, mergeQueuedTimeout, firstNonEmpty(mt.ExecutorID, "(未指定)"))
+		if s.failStaleMergeTask(ctx, mt, "queued", reason, now) {
+			s.revertMergingTask(ctx, mt.SourceTaskID, reason)
+		}
+		return
+	}
+	// 仅对仍可派发的任务组重投；已完成/放弃/未启动的组留给超时收口，不再拉起新会话。
+	if group == nil || (group.Status != model.GroupPendingMerge && group.Status != model.GroupRunning) {
+		return
+	}
+	lastAction, ok := parseMergeTaskTime(mt.UpdatedAt)
+	if !ok {
+		lastAction = createdAt
+	}
+	if now.Sub(lastAction) < mergeQueuedRedispatchAfter {
+		return
+	}
+	// 10s 节流：仅在实际重投时刷新 updated_at 与租约，避免每个 tick 盲清租约重复开窗。
+	res, err := s.store.DB().ExecContext(ctx,
+		`UPDATE merge_tasks SET updated_at = ? WHERE merge_task_id = ? AND status = 'queued'`,
+		model.FormatTime(now), mt.MergeTaskID)
+	if err != nil {
+		return
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return
+	}
+	if s.leases != nil {
+		s.leases.release(mt.MergeTaskID)
+	}
+	repoID := managedRepoID(mt.ProjectID, mt.GroupID)
+	branches := s.collectGroupMergeBranches(ctx, group.GroupID, repoID, nil)
+	s.launchMergeTask(ctx, group, nil, mt, branches)
+}
+
+// reconcileActiveMergeTaskTimeout 处理 dispatched/pushing 卡死超限的合并任务并回退源任务。
+func (s *Server) reconcileActiveMergeTaskTimeout(ctx context.Context, mt db.MergeTask, now time.Time) {
+	updatedAt, ok := parseMergeTaskTime(mt.UpdatedAt)
+	if !ok {
+		updatedAt, ok = parseMergeTaskTime(mt.CreatedAt)
+	}
+	if !ok || now.Sub(updatedAt) < mergeActiveTimeout {
+		return
+	}
+	reason := fmt.Sprintf("合并任务 %s 停留在 %s 超过 %s 未完成，已自动失败并回退源任务", mt.MergeTaskID, mt.Status, mergeActiveTimeout)
+	if s.failStaleMergeTask(ctx, mt, mt.Status, reason, now) {
+		s.revertMergingTask(ctx, mt.SourceTaskID, reason)
+	}
+}
+
+// failStaleMergeTask 以状态条件更新原子收口过期合并任务，避免覆盖并发完成的回报。
+func (s *Server) failStaleMergeTask(ctx context.Context, mt db.MergeTask, expectedStatus, reason string, now time.Time) bool {
+	res, err := s.store.DB().ExecContext(ctx,
+		`UPDATE merge_tasks SET status = 'failed', merge_commit = '', conflict_files_json = '[]', error = ?, merge_grant_hash = '', updated_at = ?
+		 WHERE merge_task_id = ? AND status = ?`,
+		reason, model.FormatTime(now), mt.MergeTaskID, expectedStatus)
+	if err != nil {
+		return false
+	}
+	if rows, _ := res.RowsAffected(); rows != 1 {
+		return false
+	}
+	if s.leases != nil {
+		s.leases.release(mt.MergeTaskID)
+	}
+	_ = s.appendClusterEvent(ctx, mt.GroupID, mt.SourceTaskID, "merge_task_failed", map[string]any{
+		"merge_task_id": mt.MergeTaskID,
+		"executor_id":   mt.ExecutorID,
+		"status":        expectedStatus,
+		"error":         reason,
+	}, "system")
+	s.publishNewEvents(ctx)
+	return true
 }
 
 // watchdogTaskStatusEligible 判断任务是否处于执行端负责推进的状态。

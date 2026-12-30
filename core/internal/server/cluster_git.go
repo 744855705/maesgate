@@ -17,6 +17,7 @@ import (
 	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/mgit"
 	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/notify"
 )
 
 const (
@@ -51,6 +52,30 @@ func mergeTaskClosed(status string) bool {
 		return true
 	}
 	return false
+}
+
+// taskMergeableStatus 判断任务是否处于允许创建合并任务的状态。
+func taskMergeableStatus(status model.TaskStatus) bool {
+	switch status {
+	case model.StatusPendingVerify, model.StatusMerging, model.StatusDone:
+		return true
+	}
+	return false
+}
+
+// revertMergingTask 在合并失败/冲突/血缘失败或超时后，把仍处 merging 的源任务安全回退 pending_verify。
+func (s *Server) revertMergingTask(ctx context.Context, taskID, reason string) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || s.engine == nil {
+		return
+	}
+	task, err := s.engine.GetTask(ctx, taskID)
+	if err != nil || task == nil || task.Status != model.StatusMerging {
+		return
+	}
+	if _, _, err := s.engine.RevertMergeToPendingVerify(ctx, taskID, reason); err != nil && ctx.Err() == nil {
+		s.logger.Printf("revert merging task %s after merge failure: %v", taskID, err)
+	}
 }
 
 // isMaesgateExecutable 判断当前进程是否以 maesgate 二进制身份运行。
@@ -515,6 +540,16 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 	if taskID == "" {
 		taskID = strings.TrimSpace(req.SourceTaskID)
 	}
+	isGroupLevelMerge := taskID == ""
+	if isGroupLevelMerge {
+		if group.Status != model.GroupPendingMerge {
+			writeError(w, http.StatusConflict, "group_not_pending_merge", "group-level merge requires status pending_merge, got "+string(group.Status))
+			return
+		}
+	} else if group.Status == model.GroupDone || group.Status == model.GroupAbandoned {
+		writeError(w, http.StatusConflict, "group_closed", "group is already "+string(group.Status))
+		return
+	}
 	var task *model.Task
 	var allTasks []model.Task
 	if taskID == "" {
@@ -548,6 +583,10 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 		}
 		if task.GroupID != groupID {
 			writeError(w, http.StatusNotFound, "not_found", "task does not belong to this group")
+			return
+		}
+		if !taskMergeableStatus(task.Status) {
+			writeError(w, http.StatusConflict, "task_not_mergeable", "task "+taskID+" is "+string(task.Status)+", not in a mergeable state")
 			return
 		}
 	}
@@ -601,7 +640,6 @@ func (s *Server) handleGroupGitMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskBranchRef := normalizeBranchRef(mgit.TaskBranchRef(groupID, taskID))
-	isGroupLevelMerge := strings.TrimSpace(req.TaskID) == "" && strings.TrimSpace(req.SourceTaskID) == ""
 	baseBranchRef := normalizeBranchRef(req.BaseBranch)
 	if baseBranchRef == "" {
 		if isGroupLevelMerge {
@@ -747,6 +785,22 @@ func (s *Server) dispatchTaskIntegrationMerge(
 	lock.Lock()
 	defer lock.Unlock()
 
+	existing, err := s.store.ListMergeTasksByGroup(ctx, group.GroupID)
+	if err != nil {
+		return db.MergeTask{}, err
+	}
+	for i := range existing {
+		if mergeTaskActive(existing[i].Status) {
+			reason := fmt.Sprintf("group %s already has an active merge task %s in status %s", group.GroupID, existing[i].MergeTaskID, existing[i].Status)
+			// 若活跃任务正是本任务自身的上游合并，保留其 merging 状态等待既有合并收口；
+			// 其他任务的重复派发被拒后才回退，避免永久卡在 merging。
+			if existing[i].SourceTaskID != task.TaskID {
+				s.revertMergingTask(ctx, task.TaskID, reason)
+			}
+			return db.MergeTask{}, errors.New(reason)
+		}
+	}
+
 	targetBaseRef := normalizeBranchRef(mgit.GroupBaseRef(group.GroupID))
 	taskBaseCommit := strings.TrimSpace(task.EffectiveBaseCommit)
 	if taskBaseCommit == "" {
@@ -758,6 +812,7 @@ func (s *Server) dispatchTaskIntegrationMerge(
 	}
 	mergeTaskID, err := randomID("mt_")
 	if err != nil {
+		s.revertMergingTask(ctx, task.TaskID, "create merge task id: "+err.Error())
 		return db.MergeTask{}, err
 	}
 	requirementParts := make([]string, 0, 5)
@@ -791,10 +846,12 @@ func (s *Server) dispatchTaskIntegrationMerge(
 		UpdatedAt:          now,
 	}
 	if err := s.store.CreateMergeTask(ctx, mergeTask); err != nil {
+		s.revertMergingTask(ctx, task.TaskID, "create merge task: "+err.Error())
 		return db.MergeTask{}, err
 	}
 	if _, err := s.authSvc.IssueMergeGrant(ctx, mergeTaskID); err != nil {
 		_ = s.updateMergeTaskStatus(ctx, mergeTaskID, "failed", "issue merge grant: "+err.Error())
+		s.revertMergingTask(ctx, task.TaskID, "issue merge grant: "+err.Error())
 		return db.MergeTask{}, err
 	}
 	branches := []mergeSourceBranch{{
@@ -1019,7 +1076,7 @@ func (s *Server) mergeLaunchPrompt(group *model.Group, mergeTask db.MergeTask, b
 				"- Merge Task ID: `%s`\n"+
 				"- 工作区路径: `%s`\n"+
 				"- 源任务组集成分支: `%s` @ `%s`（已包含组内全部已完成子任务的渐进合入成果）\n"+
-				"- 目标分支: `%s`（ref: `%s`，任务组起始基线: `%s`）\n"+
+				"- 目标分支: `%s`（ref: `%s`，目标分支当前基线: `%s`）\n"+
 				"- Managed Git 仓库: `/git/%s.git`\n\n"+
 				"【执行步骤】\n"+
 				"1. 获取合并上下文与一次性 `merge_grant`：\n"+
@@ -1035,7 +1092,7 @@ func (s *Server) mergeLaunchPrompt(group *model.Group, mergeTask db.MergeTask, b
 			mergeTask.MergeTaskID,
 			group.RepoPath,
 			groupBaseRef, mergeTask.HeadCommit,
-			shortBase, mergeTask.TargetBaseBranch, mergeTask.TaskBaseCommit,
+			shortBase, mergeTask.TargetBaseBranch, firstNonEmpty(mergeTask.ExpectedBaseTip, mergeTask.TaskBaseCommit),
 			repoID,
 			mergeTask.MergeTaskID,
 			repoID, groupBaseRef, shortBase, mergeTask.MergeTaskID,
@@ -1113,6 +1170,10 @@ func (s *Server) handleMergeTaskContext(w http.ResponseWriter, r *http.Request) 
 	}
 	if mergeTaskClosed(mergeTask.Status) {
 		writeError(w, http.StatusConflict, "merge_task_closed", "merge task is already "+mergeTask.Status)
+		return
+	}
+	if mergeTask.Status == "pushing" {
+		writeError(w, http.StatusConflict, "merge_task_pushing", "merge task is already pushing; merge_grant cannot be refreshed")
 		return
 	}
 	repoID := managedRepoID(mergeTask.ProjectID, mergeTask.GroupID)
@@ -1259,6 +1320,7 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 				"error":         reason,
 			}, "executor")
 			s.publishNewEvents(ctx)
+			s.revertMergingTask(ctx, mergeTask.SourceTaskID, reason)
 			writeError(w, http.StatusConflict, "merge_lineage_invalid", reason)
 			return
 		}
@@ -1268,6 +1330,8 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		taskStatus := string(task.Status)
+		completedStage1 := false
+		groupDoneAfterStage1 := false
 		if task.Status == model.StatusDone {
 			// 任务组级合并（pending_merge → done）会产生新的合入提交，放行已 done 源任务的合并回报。
 			grp, grpErr := s.engine.GetGroup(ctx, mergeTask.GroupID)
@@ -1278,7 +1342,7 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			completed, unlocked, _, _, completeErr := s.engine.CompleteTask(ctx, task.TaskID, mergeCommit)
+			completed, unlocked, groupDone, _, completeErr := s.engine.CompleteTask(ctx, task.TaskID, mergeCommit)
 			if completeErr != nil {
 				_ = s.store.UpdateMergeTaskResult(ctx, mergeTaskID, "failed", "", "[]", completeErr.Error())
 				_ = s.appendClusterEvent(ctx, mergeTask.GroupID, mergeTask.SourceTaskID, "merge_task_failed", map[string]any{
@@ -1286,10 +1350,13 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 					"error":         completeErr.Error(),
 				}, "executor")
 				s.publishNewEvents(ctx)
+				s.revertMergingTask(ctx, mergeTask.SourceTaskID, completeErr.Error())
 				s.writeErr(w, completeErr)
 				return
 			}
 			taskStatus = string(completed.Status)
+			completedStage1 = true
+			groupDoneAfterStage1 = groupDone
 			// Stage 1 完成后：若任务组为 auto 派发模式，自动派发刚解锁的下游子任务（基于最新任务组集成分支）。
 			if grp, grpErr := s.engine.GetGroup(ctx, mergeTask.GroupID); grpErr == nil && grp != nil && grp.DispatchMode == model.DispatchAuto {
 				for _, downstream := range unlocked {
@@ -1301,6 +1368,19 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		}
+		if completedStage1 {
+			var stageGroup *model.Group
+			if grp, grpErr := s.engine.GetGroup(ctx, mergeTask.GroupID); grpErr == nil {
+				stageGroup = grp
+			}
+			if stageGroup != nil {
+				s.notifyManualGateReadyAfterUpstream(ctx, stageGroup, mergeTask.SourceTaskID)
+				if groupDoneAfterStage1 && stageGroup.Status == model.GroupPendingMerge {
+					s.notifyEvent(ctx, notify.EventGroupDone, mergeTask.GroupID, "", "任务组待合并", "全部子任务已终验通过，任务组已进入「待合并」状态，请在控制台任务组卡片或详情页点击「合并任务组」下发执行器合入目标分支")
+				}
+			}
+			s.notifyEvent(ctx, notify.EventTaskDone, mergeTask.GroupID, mergeTask.SourceTaskID, "任务终验通过", firstNonEmpty(task.Title, task.TaskID))
 		}
 		if err := s.store.UpdateMergeTaskResult(ctx, mergeTaskID, "merged", mergeCommit, "[]", ""); err != nil {
 			s.writeClusterErr(w, err)
@@ -1358,6 +1438,7 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 			"error":          message,
 		}, "executor")
 		s.publishNewEvents(ctx)
+		s.revertMergingTask(ctx, mergeTask.SourceTaskID, message)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
 			"merge_task_id":  mergeTaskID,
@@ -1382,6 +1463,7 @@ func (s *Server) handleMergeTaskReport(w http.ResponseWriter, r *http.Request) {
 			"error":         message,
 		}, "executor")
 		s.publishNewEvents(ctx)
+		s.revertMergingTask(ctx, mergeTask.SourceTaskID, message)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
 			"merge_task_id":  mergeTaskID,
@@ -1419,11 +1501,13 @@ func (s *Server) validateMergeLineage(ctx context.Context, repoID string, mergeT
 	if baseTip == "" {
 		baseTip = strings.TrimSpace(mergeTask.TaskBaseCommit)
 	}
-	headTip := strings.TrimSpace(mergeTask.HeadCommit)
+	// 优先使用源分支当前 tip，避免创建合并任务后源分支前进导致漏合新提交。
+	headTip := ""
+	if tip, err := s.mgitStore.BranchTip(ctx, repoID, mergeTask.SourceTaskBranch); err == nil {
+		headTip = strings.TrimSpace(tip)
+	}
 	if headTip == "" {
-		if tip, err := s.mgitStore.BranchTip(ctx, repoID, mergeTask.SourceTaskBranch); err == nil {
-			headTip = tip
-		}
+		headTip = strings.TrimSpace(mergeTask.HeadCommit)
 	}
 	if baseTip == "" || headTip == "" {
 		return "merge task is missing base or head lineage"

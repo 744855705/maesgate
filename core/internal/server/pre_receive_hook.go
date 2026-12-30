@@ -93,7 +93,12 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 			TaskID:  taskID,
 			Role:    role,
 		}
-		if _, _, isTask := mgit.ParseTaskRef(ref); !isTask {
+		if refGroup, _, isTask := mgit.ParseTaskRef(ref); isTask {
+			expectedRepoID := managedRepoID("", refGroup)
+			if repoID == "" || repoID != expectedRepoID {
+				return fmt.Errorf("task ref %s belongs to repository %s, not push repository %s", ref, expectedRepoID, repoID)
+			}
+		} else {
 			if _, isBase := mgit.ParseBaseRef(ref); isBase && repoID == "" {
 				return fmt.Errorf("missing repository id for protected base ref %s", ref)
 			}
@@ -125,6 +130,13 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 				input.MergeGrantValid = true
 				input.MergeGrantGroup = mergeTask.GroupID
 				input.MergeGrantRef = targetRef
+				expectedBaseTip := firstNonEmpty(strings.TrimSpace(mergeTask.ExpectedBaseTip), strings.TrimSpace(mergeTask.TaskBaseCommit))
+				headCommit := strings.TrimSpace(mergeTask.HeadCommit)
+				if expectedBaseTip == "" || headCommit == "" {
+					return fmt.Errorf("merge task %s is missing expected base tip or head commit lineage", mergeTaskID)
+				}
+				input.ExpectedBaseTip = expectedBaseTip
+				input.HeadCommit = headCommit
 				if _, seen := seenTasks[mergeTaskID]; !seen {
 					seenTasks[mergeTaskID] = struct{}{}
 					grantsToConsume = append(grantsToConsume, pendingGrant{mergeTaskID: mergeTaskID, grant: grant})
