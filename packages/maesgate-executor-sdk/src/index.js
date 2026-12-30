@@ -165,6 +165,17 @@ export function createBridgeRuntime(adapter, config = {}) {
       }
       if (raw.startsWith('{')) {
         const parsed = JSON.parse(raw);
+        const tokenAgentId = readString(parsed?.agent_id);
+        if (tokenAgentId && tokenAgentId !== adapter.id) {
+          if (!tokenWarned) {
+            tokenWarned = true;
+            log.warn(
+              `[maesgate-bridge] ignoring credential in ${runtimeConfig.tokenPath}: `
+              + `stored agent_id=${tokenAgentId} does not match executorId=${adapter.id}`,
+            );
+          }
+          return null;
+        }
         const tok = readString(parsed?.node_token ?? parsed?.token);
         if (tok) {
           tokenWarned = false;
@@ -786,7 +797,13 @@ export function createBridgeRuntime(adapter, config = {}) {
       return true;
     }
     lastRegisteredModelsKey = null;
-    if (result.status !== 0) {
+    if (result.status === 403) {
+      const errCode = readString(result.body?.error) ?? readString(result.body?.error_code) ?? '';
+      log.warn(
+        `[maesgate-bridge] executor registration rejected (403${errCode ? ` ${errCode}` : ''}) `
+        + `for executorId=${adapter.id}; check tokenPath=${runtimeConfig.tokenPath}`,
+      );
+    } else if (result.status !== 0) {
       log.debug(`[maesgate-bridge] executor registration failed with status ${result.status}`);
     }
     return false;
@@ -1089,7 +1106,11 @@ export function createBridgeRuntime(adapter, config = {}) {
         return;
       }
       if (!claim.ok) {
-        log.debug(`[maesgate-bridge] helper claim for ${runId} failed (status ${claim.status})`);
+        const errCode = readString(claim.body?.error) ?? readString(claim.body?.error_code) ?? '';
+        log.warn(
+          `[maesgate-bridge] helper claim for ${runId} failed (status ${claim.status}`
+          + `${errCode ? ` ${errCode}` : ''}, executorId=${adapter.id})`,
+        );
         return;
       }
       let rawResult;
@@ -1250,10 +1271,16 @@ export function createBridgeRuntime(adapter, config = {}) {
         signal: controller.signal,
       });
       if (!response.ok) {
-        await drain(response);
+        const errBody = await readJSONSafe(response);
+        const errCode = readString(errBody?.error) ?? readString(errBody?.error_code) ?? '';
         if (response.status === 401) {
           log.warn('[maesgate-bridge] node token rejected (401/revoked); clearing stored token and re-requesting approval');
           clearStoredToken();
+        } else if (response.status === 403 && errCode === 'executor_mismatch') {
+          log.warn(
+            `[maesgate-bridge] launcher stream rejected (403 executor_mismatch) for executorId=${adapter.id}; `
+            + `check tokenPath=${runtimeConfig.tokenPath} and re-authorize this executor`,
+          );
         } else {
           log.debug(`[maesgate-bridge] launcher stream rejected with status ${response.status}`);
         }
@@ -1517,6 +1544,16 @@ async function drain(response) {
     await response.text();
   } catch (err) {
     // Body already closed by the peer: the connection is released either way.
+  }
+}
+
+async function readJSONSafe(response) {
+  try {
+    const text = await response.text();
+    if (!text || !text.trim()) return null;
+    return JSON.parse(text);
+  } catch {
+    return null;
   }
 }
 

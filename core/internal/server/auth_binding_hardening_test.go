@@ -274,3 +274,48 @@ func TestSetAdminSessionCookieKeepsShortMaxAgeConsistent(t *testing.T) {
 		t.Fatalf("MaxAge=%d inconsistent with Expires (%s), diff=%.2fs", c.MaxAge, c.Expires, diff)
 	}
 }
+
+// TestExecutorRegisterAndHeartbeatEnforceIdentityBinding 确保执行器节点只能注册/续活自身 executor_id，
+// 防止多 profile 误用同一凭据时将其他执行器标成假 online。
+func TestExecutorRegisterAndHeartbeatEnforceIdentityBinding(t *testing.T) {
+	h := newHarness(t)
+	otherExec := makeTestNodeToken(t, h, "node-reg-other", RoleExecutor, "other-exec")
+
+	// 1. 合法自注册与心跳
+	code, body := h.do(http.MethodPost, "/api/v1/executors/register", h.execToken, map[string]any{
+		"executor_id":  "dsh",
+		"display_name": "DSH",
+		"kind":         "dsh",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("own executor register = %d %v, want 200", code, body)
+	}
+	code, body = h.do(http.MethodPost, "/api/v1/executors/dsh/heartbeat", h.execToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("own executor heartbeat = %d %v, want 200", code, body)
+	}
+
+	// 将 dsh 置回 offline，验证跨身份注册/心跳均被 403 拦截且不会篡改其在线状态
+	if err := h.server.executors.MarkOffline(context.Background(), "dsh"); err != nil {
+		t.Fatalf("mark dsh offline: %v", err)
+	}
+	code, body = h.do(http.MethodPost, "/api/v1/executors/register", otherExec, map[string]any{
+		"executor_id":  "dsh",
+		"display_name": "Spoofed DSH",
+		"kind":         "dsh",
+	})
+	if code != http.StatusForbidden || body["error"] != "executor_mismatch" {
+		t.Fatalf("cross-executor register = %d %v, want 403 executor_mismatch", code, body)
+	}
+	code, body = h.do(http.MethodPost, "/api/v1/executors/dsh/heartbeat", otherExec, nil)
+	if code != http.StatusForbidden || body["error"] != "executor_mismatch" {
+		t.Fatalf("cross-executor heartbeat = %d %v, want 403 executor_mismatch", code, body)
+	}
+	rec, err := h.server.executors.Get(context.Background(), "dsh")
+	if err != nil {
+		t.Fatalf("get dsh executor: %v", err)
+	}
+	if rec.Status != "offline" {
+		t.Fatalf("dsh status after rejected spoof = %q, want offline", rec.Status)
+	}
+}

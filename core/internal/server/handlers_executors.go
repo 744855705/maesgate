@@ -29,6 +29,11 @@ func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "executor_id is required")
 		return
 	}
+	if p, ok := principalOf(r); ok && p.isExecutorNode() && !p.matchesExecutor(executorID) {
+		// 执行器节点只能注册自身 executor_id，禁止跨执行器冒名注册或伪造他人在线。
+		writeFlatError(w, http.StatusForbidden, "executor_mismatch", "executor_id does not match authenticated executor identity")
+		return
+	}
 	models := make([]model.ExecutorModelInfo, 0, len(req.Models))
 	for _, m := range req.Models {
 		id := strings.TrimSpace(m.ID)
@@ -71,6 +76,11 @@ func (s *Server) handleExecutorHeartbeat(w http.ResponseWriter, r *http.Request)
 	executorID := strings.TrimSpace(r.PathValue("id"))
 	if executorID == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "executor_id is required")
+		return
+	}
+	if p, ok := principalOf(r); ok && p.isExecutorNode() && !p.matchesExecutor(executorID) {
+		// 执行器节点只能续活自身 executor_id，禁止替他人续活或伪造在线状态。
+		writeFlatError(w, http.StatusForbidden, "executor_mismatch", "executor_id does not match authenticated executor identity")
 		return
 	}
 	record, err := s.executors.Heartbeat(r.Context(), executorID)

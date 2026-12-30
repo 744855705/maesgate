@@ -9,7 +9,7 @@ export interface MaesGateBridgeConfig {
   enabled?: boolean;
   /** MaesGate daemon origin, no trailing slash. Default: http://127.0.0.1:7420. */
   serverUrl?: string;
-  /** Executor token file; supports `~` and MAESGATE_HOME. Default: ~/.maesgate/executor.token. */
+  /** Executor token file; supports `~` and MAESGATE_HOME. Default: ~/.maesgate-agent/credentials/bridge-<executorId>.json. */
   tokenPath?: string;
   /** Executor id registered to MaesGate; overridden by MAESGATE_EXECUTOR_ID. Default: dsh. */
   executorId?: string;

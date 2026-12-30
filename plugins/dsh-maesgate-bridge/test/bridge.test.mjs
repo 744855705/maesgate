@@ -204,6 +204,12 @@ test('packaging: exports the expected plugin identity and no hard injections', (
   assert.equal(name, 'maesgate-bridge');
   assert.deepEqual(inject, []);
   assert.equal(typeof apply, 'function');
+  const patchYml = fs.readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(
+    patchYml,
+    /^\s*tokenPath\s*:/m,
+    'cordis.patch.yml must not hardcode a shared tokenPath across DSH profiles',
+  );
 });
 
 test('resolveTokenPath expands ~ and rebases the default root onto MAESGATE_HOME', () => {

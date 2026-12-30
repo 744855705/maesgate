@@ -801,3 +801,145 @@ test('registerExecutor reports git_identity and launch_session forwards temporar
     fs.rmSync(tokenDir, { recursive: true, force: true });
   }
 });
+
+test('readToken rejects JSON credentials whose agent_id does not match adapter.id', async () => {
+  const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maesgate-sdk-mismatch-'));
+  const tokenPath = path.join(tokenDir, 'executor.token');
+  fs.writeFileSync(tokenPath, JSON.stringify({
+    node_id: 'node-dsh-web',
+    agent_id: 'dsh-web',
+    role: 'executor',
+    node_token: 'mgn_wrong.secret',
+  }), 'utf8');
+
+  let registerCalls = 0;
+  let launcherCalls = 0;
+  let helloAgentId = null;
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+    if (req.method === 'POST' && url.pathname === '/api/v1/executors/register') {
+      registerCalls += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/events/launcher') {
+      launcherCalls += 1;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end();
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/nodes/hello') {
+      helloAgentId = body?.agent_id ?? null;
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const warnings = [];
+  const runtime = createBridgeRuntime(
+    {
+      id: 'dsh-desktop',
+      displayName: 'DeepSeek Harness (desktop)',
+      kind: 'dsh',
+      capabilities: { autoSession: true, steer: true, interrupt: true, questionModal: true },
+      createSession: async () => ({ sessionId: 's1' }),
+      sendMessage: async () => true,
+      cancelTurn: async () => true,
+      subscribeEvents: () => () => {},
+    },
+    {
+      serverUrl: `http://127.0.0.1:${port}`,
+      tokenPath,
+      reconnectBaseMs: 50,
+      reconnectMaxMs: 100,
+      logger: { warn: (msg) => warnings.push(msg), info() {}, debug() {}, error() {} },
+    },
+  );
+  runtime.start();
+  try {
+    for (let i = 0; i < 40 && !helloAgentId; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(registerCalls, 0, 'mismatched credential must not be used for executor registration');
+    assert.equal(launcherCalls, 0, 'mismatched credential must not be used for launcher SSE');
+    assert.equal(helloAgentId, 'dsh-desktop', 'bridge should fall back to authorizing its own executor identity');
+    assert.ok(
+      warnings.some((w) => w.includes('dsh-web') && w.includes('dsh-desktop')),
+      `expected mismatch warning, got: ${JSON.stringify(warnings)}`,
+    );
+  } finally {
+    await runtime.dispose();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tokenDir, { recursive: true, force: true });
+  }
+});
+
+test('launcher 403 executor_mismatch logs an explicit warning without deleting token file', async () => {
+  const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maesgate-sdk-403-'));
+  const tokenPath = path.join(tokenDir, 'executor.token');
+  fs.writeFileSync(tokenPath, 'plain-mismatched-token\n', 'utf8');
+
+  let launcher403Count = 0;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'POST' && url.pathname === '/api/v1/executors/register') {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'executor_mismatch' }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/events/launcher') {
+      launcher403Count += 1;
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'executor_mismatch' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const warnings = [];
+  const runtime = createBridgeRuntime(
+    {
+      id: 'dsh-desktop',
+      displayName: 'DeepSeek Harness (desktop)',
+      kind: 'dsh',
+      capabilities: { autoSession: true, steer: true, interrupt: true, questionModal: true },
+      createSession: async () => ({ sessionId: 's1' }),
+      sendMessage: async () => true,
+      cancelTurn: async () => true,
+      subscribeEvents: () => () => {},
+    },
+    {
+      serverUrl: `http://127.0.0.1:${port}`,
+      tokenPath,
+      reconnectBaseMs: 50,
+      reconnectMaxMs: 100,
+      logger: { warn: (msg) => warnings.push(msg), info() {}, debug() {}, error() {} },
+    },
+  );
+  runtime.start();
+  try {
+    for (let i = 0; i < 40 && launcher403Count === 0; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(launcher403Count >= 1, 'expected launcher SSE attempt');
+    assert.ok(fs.existsSync(tokenPath), '403 executor_mismatch must not delete potentially shared token file');
+    assert.ok(
+      warnings.some((w) => w.includes('403 executor_mismatch') && w.includes('dsh-desktop')),
+      `expected 403 executor_mismatch warning, got: ${JSON.stringify(warnings)}`,
+    );
+  } finally {
+    await runtime.dispose();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tokenDir, { recursive: true, force: true });
+  }
+});
