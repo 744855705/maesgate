@@ -723,30 +723,49 @@ class DSHExecutorAdapter {
     }
   }
 
-  async disposeSession(req) {
+  async archiveSession(req) {
     const sessionId = readString(req?.sessionId);
     if (!sessionId) return false;
+    const stopActivity = Boolean(req?.stopActivity);
     const workspaceRegistry = softService(this._ctx, 'workspaceRegistry', this._log);
     const workspaceController = softService(this._ctx, 'workspaceController', this._log);
+    const sessionController = softService(this._ctx, 'sessionController', this._log);
+    const sessions = softService(this._ctx, 'sessions', this._log);
     try {
       if (typeof workspaceRegistry?.archiveSession === 'function') {
-        const result = workspaceRegistry.archiveSession(sessionId, { stopActivity: true });
+        const result = workspaceRegistry.archiveSession(sessionId, { stopActivity });
         if (result && typeof result.then === 'function') await result;
-        this._log.info(`[maesgate-bridge] archived discarded session ${sessionId} via workspaceRegistry`);
+        this._log.info(`[maesgate-bridge] archived session ${sessionId} via workspaceRegistry`);
         return true;
       }
       if (typeof workspaceController?.archiveSession === 'function') {
-        const result = workspaceController.archiveSession({ sessionId, stopActivity: true });
+        const result = workspaceController.archiveSession({ sessionId, stopActivity });
         if (result && typeof result.then === 'function') await result;
-        this._log.info(`[maesgate-bridge] archived discarded session ${sessionId} via workspaceController`);
+        this._log.info(`[maesgate-bridge] archived session ${sessionId} via workspaceController`);
         return true;
       }
-      this._log.debug(`[maesgate-bridge] archiveSession unavailable for discarded session ${sessionId}`);
+      if (typeof sessionController?.archive === 'function') {
+        const result = sessionController.archive({ sessionId });
+        if (result && typeof result.then === 'function') await result;
+        this._log.info(`[maesgate-bridge] archived session ${sessionId} via sessionController`);
+        return true;
+      }
+      if (typeof sessions?.archive === 'function') {
+        const result = sessions.archive(sessionId);
+        if (result && typeof result.then === 'function') await result;
+        this._log.info(`[maesgate-bridge] archived session ${sessionId} via sessions`);
+        return true;
+      }
+      this._log.debug(`[maesgate-bridge] archiveSession unavailable for session ${sessionId}`);
       return false;
     } catch (err) {
-      this._log.debug(`[maesgate-bridge] disposeSession(${sessionId}) skipped (${describeError(err)})`);
+      this._log.debug(`[maesgate-bridge] archiveSession(${sessionId}) skipped (${describeError(err)})`);
       return false;
     }
+  }
+
+  async disposeSession(req) {
+    return this.archiveSession({ sessionId: req?.sessionId, stopActivity: true });
   }
 
   subscribeEvents(emit) {

@@ -391,6 +391,31 @@ func (s *Server) publishCancelSession(task *model.Task, seq int64, reason string
 	s.hub.publish(eventChannelUI, f)
 }
 
+// publishArchiveSession 向指定执行器定向下发 archive_session 控制帧，在执行器端归档对话（不删除历史）。
+func (s *Server) publishArchiveSession(executorID, groupID, taskID, mergeTaskID, sessionID, reason string, stopActivity bool) {
+	executorID = strings.TrimSpace(executorID)
+	sessionID = strings.TrimSpace(sessionID)
+	if executorID == "" || sessionID == "" {
+		return
+	}
+	payload := map[string]any{
+		"group_id":      strings.TrimSpace(groupID),
+		"task_id":       strings.TrimSpace(taskID),
+		"merge_task_id": strings.TrimSpace(mergeTaskID),
+		"executor_id":   executorID,
+		"session_id":    sessionID,
+		"reason":        strings.TrimSpace(reason),
+		"stop_activity": stopActivity,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	f := frame{name: "archive_session", data: raw}
+	s.launcher.RouteArchive(context.Background(), executorID, raw)
+	s.hub.publish(eventChannelUI, f)
+}
+
 // hasActiveObserver 判断该任务当前是否有仍存活的 watch 观察者（跨进程以数据库为准）。
 func (s *Server) hasActiveObserver(ctx context.Context, taskID string) bool {
 	observers, err := s.store.ListObservers(ctx, taskID)

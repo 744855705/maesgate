@@ -11,7 +11,7 @@
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
     "task_escalated", "task_cancelled", "wake_session", "launch_session", "cancel_session",
     "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated",
-    "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "session_discarded", "executor_question", "question_answered",
+    "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "session_discarded", "session_archived", "executor_question", "question_answered",
     "merge_task_created", "merge_task_dispatched", "merge_task_merged", "merge_task_conflict", "merge_task_failed", "task_branch_deleted"
   ];
   var DEFAULT_SSE_URL = "/api/v1/events/ui";

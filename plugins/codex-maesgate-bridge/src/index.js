@@ -31,7 +31,7 @@ const MAX_EXCERPT_CHARS = 10_000;
 const DEFAULT_CLIENT_INFO = {
   name: 'codex-maesgate-bridge',
   title: 'Codex MaesGate Bridge',
-  version: '2.0.0',
+  version: '2.0.1',
 };
 
 /**
@@ -348,6 +348,25 @@ class CodexExecutorAdapter {
     if (typeof emit !== 'function') throw new TypeError('subscribeEvents(emit) requires a function');
     this._emitters.add(emit);
     return () => { this._emitters.delete(emit); };
+  }
+
+  async archiveSession(req) {
+    const sessionId = readString(req?.sessionId);
+    if (!sessionId) return false;
+    const state = this._sessions.get(sessionId);
+    if (state) this._resolveWaiters(state, null);
+    this._sessions.delete(sessionId);
+    try {
+      const client = await this._ensureClient();
+      if (client && typeof client.request === 'function') {
+        await client.request('thread/archive', { threadId: sessionId });
+        this._log.info(`[codex-maesgate-bridge] archived thread ${sessionId}`);
+        return true;
+      }
+    } catch (err) {
+      this._log.debug(`[codex-maesgate-bridge] archiveSession(${sessionId}) skipped (${describeError(err)})`);
+    }
+    return false;
   }
 
   async disposeSession(req) {

@@ -118,6 +118,7 @@ type MergeTask struct {
 	RequirementSummary string `json:"requirement_summary"`
 	ChangeSummary      string `json:"change_summary"`
 	ExecutorID         string `json:"executor_id"`
+	SessionID          string `json:"session_id,omitempty"`
 	MergeGrantHash     string `json:"merge_grant_hash,omitempty"`
 	Status             string `json:"status"`
 	MergeCommit        string `json:"merge_commit,omitempty"`
@@ -647,12 +648,12 @@ func (s *Store) CreateMergeTask(ctx context.Context, mt MergeTask) error {
 		INSERT INTO merge_tasks (
 			merge_task_id, source_task_id, group_id, project_id, folder_name, workspace_id,
 			source_task_branch, target_base_branch, task_base_commit, expected_base_tip, head_commit,
-			requirement_summary, change_summary, executor_id, merge_grant_hash,
+			requirement_summary, change_summary, executor_id, session_id, merge_grant_hash,
 			status, merge_commit, conflict_files_json, error, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, mt.MergeTaskID, mt.SourceTaskID, mt.GroupID, mt.ProjectID, mt.FolderName, mt.WorkspaceID,
 		mt.SourceTaskBranch, mt.TargetBaseBranch, mt.TaskBaseCommit, mt.ExpectedBaseTip, mt.HeadCommit,
-		mt.RequirementSummary, mt.ChangeSummary, mt.ExecutorID, mt.MergeGrantHash,
+		mt.RequirementSummary, mt.ChangeSummary, mt.ExecutorID, strings.TrimSpace(mt.SessionID), mt.MergeGrantHash,
 		mt.Status, mt.MergeCommit, mt.ConflictFilesJSON, mt.Error, mt.CreatedAt, mt.UpdatedAt)
 	return err
 }
@@ -662,12 +663,12 @@ func (s *Store) GetMergeTask(ctx context.Context, mergeTaskID string) (MergeTask
 	err := s.db.QueryRowContext(ctx, `
 		SELECT merge_task_id, source_task_id, group_id, project_id, folder_name, workspace_id,
 		       source_task_branch, target_base_branch, task_base_commit, expected_base_tip, head_commit,
-		       requirement_summary, change_summary, executor_id, merge_grant_hash,
+		       requirement_summary, change_summary, executor_id, session_id, merge_grant_hash,
 		       status, merge_commit, conflict_files_json, error, created_at, updated_at
 		FROM merge_tasks WHERE merge_task_id = ?
 	`, mergeTaskID).Scan(&mt.MergeTaskID, &mt.SourceTaskID, &mt.GroupID, &mt.ProjectID, &mt.FolderName, &mt.WorkspaceID,
 		&mt.SourceTaskBranch, &mt.TargetBaseBranch, &mt.TaskBaseCommit, &mt.ExpectedBaseTip, &mt.HeadCommit,
-		&mt.RequirementSummary, &mt.ChangeSummary, &mt.ExecutorID, &mt.MergeGrantHash,
+		&mt.RequirementSummary, &mt.ChangeSummary, &mt.ExecutorID, &mt.SessionID, &mt.MergeGrantHash,
 		&mt.Status, &mt.MergeCommit, &mt.ConflictFilesJSON, &mt.Error, &mt.CreatedAt, &mt.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MergeTask{}, ErrNotFound
@@ -679,7 +680,7 @@ func (s *Store) ListMergeTasksByGroup(ctx context.Context, groupID string) ([]Me
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT merge_task_id, source_task_id, group_id, project_id, folder_name, workspace_id,
 		       source_task_branch, target_base_branch, task_base_commit, expected_base_tip, head_commit,
-		       requirement_summary, change_summary, executor_id, merge_grant_hash,
+		       requirement_summary, change_summary, executor_id, session_id, merge_grant_hash,
 		       status, merge_commit, conflict_files_json, error, created_at, updated_at
 		FROM merge_tasks WHERE group_id = ? ORDER BY created_at DESC
 	`, groupID)
@@ -692,13 +693,29 @@ func (s *Store) ListMergeTasksByGroup(ctx context.Context, groupID string) ([]Me
 		var mt MergeTask
 		if err := rows.Scan(&mt.MergeTaskID, &mt.SourceTaskID, &mt.GroupID, &mt.ProjectID, &mt.FolderName, &mt.WorkspaceID,
 			&mt.SourceTaskBranch, &mt.TargetBaseBranch, &mt.TaskBaseCommit, &mt.ExpectedBaseTip, &mt.HeadCommit,
-			&mt.RequirementSummary, &mt.ChangeSummary, &mt.ExecutorID, &mt.MergeGrantHash,
+			&mt.RequirementSummary, &mt.ChangeSummary, &mt.ExecutorID, &mt.SessionID, &mt.MergeGrantHash,
 			&mt.Status, &mt.MergeCommit, &mt.ConflictFilesJSON, &mt.Error, &mt.CreatedAt, &mt.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, mt)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) UpdateMergeTaskSessionID(ctx context.Context, mergeTaskID, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if strings.TrimSpace(mergeTaskID) == "" || sessionID == "" {
+		return nil
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE merge_tasks SET session_id = ?, updated_at = ? WHERE merge_task_id = ?`, sessionID, nowRFC3339(), mergeTaskID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) UpdateMergeTaskGrantHash(ctx context.Context, mergeTaskID, grantHash string) error {

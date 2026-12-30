@@ -101,6 +101,7 @@ type LauncherRouter interface {
 	RouteLaunch(ctx context.Context, task *model.Task, payload []byte)
 	RouteWake(ctx context.Context, task *model.Task, payload []byte)
 	RouteCancel(ctx context.Context, task *model.Task, payload []byte)
+	RouteArchive(ctx context.Context, executorID string, payload []byte)
 	RouteHelperRequest(ctx context.Context, executorID string, payload []byte)
 	RouteHelperCancel(ctx context.Context, executorID string, payload []byte)
 }
@@ -220,6 +221,11 @@ func (r *DefaultLauncherRouter) RouteWake(ctx context.Context, task *model.Task,
 // RouteCancel 路由 cancel_session 帧。
 func (r *DefaultLauncherRouter) RouteCancel(ctx context.Context, task *model.Task, payload []byte) {
 	r.route(ctx, "cancel_session", task, payload)
+}
+
+// RouteArchive 定向路由 archive_session 帧到目标执行器，绝不跨执行器广播。
+func (r *DefaultLauncherRouter) RouteArchive(_ context.Context, executorID string, payload []byte) {
+	r.routeExecutor(executorID, "archive_session", payload)
 }
 
 // RouteHelperRequest 定向推送 helper_request；helper 必须绑定目标执行器，绝不广播。

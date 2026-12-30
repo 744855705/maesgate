@@ -120,7 +120,7 @@ export function validateAdapter(adapter) {
       throw new TypeError(`ExecutorAdapter.${field} must be a function`);
     }
   }
-  for (const field of ['disposeSession', 'handleQuestion', 'onManagedSessionChange']) {
+  for (const field of ['disposeSession', 'archiveSession', 'handleQuestion', 'onManagedSessionChange']) {
     if (adapter[field] !== undefined && typeof adapter[field] !== 'function') {
       throw new TypeError(`ExecutorAdapter.${field} must be a function when provided`);
     }
@@ -945,6 +945,46 @@ export function createBridgeRuntime(adapter, config = {}) {
     }
   }
 
+  async function handleArchiveSession(payload) {
+    const sessionId = readString(payload?.session_id) ?? readString(payload?.sessionId);
+    if (!sessionId) {
+      log.warn('[maesgate-bridge] archive_session ignored: session_id missing');
+      return;
+    }
+    const stopActivity = payload?.stop_activity === true;
+    if (stopActivity) {
+      try {
+        await adapter.cancelTurn({ sessionId });
+      } catch (err) {
+        log.debug(`[maesgate-bridge] adapter.cancelTurn(${sessionId}) before archive failed (${describeError(err)})`);
+      }
+    }
+    unmarkManaged(sessionId);
+    const req = {
+      sessionId,
+      groupId: readString(payload?.group_id) ?? readString(payload?.groupId) ?? '',
+      taskId: readString(payload?.task_id) ?? readString(payload?.taskId) ?? '',
+      mergeTaskId: readString(payload?.merge_task_id) ?? readString(payload?.mergeTaskId) ?? '',
+      reason: readString(payload?.reason) ?? '',
+      stopActivity,
+    };
+    if (typeof adapter.archiveSession === 'function') {
+      try {
+        await adapter.archiveSession(req);
+      } catch (err) {
+        log.warn(`[maesgate-bridge] adapter.archiveSession(${sessionId}) failed (${describeError(err)})`);
+      }
+      return;
+    }
+    if (typeof adapter.disposeSession === 'function') {
+      try {
+        await adapter.disposeSession({ sessionId });
+      } catch (err) {
+        log.debug(`[maesgate-bridge] adapter.disposeSession(${sessionId}) fallback failed (${describeError(err)})`);
+      }
+    }
+  }
+
   function enqueue(eventName, payload) {
     queue = queue
       .then(async () => {
@@ -1188,7 +1228,7 @@ export function createBridgeRuntime(adapter, config = {}) {
     }
     if (dataLines.length === 0) return;
     const isHelperFrame = eventName === 'helper_request' || eventName === 'helper_cancel';
-    if (!isHelperFrame && eventName !== 'launch_session' && eventName !== 'wake_session' && eventName !== 'cancel_session') return;
+    if (!isHelperFrame && eventName !== 'launch_session' && eventName !== 'wake_session' && eventName !== 'cancel_session' && eventName !== 'archive_session') return;
     let payload;
     try {
       payload = JSON.parse(dataLines.join('\n'));
@@ -1215,6 +1255,12 @@ export function createBridgeRuntime(adapter, config = {}) {
       // Preempt the serial queue so emergency stops and task cancellations abort runaway turns immediately.
       void handleCancelSession(payload).catch((err) => {
         log.warn(`[maesgate-bridge] cancel_session handler failed (${describeError(err)})`);
+      });
+      return;
+    }
+    if (eventName === 'archive_session') {
+      void handleArchiveSession(payload).catch((err) => {
+        log.warn(`[maesgate-bridge] archive_session handler failed (${describeError(err)})`);
       });
       return;
     }

@@ -1,6 +1,6 @@
 {
   "name": "maesgate",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Single-entry /maesgate Architect orchestrator for MaesGate v2.0.0: pure HTTP API + Managed Git + maesgate-agent, dual-gate plan & delivery verification, and graded intervention.",
   "author": "744855705",
   "license": "MIT",

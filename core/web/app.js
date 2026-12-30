@@ -9,7 +9,7 @@
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
     "task_escalated", "task_cancelled", "wake_session", "launch_session", "cancel_session",
     "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated",
-    "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "session_discarded", "executor_question", "question_answered",
+    "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "session_discarded", "session_archived", "executor_question", "question_answered",
     "merge_task_created", "merge_task_dispatched", "merge_task_merged", "merge_task_conflict", "merge_task_failed", "task_branch_deleted"
   ];
   var STATUS_LABELS = {
@@ -55,7 +55,7 @@
     architectFilter: "", executorFilter: "", executors: [], executorsError: "", executorStatusTab: "online", executorHostFilter: "",
     editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {},
     selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false,
-    groupDetailData: null, taskDetailBundle: null, groupDiffData: null, groupMetricsData: null,
+    groupDetailData: null, taskDetailBundle: null, groupDiffData: null, groupMetricsData: null, groupSessionsData: null,
     groupDocTab: "design", taskDocTab: "design", docRawMode: {},
     manualGateBusy: false
   };
@@ -1776,6 +1776,10 @@
     var mergeButton = status === "pending_merge"
       ? `<button class="btn btn-primary btn-sm" type="button" data-group-git-merge="${escapeHtml(group.group_id)}">🔀 合并任务组</button>`
       : "";
+    var hasSessions = tasks.some(function (t) { return !!String(t.session_id || "").trim(); }) || status === "done" || status === "pending_merge";
+    var archiveSessionsButton = hasSessions && status !== "staged"
+      ? `<button class="btn btn-ghost btn-sm" type="button" data-group-archive-sessions="${escapeHtml(group.group_id)}" title="在执行器端归档本任务组关联的对话（任务系统仍保留 session_id 以便按 ID 溯源）">📦 归档对话</button>`
+      : "";
     var deleteButton = status === "staged"
       ? `<button class="btn btn-danger btn-sm" type="button" data-delete-group="${escapeHtml(group.group_id)}">删除暂存</button>`
       : "";
@@ -1848,6 +1852,7 @@
           <span class="group-count">${tasks.length} 个任务</span>
           <button class="btn btn-sm" type="button" data-open-group="${escapeHtml(group.group_id)}">详情</button>
           ${mergeButton}
+          ${archiveSessionsButton}
           ${interventionButton}
           ${dispatchButton}
           ${deleteButton}
@@ -2214,7 +2219,8 @@
       var results = await Promise.all([
         api("/api/v1/groups/" + encodeURIComponent(groupId) + "/detail"),
         api("/api/v1/groups/" + encodeURIComponent(groupId) + "/diff").catch(function () { return null; }),
-        api("/api/v1/groups/" + encodeURIComponent(groupId) + "/metrics").catch(function () { return null; })
+        api("/api/v1/groups/" + encodeURIComponent(groupId) + "/metrics").catch(function () { return null; }),
+        api("/api/v1/groups/" + encodeURIComponent(groupId) + "/sessions").catch(function () { return null; })
       ]);
       var detail = results[0];
       if (seq !== requestSeq.groupDrawer || state.selectedGroupId !== groupId) { return; }
@@ -2224,6 +2230,7 @@
       state.groupDetailData = detail;
       state.groupDiffData = results[1] && results[1].diff ? results[1].diff : null;
       state.groupMetricsData = results[2] && results[2].metrics ? results[2].metrics : (detail.metrics || null);
+      state.groupSessionsData = results[3] && results[3].ok ? results[3] : null;
       renderGroupPage(detail);
     } catch (err) {
       if (seq !== requestSeq.groupDrawer || state.selectedGroupId !== groupId) { return; }
@@ -2259,9 +2266,19 @@
     var interventionBadge = needsIntervention ? `<span class="intervention-badge">⚠ 需要介入</span>` : "";
     var recoveryStrip = recovery ? recoverySummaryHtml(recovery) : "";
 
+    var groupSessions = state.groupSessionsData && state.groupSessionsData.group_id === group.group_id && Array.isArray(state.groupSessionsData.sessions)
+      ? state.groupSessionsData.sessions
+      : [];
+    var groupSessionsTotal = groupSessions.length;
+    var groupSessionsArchived = groupSessions.filter(function (item) { return !!item.archived; }).length;
+    var showGroupArchiveBtn = status !== "staged" && (groupSessionsTotal > 0 || tasks.some(function (t) { return !!String(t.session_id || "").trim(); }) || status === "done" || status === "pending_merge");
+    var groupArchiveLabel = groupSessionsTotal > 0
+      ? ("📦 归档执行器对话（" + groupSessionsArchived + "/" + groupSessionsTotal + "）")
+      : "📦 归档执行器对话";
     byId("group-page-crumb").textContent = (group.group_id || "任务组") + " · " + (group.title || "");
     byId("group-page-actions").innerHTML = `
       ${status === "pending_merge" ? `<button class="btn btn-primary btn-sm" type="button" data-group-git-merge="${escapeHtml(group.group_id)}">🔀 合并任务组</button>` : ""}
+      ${showGroupArchiveBtn ? `<button class="btn btn-ghost btn-sm" type="button" data-group-archive-sessions="${escapeHtml(group.group_id)}" title="在执行器端归档本任务组关联的对话，任务系统仍保留 session_id 以便按 ID 检索">${escapeHtml(groupArchiveLabel)}</button>` : ""}
       ${needsIntervention && interventionTaskId ? `<button class="btn btn-danger btn-sm" type="button" data-jump-task="${escapeHtml(interventionTaskId)}">去处理介入</button>` : ""}
       ${readyCount > 0 ? `<button class="btn btn-primary btn-sm" type="button" data-group-page-dispatch="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>` : ""}
       ${status === "staged" ? `<button class="btn btn-danger btn-sm" type="button" data-group-detail-delete="${escapeHtml(group.group_id)}">删除暂存组</button>` : ""}
@@ -2398,6 +2415,37 @@
         </div>
       </div>`;
     }).join("") : `<p class="muted">该任务组暂无子任务。</p>`;
+    var sessionRowsHtml = groupSessions.length ? groupSessions.map(function (item) {
+      var kindLabel = item.kind === "merge" ? "合并会话" : (item.kind === "discarded" ? "废弃会话" : "任务会话");
+      var refLabel = item.merge_task_id ? (item.merge_task_id + (item.task_id ? " · " + item.task_id : "")) : (item.task_id || "—");
+      var stateBadge = item.archived
+        ? `<span class="session-archive-badge is-archived" title="${item.archived_at ? "归档时间：" + escapeHtml(formatTime(item.archived_at)) : ""}">📦 已归档</span>`
+        : (item.active
+            ? `<span class="session-archive-badge is-active">🟢 进行中</span>`
+            : `<span class="session-archive-badge is-pending">待归档</span>`);
+      var onlineText = item.executor_id ? (item.executor_id + (item.executor_online ? " (在线)" : " (离线)")) : "—";
+      var archiveOneBtn = !item.active
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-group-archive-one-session="${escapeHtml(item.session_id)}" data-group-id="${escapeHtml(group.group_id)}">${item.archived ? "再次归档" : "归档"}</button>`
+        : "";
+      return `<div class="group-session-row" data-session-id="${escapeHtml(item.session_id)}">
+        <div class="group-session-info">
+          <div class="group-session-top">
+            <span class="session-kind-tag">${escapeHtml(kindLabel)}</span>
+            <strong>${escapeHtml(refLabel)}</strong>
+            ${stateBadge}
+            <span class="muted">执行器 <code>${escapeHtml(onlineText)}</code></span>
+          </div>
+          <div class="group-session-id-line">
+            <span class="muted">Session ID:</span>
+            <code class="session-id-code">${escapeHtml(item.session_id)}</code>
+          </div>
+        </div>
+        <div class="group-session-actions">
+          <button class="btn btn-ghost btn-sm" type="button" data-copy-session-id="${escapeHtml(item.session_id)}">复制 Session ID</button>
+          ${archiveOneBtn}
+        </div>
+      </div>`;
+    }).join("") : `<p class="muted">该任务组暂无关联的执行器会话记录。</p>`;
     byId("group-page-tasks").innerHTML = `
       <div class="card-head">
         <div>
@@ -2406,6 +2454,16 @@
         </div>
       </div>
       <div class="group-task-list">${taskRows}</div>
+      <div class="group-sessions-box" id="group-sessions-panel">
+        <div class="card-head">
+          <div>
+            <h3>📦 执行器会话记录（共 ${groupSessionsTotal} 条 · 已归档 ${groupSessionsArchived} 条）</h3>
+            <p class="muted">归档仅收起执行器端对话列表，不会删除会话历史；随时可在此复制 Session ID 到执行器中精准查找。</p>
+          </div>
+          ${showGroupArchiveBtn ? `<button class="btn btn-primary btn-sm" type="button" data-group-archive-sessions="${escapeHtml(group.group_id)}">📦 一键归档本组对话</button>` : ""}
+        </div>
+        <div class="group-session-list">${sessionRowsHtml}</div>
+      </div>
     `;
 
     if (!state.groupDocTab) {
@@ -2567,9 +2625,12 @@
       groupCrumb.classList.add("hidden");
       groupSep.classList.add("hidden");
     }
-    byId("task-page-actions").innerHTML = task.group_id
-      ? `<button class="btn btn-sm" type="button" data-open-group-from-task="${escapeHtml(task.group_id)}">查看所属任务组详情</button>`
-      : "";
+    var taskSessionId = String(task.session_id || "").trim();
+    byId("task-page-actions").innerHTML = `
+      ${taskSessionId ? `<button class="btn btn-ghost btn-sm" type="button" data-copy-session-id="${escapeHtml(taskSessionId)}">复制 Session ID</button>` : ""}
+      ${taskSessionId ? `<button class="btn btn-ghost btn-sm" type="button" data-task-archive-session="${escapeHtml(task.task_id)}" title="在执行器端归档该子任务关联的对话（保留 session_id）">📦 归档对话</button>` : ""}
+      ${task.group_id ? `<button class="btn btn-sm" type="button" data-open-group-from-task="${escapeHtml(task.group_id)}">查看所属任务组详情</button>` : ""}
+    `;
 
     var held = !!task.manual_hold;
     var holdReason = String(task.manual_hold_reason || "").trim();
@@ -2614,6 +2675,7 @@
             <span>所属任务组 <code>${escapeHtml(task.group_id || "—")}</code>（${escapeHtml(group.title || "—")}）</span>
             <span>发布架构师 <code>${escapeHtml(String(group.owner_architect || "").trim() || "未标记")}</code></span>
             <span>目标执行器 <code>${escapeHtml(taskTargetExecutor(task, group))}</code></span>
+            ${taskSessionId ? `<span>执行器会话 <code>${escapeHtml(taskSessionId)}</code></span>` : ""}
             <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
             <span>创建 <code>${escapeHtml(formatTime(task.created_at))}</code></span>
             <span>更新 <code>${escapeHtml(formatTime(task.updated_at))}</code></span>
@@ -2963,6 +3025,89 @@
       }
     } catch (err) {
       showToast("发起任务组合并失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  async function copySessionId(sessionId) {
+    var sid = String(sessionId || "").trim();
+    if (!sid) { return; }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(sid);
+      } else {
+        var area = document.createElement("textarea");
+        area.value = sid;
+        area.setAttribute("readonly", "readonly");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        document.body.removeChild(area);
+      }
+      showToast("已复制 Session ID：" + sid, "ok");
+    } catch (err) {
+      showToast("复制失败，请手动复制：" + sid, "error");
+    }
+  }
+
+  async function archiveGroupSessions(groupId, sessionId, button) {
+    if (!groupId) { return; }
+    var promptText = sessionId
+      ? ("确认在执行器端归档会话 " + sessionId + "？（仅归档执行器对话列表，任务系统仍保留 session_id 以便溯源）")
+      : ("确认在执行器端归档任务组 " + groupId + " 下所有已完成子任务及合并任务的对话？（默认跳过运行中的任务；任务系统仍保留全部 session_id 以便随时查找）");
+    if (!window.confirm(promptText)) { return; }
+    if (button) { button.disabled = true; }
+    try {
+      var body = { reason: sessionId ? "任务组详情单条归档执行器对话" : "任务组一键归档执行器对话" };
+      if (sessionId) { body.session_id = sessionId; }
+      var result = await api("/api/v1/groups/" + encodeURIComponent(groupId) + "/archive-sessions", {
+        method: "POST",
+        body: body
+      });
+      var archivedCount = Number(result && result.archived_count) || 0;
+      var skippedActive = Number(result && result.skipped_active_count) || 0;
+      var offline = Array.isArray(result && result.offline_executors) ? result.offline_executors : [];
+      var msg = archivedCount > 0
+        ? ("已向执行器下发归档指令，共 " + archivedCount + " 条对话")
+        : "暂无可归档的已完成对话";
+      if (skippedActive > 0) { msg += "（已跳过 " + skippedActive + " 条进行中对话）"; }
+      if (offline.length > 0) { msg += "；注意：执行器 " + offline.join(", ") + " 当前离线，上线后可再次点击归档"; }
+      showToast(msg, archivedCount > 0 ? "ok" : "warn");
+      if (state.selectedGroupId === groupId) {
+        await refreshGroupDrawer(groupId, true);
+      }
+      await loadBoard();
+    } catch (err) {
+      showToast("归档执行器对话失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  async function archiveTaskSession(taskId, button) {
+    if (!taskId) { return; }
+    if (!window.confirm("确认在执行器端归档任务 " + taskId + " 关联的对话？（任务系统仍保留 session_id 以便溯源）")) {
+      return;
+    }
+    if (button) { button.disabled = true; }
+    try {
+      var result = await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/archive-session", {
+        method: "POST",
+        body: { reason: "子任务详情归档执行器对话" }
+      });
+      var archivedCount = Number(result && result.archived_count) || 0;
+      var offline = Array.isArray(result && result.offline_executors) ? result.offline_executors : [];
+      var msg = "已下发归档指令（" + archivedCount + " 条会话）";
+      if (offline.length > 0) { msg += "；注意：执行器 " + offline.join(", ") + " 当前离线"; }
+      showToast(msg, "ok");
+      if (state.selectedTaskId === taskId) {
+        await refreshTaskDrawer(taskId, true);
+      }
+    } catch (err) {
+      showToast("归档子任务对话失败：" + (err && err.message ? err.message : "未知错误"), "error");
     } finally {
       if (button) { button.disabled = false; }
     }
@@ -3580,6 +3725,10 @@
         var discReason = String(rawPayload.reason || "旧会话已废弃并触发归档");
         var discOld = String(rawPayload.old_session_id || "");
         msgBody = `<div class="progress-message">🗑 旧会话已废弃并归档：${escapeHtml(discReason)}${discOld ? `（原会话 <code>${escapeHtml(discOld)}</code>）` : ""}</div>`;
+      } else if (eventType === "session_archived") {
+        var archReason = String(rawPayload.reason || "执行器对话已归档");
+        var archSid = String(rawPayload.session_id || "");
+        msgBody = `<div class="progress-message">📦 执行器对话已归档：${escapeHtml(archReason)}${archSid ? `（会话 <code>${escapeHtml(archSid)}</code>）` : ""}</div>`;
       } else if (eventType === "session_nudged" && isInterrupt) {
         msgBody = `<div class="progress-message">⚡ 强制打断并轻推：${escapeHtml(String(rawPayload.message || ""))}</div>`;
       }
@@ -4339,6 +4488,11 @@
         void mergeGroupToBase(groupMergeBtn.getAttribute("data-group-git-merge"), groupMergeBtn);
         return;
       }
+      var groupArchiveBtn = event.target.closest("button[data-group-archive-sessions]");
+      if (groupArchiveBtn) {
+        void archiveGroupSessions(groupArchiveBtn.getAttribute("data-group-archive-sessions"), "", groupArchiveBtn);
+        return;
+      }
       var openGroupBtn = event.target.closest("[data-open-group]");
       if (openGroupBtn) {
         openGroupPage(openGroupBtn.getAttribute("data-open-group"), true);
@@ -4356,6 +4510,25 @@
       }
     });
     byId("page-group-detail").addEventListener("click", function (event) {
+      var copySessionBtn = event.target.closest("button[data-copy-session-id]");
+      if (copySessionBtn) {
+        void copySessionId(copySessionBtn.getAttribute("data-copy-session-id"));
+        return;
+      }
+      var groupArchiveOneBtn = event.target.closest("button[data-group-archive-one-session]");
+      if (groupArchiveOneBtn) {
+        void archiveGroupSessions(
+          groupArchiveOneBtn.getAttribute("data-group-id") || state.selectedGroupId || "",
+          groupArchiveOneBtn.getAttribute("data-group-archive-one-session") || "",
+          groupArchiveOneBtn
+        );
+        return;
+      }
+      var groupArchiveBtn = event.target.closest("button[data-group-archive-sessions]");
+      if (groupArchiveBtn) {
+        void archiveGroupSessions(groupArchiveBtn.getAttribute("data-group-archive-sessions"), "", groupArchiveBtn);
+        return;
+      }
       var groupMergeBtn = event.target.closest("button[data-group-git-merge]");
       if (groupMergeBtn) {
         void mergeGroupToBase(groupMergeBtn.getAttribute("data-group-git-merge"), groupMergeBtn);
@@ -4420,6 +4593,16 @@
       }
     });
     byId("page-task-detail").addEventListener("click", function (event) {
+      var copySessionBtn = event.target.closest("button[data-copy-session-id]");
+      if (copySessionBtn) {
+        void copySessionId(copySessionBtn.getAttribute("data-copy-session-id"));
+        return;
+      }
+      var taskArchiveBtn = event.target.closest("button[data-task-archive-session]");
+      if (taskArchiveBtn) {
+        void archiveTaskSession(taskArchiveBtn.getAttribute("data-task-archive-session"), taskArchiveBtn);
+        return;
+      }
       var jumpGroupBtn = event.target.closest("[data-open-group-from-task]");
       if (jumpGroupBtn) {
         var targetGid = jumpGroupBtn.getAttribute("data-open-group-from-task");

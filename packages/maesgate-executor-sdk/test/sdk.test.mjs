@@ -944,3 +944,75 @@ test('launcher 403 executor_mismatch logs an explicit warning without deleting t
     fs.rmSync(tokenDir, { recursive: true, force: true });
   }
 });
+
+test('archive_session detaches managed session and invokes adapter.archiveSession without prompting', async () => {
+  const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maesgate-sdk-archive-'));
+  const tokenPath = path.join(tokenDir, 'executor.token');
+  fs.writeFileSync(tokenPath, 'archive-test-token\n', 'utf8');
+
+  let sseRes = null;
+  const archived = [];
+  let sentCount = 0;
+  let cancelledCount = 0;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'POST' && url.pathname === '/api/v1/executors/register') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/events/launcher') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(': connected\n\n');
+      sseRes = res;
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, tasks: [] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const runtime = createBridgeRuntime(
+    {
+      id: 'dsh-archive-test',
+      displayName: 'DSH Archive Test',
+      kind: 'dsh',
+      capabilities: { autoSession: true, steer: true, interrupt: true, questionModal: true },
+      createSession: async () => ({ sessionId: 'sess-arch-1' }),
+      sendMessage: async () => { sentCount += 1; return true; },
+      cancelTurn: async () => { cancelledCount += 1; return true; },
+      archiveSession: async (req) => { archived.push(req); return true; },
+      subscribeEvents: () => () => {},
+    },
+    { serverUrl: `http://127.0.0.1:${port}`, tokenPath },
+  );
+  runtime.start();
+  try {
+    for (let i = 0; i < 40 && !sseRes; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(sseRes, 'expected launcher SSE connection');
+    sseRes.write(`event: archive_session\ndata: ${JSON.stringify({
+      group_id: 'G261230-004',
+      task_id: 'G261230-004-T01',
+      session_id: 'sess-arch-1',
+      reason: '任务组一键归档',
+      stop_activity: false,
+    })}\n\n`);
+    for (let i = 0; i < 40 && archived.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(archived.length, 1);
+    assert.equal(archived[0].sessionId, 'sess-arch-1');
+    assert.equal(archived[0].groupId, 'G261230-004');
+    assert.equal(archived[0].taskId, 'G261230-004-T01');
+    assert.equal(archived[0].stopActivity, false);
+    assert.equal(sentCount, 0, 'archive_session must never send a prompt');
+    assert.equal(cancelledCount, 0, 'archive_session with stop_activity=false must not cancelTurn');
+  } finally {
+    await runtime.dispose();
+    if (sseRes) sseRes.end();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tokenDir, { recursive: true, force: true });
+  }
+});

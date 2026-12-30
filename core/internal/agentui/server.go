@@ -54,7 +54,7 @@ func New(store *agentcli.Store) (*Server, error) {
 		store:       store,
 		client:      &http.Client{},
 		mux:         http.NewServeMux(),
-		version:     "2.0.0",
+		version:     "2.0.1",
 		connections: make(map[string]*connectionState),
 	}
 	s.registerRoutes()

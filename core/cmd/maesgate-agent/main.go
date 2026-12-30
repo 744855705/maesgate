@@ -21,7 +21,7 @@ import (
 
 const (
 	binaryName      = "maesgate-agent"
-	clientVersion   = "2.0.0"
+	clientVersion   = "2.0.1"
 	protocolVersion = "v1"
 )
 

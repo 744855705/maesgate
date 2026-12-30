@@ -323,6 +323,7 @@ var schema = []string{
 	requirement_summary  TEXT NOT NULL DEFAULT '',
 	change_summary       TEXT NOT NULL DEFAULT '',
 	executor_id          TEXT NOT NULL DEFAULT '',
+	session_id           TEXT NOT NULL DEFAULT '',
 	merge_grant_hash     TEXT NOT NULL DEFAULT '',
 	status               TEXT NOT NULL DEFAULT 'queued',
 	merge_commit         TEXT NOT NULL DEFAULT '',
@@ -399,4 +400,5 @@ var columnMigrations = []columnMigration{
 	{table: "executors", column: "helper", ddl: "INTEGER NOT NULL DEFAULT 0"},
 	{table: "executors", column: "profile", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "executors", column: "hostname", ddl: "TEXT NOT NULL DEFAULT ''"},
+	{table: "merge_tasks", column: "session_id", ddl: "TEXT NOT NULL DEFAULT ''"},
 }

@@ -736,11 +736,15 @@ func (s *Server) handleSessionBound(w http.ResponseWriter, r *http.Request) {
 				if !s.authorizeExecutorTaskBinding(w, r, taskID, mergeTask.ExecutorID) {
 					return
 				}
+				boundSessionID := strings.TrimSpace(req.SessionID)
+				if boundSessionID != "" {
+					_ = s.store.UpdateMergeTaskSessionID(ctx, taskID, boundSessionID)
+				}
 				if mergeTask.Status == "queued" {
 					_ = s.updateMergeTaskStatus(ctx, taskID, "dispatched", "")
 					_ = s.appendClusterEvent(ctx, mergeTask.GroupID, mergeTask.SourceTaskID, "merge_task_dispatched", map[string]any{
 						"merge_task_id": taskID,
-						"session_id":    strings.TrimSpace(req.SessionID),
+						"session_id":    boundSessionID,
 						"status":        "dispatched",
 					}, "executor")
 					s.publishNewEvents(ctx)

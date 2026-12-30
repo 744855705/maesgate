@@ -351,6 +351,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/tasks/{id}/session-state", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleGetSessionState)))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/nudge", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleNudge)))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/interrupt", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleInterrupt)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/archive-session", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleArchiveTaskSession)))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/intervene", s.guardIntervene(s.requireTaskArchitect(s.handleIntervene)))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reset-session", s.guardIntervene(s.requireTaskArchitect(s.handleResetSession)))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/questions", s.guard(roleAny, s.requireTaskArchitect(s.handleCreateQuestion)))
@@ -384,6 +385,8 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/v1/ops/backup", s.guardLocalUI(roleArchitect, s.handleOpsBackup))
 	mux.HandleFunc("GET /api/v1/groups/{id}/metrics", s.guardWithUICookie(roleAny, s.requireGroupArchitect(s.handleGroupMetrics)))
 	mux.HandleFunc("GET /api/v1/groups/{id}/diff", s.guardWithUICookie(roleAny, s.requireGroupArchitect(s.handleGroupDiff)))
+	mux.HandleFunc("GET /api/v1/groups/{id}/sessions", s.guardWithUICookie(roleAny, s.requireGroupArchitect(s.handleGroupSessions)))
+	mux.HandleFunc("POST /api/v1/groups/{id}/archive-sessions", s.guardWithUICookie(roleArchitect, s.requireGroupArchitect(s.handleArchiveGroupSessions)))
 	mux.HandleFunc("POST /api/v1/groups/{id}/finish", s.guardWithUICookie(roleArchitect, s.requireGroupArchitect(s.handleFinishGroup)))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/diff", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleTaskDiff)))
 
