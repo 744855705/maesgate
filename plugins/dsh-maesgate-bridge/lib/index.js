@@ -635,6 +635,7 @@ const __maesgateSdk = (() => {
     const log = createLogger(runtimeConfig.logger);
     const instanceId = runtimeConfig.instanceId;
     const managedSessions = new Map();
+    const launchingTasks = new Set();
     const sessionStates = new Map();
     const stateQueues = new Map();
     let heartbeatTimer = null;
@@ -1322,6 +1323,13 @@ const __maesgateSdk = (() => {
       return registerInFlight;
     }
 
+    function hasManagedTask(taskId) {
+      for (const mappedTaskId of managedSessions.values()) {
+        if (mappedTaskId === taskId) return true;
+      }
+      return false;
+    }
+
     async function handleLaunchSession(payload) {
       const taskId = readString(payload?.task_id);
       const worktreePath = readString(payload?.worktree_path);
@@ -1331,57 +1339,69 @@ const __maesgateSdk = (() => {
         log.warn('[maesgate-bridge] launch_session ignored: task_id or worktree_path missing');
         return;
       }
-
-      const lease = await request(
-        'POST',
-        `/api/v1/tasks/${encodeURIComponent(taskId)}/launch-lease`,
-        { instance_id: instanceId, executor_id: adapter.id },
-      );
-      if (!lease.ok) {
-        // 409 means another Web/Desktop instance already owns this task: skip silently.
-        log.debug(`[maesgate-bridge] launch lease for ${taskId} not acquired (status ${lease.status})`);
+      if (launchingTasks.has(taskId)) {
+        log.debug(`[maesgate-bridge] launch_session for ${taskId} skipped: launch already in flight`);
         return;
       }
-      if (stopped) return;
-
-      let created;
+      if (hasManagedTask(taskId)) {
+        log.debug(`[maesgate-bridge] launch_session for ${taskId} skipped: active managed session already bound`);
+        return;
+      }
+      launchingTasks.add(taskId);
       try {
-        const createReq = {
-          taskId,
-          groupId: readString(payload?.group_id) ?? '',
-          title,
-          repoPath: readString(payload?.repo_path) ?? worktreePath,
-          worktreePath,
-          prompt,
-        };
-        const targetModel = readString(payload?.target_model);
-        const targetProvider = readString(payload?.target_model_provider);
-        const targetEffort = readString(payload?.target_reasoning_effort);
-        const gitUserName = readString(payload?.git_user_name);
-        const gitUserEmail = readString(payload?.git_user_email);
-        if (targetModel) createReq.model = targetModel;
-        if (targetProvider) createReq.modelProvider = targetProvider;
-        if (targetEffort) createReq.reasoningEffort = targetEffort;
-        if (gitUserName) createReq.gitUserName = gitUserName;
-        if (gitUserEmail) createReq.gitUserEmail = gitUserEmail;
-        created = await adapter.createSession(createReq);
-      } catch (err) {
-        log.warn(`[maesgate-bridge] adapter.createSession for ${taskId} failed (${describeError(err)}), sibling conversation not opened`);
-        return;
-      }
-      const sessionId = readString(created?.sessionId);
-      if (!sessionId) {
-        log.warn(`[maesgate-bridge] adapter.createSession returned no sessionId for ${taskId}`);
-        return;
-      }
-      if (stopped) return;
+        const lease = await request(
+          'POST',
+          `/api/v1/tasks/${encodeURIComponent(taskId)}/launch-lease`,
+          { instance_id: instanceId, executor_id: adapter.id },
+        );
+        if (!lease.ok) {
+          // 409 means another Web/Desktop instance already owns this task or session is already bound: skip silently.
+          log.debug(`[maesgate-bridge] launch lease for ${taskId} not acquired (status ${lease.status})`);
+          return;
+        }
+        if (stopped) return;
 
-      const managedChanged = setManagedSession(sessionId, taskId);
-      await request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/session-bound`, {
-        session_id: sessionId,
-        instance_id: instanceId,
-      });
-      if (managedChanged && !stopped) notifyManaged(sessionId, taskId);
+        let created;
+        try {
+          const createReq = {
+            taskId,
+            groupId: readString(payload?.group_id) ?? '',
+            title,
+            repoPath: readString(payload?.repo_path) ?? worktreePath,
+            worktreePath,
+            prompt,
+          };
+          const targetModel = readString(payload?.target_model);
+          const targetProvider = readString(payload?.target_model_provider);
+          const targetEffort = readString(payload?.target_reasoning_effort);
+          const gitUserName = readString(payload?.git_user_name);
+          const gitUserEmail = readString(payload?.git_user_email);
+          if (targetModel) createReq.model = targetModel;
+          if (targetProvider) createReq.modelProvider = targetProvider;
+          if (targetEffort) createReq.reasoningEffort = targetEffort;
+          if (gitUserName) createReq.gitUserName = gitUserName;
+          if (gitUserEmail) createReq.gitUserEmail = gitUserEmail;
+          created = await adapter.createSession(createReq);
+        } catch (err) {
+          log.warn(`[maesgate-bridge] adapter.createSession for ${taskId} failed (${describeError(err)}), sibling conversation not opened`);
+          return;
+        }
+        const sessionId = readString(created?.sessionId);
+        if (!sessionId) {
+          log.warn(`[maesgate-bridge] adapter.createSession returned no sessionId for ${taskId}`);
+          return;
+        }
+        if (stopped) return;
+
+        const managedChanged = setManagedSession(sessionId, taskId);
+        await request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/session-bound`, {
+          session_id: sessionId,
+          instance_id: instanceId,
+        });
+        if (managedChanged && !stopped) notifyManaged(sessionId, taskId);
+      } finally {
+        launchingTasks.delete(taskId);
+      }
     }
 
     async function handleWakeSession(payload) {

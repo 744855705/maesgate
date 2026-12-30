@@ -2406,7 +2406,7 @@
         </div>`
       : `<div class="overview-field">
           <span class="overview-label">⚖️ 关键拍板与开发分支约定</span>
-          <div class="overview-value">所有子任务均在独立开发集成枝 ${escapeHtml(group.integration_branch || "—")} 上链式推进，主分支全程保持干净，人工实测确认后再合入主干。</div>
+          <div class="overview-value">单任务组维持唯一任务组分支 ${escapeHtml(group.integration_branch || "—")} 链式推进，工作区原开发分支全程保持干净；整组完成后由人工确认目标分支再发起合并。</div>
         </div>`;
     byId("group-page-overview").innerHTML = `
       <div class="overview-header">
@@ -3048,24 +3048,22 @@
     var taskBranch = String(info.sourceTaskBranch || task.branch_name || "").trim() || "—";
     var preflight = deriveTaskPreflight(task, events, baseCommit);
     var taskStatus = String(task.status || "");
-    var canMerge = !info.branchDeleted && !info.active && taskStatus !== "staged" && taskStatus !== "blocked" && taskStatus !== "ready";
-    var canDelete = !info.branchDeleted && taskBranch !== "—";
+    var canDelete = !info.branchDeleted && taskBranch !== "—" && !(group && String(group.status || "") === "frozen");
     var rawLabel = window.MaesGateModules && typeof window.MaesGateModules.mergeStatusLabel === "function"
       ? window.MaesGateModules.mergeStatusLabel(info.status)
       : "";
     box.innerHTML = `
       <div class="task-git-grid">
-        <div class="task-git-field"><span class="meta-label">目标 base_branch</span><span class="meta-value"><code>${escapeHtml(baseBranch)}</code></span></div>
+        <div class="task-git-field"><span class="meta-label">任务组唯一分支</span><span class="meta-value"><code>${escapeHtml(baseBranch)}</code></span></div>
         <div class="task-git-field"><span class="meta-label">base_commit（开工基线）</span><span class="meta-value"><code>${escapeHtml(baseCommit)}</code></span></div>
-        <div class="task-git-field"><span class="meta-label">任务分支</span><span class="meta-value"><code>${escapeHtml(taskBranch)}</code></span></div>
-        <div class="task-git-field"><span class="meta-label">最新提交（Merge Commit）</span><span class="meta-value"><code>${escapeHtml(info.mergeCommit || "尚未合入")}</code></span></div>
+        <div class="task-git-field"><span class="meta-label">子任务分支</span><span class="meta-value"><code>${escapeHtml(taskBranch)}</code></span></div>
+        <div class="task-git-field"><span class="meta-label">最新提交（Merge Commit）</span><span class="meta-value"><code>${escapeHtml(info.mergeCommit || "尚未并入")}</code></span></div>
         <div class="task-git-field"><span class="meta-label">预检状态</span><span class="meta-value"><span class="merge-status-badge preflight-status-${escapeHtml(preflight.kind)}">${escapeHtml(preflight.label)}</span></span></div>
         <div class="task-git-field"><span class="meta-label">合并状态</span><span class="meta-value"><span class="merge-status-badge merge-status-${escapeHtml(info.kind)}">${escapeHtml(info.label)}</span>${rawLabel && info.status && rawLabel !== info.label ? `<span class="muted">（记录状态：${escapeHtml(rawLabel)}）</span>` : ""}</span></div>
       </div>
       <div class="task-git-actions">
-        <button class="btn btn-primary btn-sm" type="button" data-task-git-merge="${escapeHtml(task.task_id)}"${canMerge ? "" : " disabled"}>合并到 base 分支</button>
-        <button class="btn btn-danger btn-sm" type="button" data-task-branch-delete="${escapeHtml(task.task_id)}"${canDelete ? "" : " disabled"}>删除任务分支</button>
-        <span class="muted">合并会创建合并任务并派发给执行器智能体；删除分支仅移除留档的任务分支 ref</span>
+        <button class="btn btn-danger btn-sm" type="button" data-task-branch-delete="${escapeHtml(task.task_id)}"${canDelete ? "" : " disabled"}>删除临时任务分支</button>
+        <span class="muted">禁止单任务手动合并；合入目标开发分支仅在整组完成（pending_merge 且无子任务组）后，由人工在任务组卡片点击「合并任务组」发起</span>
       </div>
       <div id="task-page-git-merge" class="merge-progress-container"></div>
     `;
@@ -3083,9 +3081,13 @@
     var chainHint = chainIds.length > 1
       ? ("\n本次将一并合入整条串行任务组链条：" + chainIds.join(" → ") + "（上游已冻结任务组将同步转为已完成）。")
       : "";
-    var targetBranch = window.prompt("确认下发任务组 " + groupId + " 的合并任务给执行器智能体？" + chainHint + "\n请输入要合入的目标分支：", "main");
+    var targetBranch = window.prompt("确认由人工发起任务组 " + groupId + " 的整组合并？" + chainHint + "\n请输入要合入的目标分支名（如 dev、feat/xxx 等，必填）：", "");
     if (targetBranch === null) { return; }
-    targetBranch = String(targetBranch || "").trim() || "main";
+    targetBranch = String(targetBranch || "").trim();
+    if (!targetBranch) {
+      showToast("请明确填写目标分支名（不允许留空默认合入）", "error");
+      return;
+    }
     if (button) { button.disabled = true; }
     try {
       var result = await api("/api/v1/groups/" + encodeURIComponent(groupId) + "/git/merge", {

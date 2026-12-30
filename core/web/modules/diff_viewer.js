@@ -134,7 +134,7 @@
         fileListHtml("冲突文件", conflicts) + '</div>';
     }
     if (!data.mergeTaskId && !data.mergeCommit && !data.error && !conflicts.length) {
-      html += '<p class="muted">尚无合并任务记录。任务验收通过后可点击「合并到 base 分支」发起合并。</p>';
+      html += '<p class="muted">尚无整组合并记录。子任务终验通过后会自动静默并入任务组唯一分支；整组完成后再由人工在任务组页点击「合并任务组」指定目标分支合入。</p>';
     }
     html += '</div>';
     container.innerHTML = html;

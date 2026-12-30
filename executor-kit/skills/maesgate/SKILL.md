@@ -15,7 +15,7 @@ description: MaesGate 2.0 Executor skill (pure HTTP API + Managed Git + maesgate
    - 严禁绕过 `submit-verify` 自行宣称完成。
 2. **工作区与隔离分支**：
    - 按 `repo_name` 匹配本机工作区目录（目录不存在则立即报错并上报）。
-   - 在本机工作区内基于 `effective_base_commit` 创建隔离工作树 `.worktrees/<task_id>` 开展施工，严禁直接改动主分支工作树；合并完成后立即销毁 `.worktrees/<task_id>`。
+   - 在本机工作区内基于 `effective_base_commit` 创建隔离工作树 `.worktrees/<task_id>` 开展施工，严禁直接改动工作区原开发分支；人工整组合并完成后销毁临时 `.worktrees/` 并删除本地临时任务组分支（任务系统 Managed Git 仓库中保留）。
 3. **凭据安全**：
    - `maesgate-agent` 管理的 `Node Token`（`~/.maesgate-agent/credentials/`，`0600` 权限）不得回显、不得写入代码或日志。
 4. **真实 Git 身份**：
@@ -37,5 +37,5 @@ description: MaesGate 2.0 Executor skill (pure HTTP API + Managed Git + maesgate
    - 在隔离 worktree 内提交改动并推送：`maesgate-agent git push --hub <hub-alias> --agent <agent-id> --task <TaskID> --group <GroupID> --dir .worktrees/<TaskID>`，目标分支为 `refs/heads/maesgate/<group_id>/task/<task_id>`。
    - 调用 `maesgate-agent task submit-verify <TaskID> --hub <hub-alias> --agent <agent-id> --report <交付报告路径> --summary "<交付摘要与验证结果>"` 提交终验。
    - 若被 `request-rework`，按 API 返回的问题账本与返工说明在隔离分支修复后重新推送并 `submit-verify`。
-5. **合并收口任务**：
-   - 当收到架构师通过 MaesGate 下发的合并任务时，先执行 `maesgate-agent git merge-context --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id>` 获取 `merge_grant`；核对目标分支、base commit 与变更内容，安全合入后用 `maesgate-agent git push --hub <hub-alias> --agent <agent-id> --dir <合并 worktree> --repo-id <repo_id> --base-branch <目标分支> --merge-task <merge_task_id> --merge-grant <merge_grant>` 推送，并用 `maesgate-agent git merge-report --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id> --status merged --commit <SHA>` 回报，最后清理 `.worktrees/<task_id>`。
+5. **合并收口任务（仅人工整组触发）**：
+   - 当收到人工在控制台触发的整组合并任务时，先执行 `maesgate-agent git merge-context --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id>` 获取 `merge_grant`；核对人工指定的目标分支、基线与变更内容，安全合入后用 `maesgate-agent git push --hub <hub-alias> --agent <agent-id> --dir <合并 worktree> --repo-id <repo_id> --base-branch <目标分支> --merge-task <merge_task_id> --merge-grant <merge_grant>` 推送，快进本地目标分支、清理临时 `.worktrees/` 并**删除本地工作区中的任务组/子任务临时分支（仅在 MaesGate Managed Git 仓库保留）**，最后用 `maesgate-agent git merge-report --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id> --status merged --commit <SHA>` 回报。

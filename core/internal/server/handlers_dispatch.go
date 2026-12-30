@@ -95,10 +95,139 @@ func validateExecutionTriple(taskID, executor, modelName, effort string) (string
 	return "", ""
 }
 
-// handleDispatchGroup 组级门控派发：把 ready 且未绑定会话的任务按集成枝当前 HEAD 开门。
+// dispatchSkip 记录因幂等防重被跳过的任务及原因。
+type dispatchSkip struct {
+	TaskID string `json:"task_id"`
+	Reason string `json:"reason"`
+}
+
+func (s *Server) markDispatchedLocked(taskID string) {
+	id := strings.TrimSpace(taskID)
+	if id == "" {
+		return
+	}
+	if s.dispatchedTasks == nil {
+		s.dispatchedTasks = make(map[string]struct{})
+	}
+	s.dispatchedTasks[id] = struct{}{}
+}
+
+func (s *Server) clearDispatched(taskID string) {
+	id := strings.TrimSpace(taskID)
+	if id == "" {
+		return
+	}
+	s.dispatchMu.Lock()
+	delete(s.dispatchedTasks, id)
+	s.dispatchMu.Unlock()
+}
+
+func (s *Server) isDispatchedInMemoryLocked(taskID string) bool {
+	if s.dispatchedTasks == nil {
+		return false
+	}
+	_, ok := s.dispatchedTasks[strings.TrimSpace(taskID)]
+	return ok
+}
+
+func (s *Server) isDispatchedInMemory(taskID string) bool {
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	return s.isDispatchedInMemoryLocked(taskID)
+}
+
+// wasDispatchedAfterLastReset 检查事件流中最近一次派发是否在最近一次 reset/retry 之后，
+// 确保即使服务端重启，已派发待绑定的 ready 任务也不会被重复开窗；同时不阻断合法重跑。
+func (s *Server) wasDispatchedAfterLastReset(ctx context.Context, taskID string) bool {
+	events, err := s.engine.ListEventsSince(ctx, "", taskID, 0)
+	if err != nil {
+		return false
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
+		switch ev.EventType {
+		case "task_dispatched":
+			return true
+		case "task_updated":
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(ev.PayloadJSON), &payload); err == nil {
+				action := strings.TrimSpace(fmt.Sprint(payload["action"]))
+				if action == "intervene_reset" || action == "retry" ||
+					(action == "intervene_reassign" && strings.TrimSpace(fmt.Sprint(payload["keep_session"])) != "true") {
+					return false
+				}
+			}
+		}
+	}
+	return false
+}
+
+// taskDispatchSkipReasonLocked 判断任务是否应因幂等防重跳过派发（调用方需持有 dispatchMu）。
+func (s *Server) taskDispatchSkipReasonLocked(ctx context.Context, task *model.Task) string {
+	if task == nil {
+		return ""
+	}
+	if strings.TrimSpace(task.SessionID) != "" {
+		return "already_bound"
+	}
+	if task.Status != model.StatusReady {
+		switch task.Status {
+		case model.StatusPlanning, model.StatusPendingApproval, model.StatusApproved,
+			model.StatusInProgress, model.StatusPlanRejected, model.StatusRework,
+			model.StatusPendingVerify, model.StatusMerging, model.StatusDone:
+			return "already_" + string(task.Status)
+		}
+		return ""
+	}
+	if s.isDispatchedInMemoryLocked(task.TaskID) {
+		return "already_dispatched"
+	}
+	if strings.TrimSpace(task.WorktreePath) != "" && s.wasDispatchedAfterLastReset(ctx, task.TaskID) {
+		return "already_dispatched"
+	}
+	return ""
+}
+
+func (s *Server) taskDispatchSkipReason(ctx context.Context, task *model.Task) string {
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	return s.taskDispatchSkipReasonLocked(ctx, task)
+}
+
+func dispatchSkipWarning(taskID, reason string) string {
+	switch reason {
+	case "already_bound":
+		return taskID + ": 已绑定执行器会话，幂等跳过重复派发"
+	case "already_dispatched":
+		return taskID + ": 已派发并等待执行器绑定会话，幂等跳过重复派发（如由 start_group 首波自动派发，无需再调 dispatch_tasks）"
+	default:
+		return taskID + ": 当前已处于活跃或完成态（" + strings.TrimPrefix(reason, "already_") + "），幂等跳过重复派发"
+	}
+}
+
+// dispatchSingleTaskLocked 在 dispatchMu 保护下原子判定并登记单个任务派发，彻底杜绝并发双开窗。
+func (s *Server) dispatchSingleTaskLocked(ctx context.Context, group *model.Group, taskID string) (*model.Task, string, error) {
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	fresh, err := s.engine.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, "", err
+	}
+	if reason := s.taskDispatchSkipReasonLocked(ctx, fresh); reason != "" {
+		return nil, reason, nil
+	}
+	dispatched, _, err := s.ensureDispatchedWorktree(ctx, group, taskID)
+	if err != nil {
+		return nil, "", err
+	}
+	s.markDispatchedLocked(taskID)
+	return dispatched, "", nil
+}
+
+// handleDispatchGroup 组级门控派发：把 ready 且未派发/未绑定会话的任务按任务组分支最新提交开门。
 //
-// 请求体可选 {"task_ids": [...], "executor": "...", "model": "...", "model_provider": "...", "reasoning_effort": "..."}；
-// 派发前严格校验每个目标任务的三元组均非空。
+// 幂等保证：无论是否显式传入 task_ids，对已派发（含 start_group 首波刚下发尚未回写 session_id）或
+// 已绑定会话/已进入执行态的任务一律幂等跳过，绝不重复开窗。
 func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TaskIDs         []string `json:"task_ids"`
@@ -128,26 +257,44 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 			"任务组 "+groupID+" 正处于组级恢复状态（"+rec.State+"），后续任务派发已阻塞；请人工 intervene resume/reassign 后再派发")
 		return
 	}
-	targets := make([]string, 0, len(req.TaskIDs))
+	seenIDs := make(map[string]bool, len(req.TaskIDs))
+	requested := make([]string, 0, len(req.TaskIDs))
 	for _, raw := range req.TaskIDs {
-		if id := strings.TrimSpace(raw); id != "" {
+		id := strings.TrimSpace(raw)
+		if id == "" || seenIDs[id] {
+			continue
+		}
+		seenIDs[id] = true
+		requested = append(requested, id)
+	}
+	explicit := len(requested) > 0
+	targets := make([]string, 0, len(requested))
+	skipped := make([]dispatchSkip, 0)
+	extraWarnings := make([]string, 0)
+	if explicit {
+		for _, id := range requested {
+			t, getErr := s.engine.GetTask(ctx, id)
+			if getErr != nil {
+				s.writeErr(w, getErr)
+				return
+			}
+			if reason := s.taskDispatchSkipReason(ctx, t); reason != "" {
+				skipped = append(skipped, dispatchSkip{TaskID: id, Reason: reason})
+				extraWarnings = append(extraWarnings, dispatchSkipWarning(id, reason))
+				continue
+			}
 			targets = append(targets, id)
 		}
-	}
-	explicit := len(targets) > 0
-	extraWarnings := make([]string, 0)
-	if len(targets) == 0 {
+	} else {
 		tasks, listErr := s.engine.ListTasks(ctx, groupID, string(model.StatusReady))
 		if listErr != nil {
 			s.writeErr(w, listErr)
 			return
 		}
-		for _, task := range tasks {
-			if strings.TrimSpace(task.SessionID) != "" {
-				continue
-			}
-			// 已经派发过（已有 worktree）的 ready 任务不重复开窗，保证 start+dispatch 幂等。
-			if strings.TrimSpace(task.WorktreePath) != "" {
+		for i := range tasks {
+			task := &tasks[i]
+			if reason := s.taskDispatchSkipReason(ctx, task); reason != "" {
+				skipped = append(skipped, dispatchSkip{TaskID: task.TaskID, Reason: reason})
 				continue
 			}
 			targets = append(targets, task.TaskID)
@@ -162,7 +309,7 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		active := 0
 		for i := range allTasks {
-			if isActiveExecutionTask(allTasks[i]) {
+			if s.isActiveExecutionTask(ctx, allTasks[i]) {
 				active++
 			}
 		}
@@ -171,11 +318,11 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 			remaining = 0
 		}
 		if len(targets) > remaining {
-			skipped := targets[remaining:]
+			deferred := targets[remaining:]
 			targets = targets[:remaining]
 			extraWarnings = append(extraWarnings, fmt.Sprintf(
 				"max_parallel_tasks=%d: active=%d, dispatched=%d, deferred=%d (%s)",
-				limit, active, len(targets), len(skipped), strings.Join(skipped, ",")))
+				limit, active, len(targets), len(deferred), strings.Join(deferred, ",")))
 		}
 	}
 	gitOverride := gitwt.GitIdentity{
@@ -188,13 +335,13 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 	if gitOverride.Valid() {
 		s.setGroupGitOverride(groupID, gitOverride)
 	}
-	s.dispatchTasks(ctx, w, group, targets, extraWarnings...)
+	s.dispatchTasks(ctx, w, group, targets, skipped, extraWarnings...)
 }
 
-// isActiveExecutionTask 判断任务是否占用活跃执行名额（已进入执行流程或已绑定会话的 ready）。
-func isActiveExecutionTask(task model.Task) bool {
+// isActiveExecutionTask 判断任务是否占用活跃执行名额（已进入执行流程、已绑定会话或已派发等待绑定的 ready）。
+func (s *Server) isActiveExecutionTask(ctx context.Context, task model.Task) bool {
 	if task.Status == model.StatusReady {
-		return strings.TrimSpace(task.SessionID) != ""
+		return s.taskDispatchSkipReason(ctx, &task) != ""
 	}
 	switch task.Status {
 	case model.StatusPendingApproval, model.StatusPlanning, model.StatusApproved,
@@ -205,7 +352,7 @@ func isActiveExecutionTask(task model.Task) bool {
 	return false
 }
 
-// handleDispatchTask 单任务门控派发：任务必须当前为 ready 且三元组完整，否则 400/409。
+// handleDispatchTask 单任务门控派发：任务必须当前为 ready 且三元组完整；若已派发或已绑定会话则幂等跳过不重开窗。
 func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Executor        string `json:"executor"`
@@ -249,6 +396,18 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 			"dispatch requires ready, task "+taskID+" is "+string(task.Status))
 		return
 	}
+	if reason := s.taskDispatchSkipReason(ctx, task); reason != "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                    true,
+			"group_id":              group.GroupID,
+			"dispatched":            []string{},
+			"skipped":               []dispatchSkip{{TaskID: taskID, Reason: reason}},
+			"already_dispatched":    true,
+			"effective_base_commit": effectiveBaseCommit(group, task),
+			"warnings":              []string{dispatchSkipWarning(taskID, reason)},
+		})
+		return
+	}
 	gitOverride := gitwt.GitIdentity{
 		Name:  strings.TrimSpace(req.GitUserName),
 		Email: strings.TrimSpace(req.GitUserEmail),
@@ -259,7 +418,7 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 	if gitOverride.Valid() {
 		s.setGroupGitOverride(group.GroupID, gitOverride)
 	}
-	s.dispatchTasks(ctx, w, group, []string{taskID})
+	s.dispatchTasks(ctx, w, group, []string{taskID}, nil)
 }
 
 // validateAndApplyDispatchTargets 校验目标任务三元组完整与 Git 提交身份就绪，并在请求携带显式覆盖时落库。
@@ -304,22 +463,30 @@ func (s *Server) validateAndApplyDispatchTargets(ctx context.Context, w http.Res
 	return true
 }
 
-// dispatchTasks 是组级/单任务派发共用的执行体：逐任务开树并在成功时广播 launch_session。
+// dispatchTasks 是组级/单任务派发共用的执行体：逐任务在派发锁内幂等登记并在成功时广播 launch_session。
 //
 // 单个任务失败只降级为 warning，不影响同批其它任务已完成的派发。
-func (s *Server) dispatchTasks(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string, extraWarnings ...string) {
+func (s *Server) dispatchTasks(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string, skipped []dispatchSkip, extraWarnings ...string) {
 	dispatched := make([]string, 0, len(targets))
+	if skipped == nil {
+		skipped = make([]dispatchSkip, 0)
+	}
 	warnings := make([]string, 0, len(extraWarnings))
 	warnings = append(warnings, extraWarnings...)
 	effective := ""
 	for _, taskID := range targets {
-		task, headSHA, err := s.ensureDispatchedWorktree(ctx, group, taskID)
+		task, skipReason, err := s.dispatchSingleTaskLocked(ctx, group, taskID)
 		if err != nil {
 			warnings = append(warnings, taskID+": "+err.Error())
 			continue
 		}
+		if skipReason != "" {
+			skipped = append(skipped, dispatchSkip{TaskID: taskID, Reason: skipReason})
+			warnings = append(warnings, dispatchSkipWarning(taskID, skipReason))
+			continue
+		}
 		if effective == "" {
-			effective = headSHA
+			effective = effectiveBaseCommit(group, task)
 		}
 		dispatched = append(dispatched, taskID)
 		s.launchTask(ctx, group, task)
@@ -329,6 +496,7 @@ func (s *Server) dispatchTasks(ctx context.Context, w http.ResponseWriter, group
 		"ok":                    true,
 		"group_id":              group.GroupID,
 		"dispatched":            dispatched,
+		"skipped":               skipped,
 		"effective_base_commit": effective,
 		"warnings":              warnings,
 	})

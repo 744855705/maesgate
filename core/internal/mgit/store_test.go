@@ -208,3 +208,73 @@ func TestEvaluateRefUpdateComputesBaseAncestry(t *testing.T) {
 		t.Fatalf("base update on missing repo error = %v, want ErrRepoNotFound", err)
 	}
 }
+
+func TestIntegrateTaskIntoGroupBaseLinearParallelAndConflict(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := store.SetHookCommand("true"); err != nil {
+		t.Fatalf("SetHookCommand: %v", err)
+	}
+	repoDir, err := store.EnsureRepo(ctx, "GINT")
+	if err != nil {
+		t.Fatalf("EnsureRepo: %v", err)
+	}
+
+	work := t.TempDir()
+	initWorkRepo(t, work)
+	base := strings.TrimSpace(gitOK(t, work, "rev-parse", "HEAD"))
+
+	// T1: first task initializes maesgate/GINT/base via fast-forward.
+	gitOK(t, work, "checkout", "-b", "t1", base)
+	t1Commit := commitFile(t, work, "a.txt", "from t1\n", "t1 commit")
+	gitOK(t, work, "push", repoDir, t1Commit+":"+TaskBranchRef("GINT", "GINT-T01"))
+
+	res1, err := store.IntegrateTaskIntoGroupBase(ctx, "GINT", "GINT", "GINT-T01", TaskBranchRef("GINT", "GINT-T01"))
+	if err != nil || !res1.FastForward || res1.Commit != t1Commit {
+		t.Fatalf("T1 integrate = %+v err=%v, want ff %s", res1, err, t1Commit)
+	}
+
+	// T2: parallel task touching different file merges cleanly in bare repo without worktree.
+	gitOK(t, work, "checkout", "-b", "t2", base)
+	t2Commit := commitFile(t, work, "b.txt", "from t2\n", "t2 commit")
+	gitOK(t, work, "push", repoDir, t2Commit+":"+TaskBranchRef("GINT", "GINT-T02"))
+
+	res2, err := store.IntegrateTaskIntoGroupBase(ctx, "GINT", "GINT", "GINT-T02", TaskBranchRef("GINT", "GINT-T02"))
+	if err != nil || res2.FastForward || res2.Commit == "" {
+		t.Fatalf("T2 parallel integrate = %+v err=%v, want bare-repo merge commit", res2, err)
+	}
+	for _, anc := range []string{t1Commit, t2Commit} {
+		ok, aErr := store.IsAncestor(ctx, "GINT", anc, res2.Commit)
+		if aErr != nil || !ok {
+			t.Fatalf("commit %s must be ancestor of %s: ok=%v err=%v", anc, res2.Commit, ok, aErr)
+		}
+	}
+
+	// T3: linear task built on top of group base fast-forwards cleanly.
+	gitOK(t, work, "fetch", repoDir, GroupBaseRef("GINT")+":refs/heads/gint-base")
+	gitOK(t, work, "checkout", "-b", "t3", "gint-base")
+	t3Commit := commitFile(t, work, "c.txt", "from t3\n", "t3 commit")
+	gitOK(t, work, "push", repoDir, t3Commit+":"+TaskBranchRef("GINT", "GINT-T03"))
+
+	res3, err := store.IntegrateTaskIntoGroupBase(ctx, "GINT", "GINT", "GINT-T03", TaskBranchRef("GINT", "GINT-T03"))
+	if err != nil || !res3.FastForward || res3.Commit != t3Commit {
+		t.Fatalf("T3 linear integrate = %+v err=%v, want ff %s", res3, err, t3Commit)
+	}
+
+	// T4: conflicting task against base must fail with ErrMergeConflict and leave group base untouched.
+	gitOK(t, work, "checkout", "-b", "t4", base)
+	t4Commit := commitFile(t, work, "a.txt", "conflicting t4\n", "t4 conflict commit")
+	gitOK(t, work, "push", repoDir, t4Commit+":"+TaskBranchRef("GINT", "GINT-T04"))
+
+	res4, err := store.IntegrateTaskIntoGroupBase(ctx, "GINT", "GINT", "GINT-T04", TaskBranchRef("GINT", "GINT-T04"))
+	if !errors.Is(err, ErrMergeConflict) || !res4.Conflict || len(res4.ConflictFiles) != 1 || res4.ConflictFiles[0] != "a.txt" {
+		t.Fatalf("T4 conflict integrate = %+v err=%v, want ErrMergeConflict on [a.txt]", res4, err)
+	}
+	tipAfterConflict, err := store.BranchTip(ctx, "GINT", GroupBaseRef("GINT"))
+	if err != nil || tipAfterConflict != t3Commit {
+		t.Fatalf("group base tip changed after conflict: got %q err=%v, want %q", tipAfterConflict, err, t3Commit)
+	}
+}

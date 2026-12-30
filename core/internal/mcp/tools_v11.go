@@ -71,10 +71,10 @@ func (s *Server) addTaskTool() tool {
 func (s *Server) dispatchTasksTool() tool {
 	return tool{
 		Name:        "dispatch_tasks",
-		Description: "【Architect 特权】门控派发：按集成枝最新 HEAD 为 ready 任务开 worktree 并推执行端（严格要求三元组 executor/model/reasoning_effort 非空）。",
+		Description: "【Architect 特权】门控派发：仅用于下游波次（Wave 2+）解锁后或动态 add_task 新增的尚未派发 ready 任务（start_group 已自动派发首波无前置任务，切勿重复调用；对已派发或已绑定会话的任务本接口幂等跳过，不会重复开窗；严格要求三元组 executor/model/reasoning_effort 非空）。",
 		InputSchema: jsonObject(map[string]any{
 			"group_id":         strProp("任务组 ID"),
-			"task_ids":         arrayProp("可选：只派发这些任务；为空则派发全组 ready 且未绑定会话的任务"),
+			"task_ids":         arrayProp("可选：只派发这些尚未派发的下游任务；为空则派发全组 ready 且未派发/未绑定会话的任务（已派发任务幂等跳过）"),
 			"executor":         strProp("可选：覆盖目标执行器 ID"),
 			"model":            strProp("可选：覆盖目标模型 ID"),
 			"model_provider":   strProp("可选：覆盖目标模型提供方 ID"),

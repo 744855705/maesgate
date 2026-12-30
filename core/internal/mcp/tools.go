@@ -74,7 +74,7 @@ func (s *Server) executorTools() []tool {
 func (s *Server) startGroupTool() tool {
 	return tool{
 		Name:        "start_group",
-		Description: "启动一个 staged 任务组：执行前必须确保每项任务均已选定执行器、模型与推理强度（无静默默认值），支持通过参数一次落定。",
+		Description: "启动一个 staged 任务组，并自动派发首波（Wave 1）所有无前置依赖且未设置人工闸门的 ready 任务（返回值 launched 字段即为已派发任务列表；严禁在 start_group 后对首波任务重复调用 dispatch_tasks）。执行前必须确保每项任务均已选定执行器、模型与推理强度（无静默默认值），支持通过参数一次落定。",
 		InputSchema: jsonObject(map[string]any{
 			"group_id":         strProp("任务组 ID，例如 G261225-001"),
 			"base_commit":      strProp("可选：启动时刷新暂存组的基线提交 SHA"),
@@ -284,7 +284,7 @@ func (s *Server) getTaskTool() tool {
 func (s *Server) createGroupTool() tool {
 	return tool{
 		Name:        "create_group",
-		Description: "注册一个 staged 任务组并建立集成枝 maesgate/<GroupID>（主分支零改动）；支持指定 parent_group_id 串联处于 pending_merge 的父任务组（自动冻结父组并承接其集成分支代码）。",
+		Description: "注册一个 staged 任务组并建立任务组唯一分支 maesgate/<GroupID>/base（工作区原分支零改动）；支持指定 parent_group_id 串联处于 pending_merge 的父任务组（自动冻结父组禁止其合并，并承接其任务组分支代码）。",
 		InputSchema: jsonObject(map[string]any{
 			"group_id":           strProp("任务组 ID，例如 G001"),
 			"repo_path":          strProp("仓库绝对路径（指定 parent_group_id 时可省略并自动继承父组）"),
@@ -434,7 +434,7 @@ func (s *Server) requestReworkTool() tool {
 func (s *Server) approveDeliveryTool() tool {
 	return tool{
 		Name:        "approve_delivery",
-		Description: "【Architect 特权】终验通过并自动提交合并进集成枝，解锁下游任务。",
+		Description: "【Architect 特权】终验通过：在服务端 Managed Git 裸仓静默将子任务提交并入任务组唯一分支 refs/heads/maesgate/<group_id>/base 并清理临时子任务分支，随后将任务置为 done 并解锁下游任务（绝不拉起合并会话、绝不自动合入目标开发分支；整组合并仅能在无子任务组的 pending_merge 状态下由人工操作）。",
 		InputSchema: jsonObject(map[string]any{
 			"task_id": strProp("任务 ID"),
 			"summary": strProp("验收摘要"),

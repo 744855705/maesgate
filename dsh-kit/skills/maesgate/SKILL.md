@@ -11,7 +11,7 @@ description: MaesGate 2.0 DSH Executor skill (pure HTTP API + Managed Git + maes
 ## 1. 核心约束
 
 1. **未获批不改代码**：未收到 `status=approved` 与一次性 `approval_id` 前，严格保持只读。
-2. **隔离工作树**：根据 `repo_name` 定位本机项目目录，在 `.worktrees/<task_id>` 内基于 `effective_base_commit` 开展改动；合并后立即清理 `.worktrees/<task_id>`，绝不污染主分支。
+2. **隔离工作树**：根据 `repo_name` 定位本机项目目录，在 `.worktrees/<task_id>` 内基于 `effective_base_commit` 开展改动；整组人工合并后清理 `.worktrees/` 及本地临时任务组分支（仅在任务系统 Managed Git 仓库保留），绝不污染工作区原开发分支。
 3. **真实 Git 身份与凭据保密**：使用本机真实 `git user.name` / `user.email`（或任务下发的临时身份）；严禁在输出、代码或日志中泄露 `Node Token`。
 
 ## 2. 执行闭环
@@ -29,5 +29,5 @@ description: MaesGate 2.0 DSH Executor skill (pure HTTP API + Managed Git + maes
 4. **推送 Managed Git 与终验**：
    - 提交改动并推送：`maesgate-agent git push --hub <hub-alias> --agent <agent-id> --task <TaskID> --group <GroupID> --dir .worktrees/<TaskID>`（目标分支 `refs/heads/maesgate/<group_id>/task/<task_id>`）。
    - 调用 `maesgate-agent task submit-verify <TaskID> --hub <hub-alias> --agent <agent-id> --report <交付报告路径> --summary "<交付摘要与验证结果>"`。
-5. **合并收口**：
-   - 收到架构师下发的合并任务后，先执行 `maesgate-agent git merge-context --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id>` 获取 `merge_grant`，核对需求、改动、目标分支与 base commit 后安全合入；用 `maesgate-agent git push --hub <hub-alias> --agent <agent-id> --dir <合并 worktree> --repo-id <repo_id> --base-branch <目标分支> --merge-task <merge_task_id> --merge-grant <merge_grant>` 推送合并结果，再用 `maesgate-agent git merge-report --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id> --status merged --commit <SHA>` 回报；完成后销毁临时 `.worktrees/<task_id>`。
+5. **合并收口（仅人工整组触发）**：
+   - 收到人工在控制台触发的整组合并任务后，先执行 `maesgate-agent git merge-context --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id>` 获取 `merge_grant`，核对需求、改动、人工指定的目标分支与基线后安全合入；用 `maesgate-agent git push --hub <hub-alias> --agent <agent-id> --dir <合并 worktree> --repo-id <repo_id> --base-branch <目标分支> --merge-task <merge_task_id> --merge-grant <merge_grant>` 推送合并结果，快进本地目标分支、销毁临时 `.worktrees/` 并**删除本地工作区中的任务组/子任务临时分支（严禁删除 MaesGate Managed Git 仓库中的任务组分支）**，再用 `maesgate-agent git merge-report --hub <hub-alias> --agent <agent-id> --merge-task <merge_task_id> --status merged --commit <SHA>` 回报。

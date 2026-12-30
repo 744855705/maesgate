@@ -18,7 +18,7 @@ description: MaesGate 2.0 Architect orchestrator skill (pure HTTP API + Managed 
 
 1. **评估拆分 ROI**：小改动或单点修复直接本地完成，不强行拆组；需要并行/隔离/可审计的多模块工作才建任务组。
 2. **明确工作区基线**：
-   - 确认本地项目目录存在（以目录名作为跨节点项目匹配依据）并确认起始 `base_commit` 与目标分支（如 `main`）。
+   - 确认本地项目目录存在（以目录名作为跨节点项目匹配依据）并确认起始 `base_commit` 与目标开发分支（可为任意开发分支或其派生分支）。
    - 若为全新仓库且尚未配置远端 Git，可先以 MaesGate Managed Git 兜底（后续再配远端）。
 3. **注册任务组（纯 API）**：
    - 通过 `maesgate-agent` 创建 `staged` 任务组，把完整的 `title`、`purpose`、`goal`、`impact_scope`、`notes` 及各子任务的 `title`、`purpose`、`goal`、`impact_scope`、`notes`、`depends_on` 全部写入中心 SQLite。
@@ -26,7 +26,7 @@ description: MaesGate 2.0 Architect orchestrator skill (pure HTTP API + Managed 
    - 默认 `dispatch_mode = "gated"`，建组时暂不强行绑定执行器三元组。
 4. **选定执行三元组并启动**：
    - 通过 MCP 工具 `list_executors`（`online=true`，或 HTTP `GET /api/v1/executors`）获取在线且已授权的执行器及其可用模型与推理强度。
-   - 向用户分步确认执行器 → 模型 → 推理强度后，再启动任务组并按波次显式 `dispatch`。
+   - 向用户分步确认执行器 → 模型 → 推理强度后，调用 `start_group` 启动任务组（**`start_group` 会自动派发首波 Wave 1 所有无前置任务并返回 `launched` 列表，严禁紧接着对首波任务补调 `dispatch_tasks`**）；后续仅在下游波次解锁或动态 `add_task` 后再显式调用 `dispatch_tasks`。
 
 ## 3. 双闸门监管与验收
 
@@ -39,11 +39,11 @@ description: MaesGate 2.0 Architect orchestrator skill (pure HTTP API + Managed 
 - **终验交付（Gate 2: `pending_verify`）**：
   - 从 API 读取任务摘要、问题账本与 MaesGate Managed Git diff（`refs/heads/maesgate/<group_id>/task/<task_id>`）。
   - 可选借助 Helper（只读/只测，经 MaesGate 派发，留痕存于服务端 `~/.maesgate/helper/runs/`）辅助复核；**Helper 无任何全局/默认配置**，每次准备调用 Helper 之前都必须先查在线已授权执行器并向用户确认本次使用的执行器、模型与推理强度，再显式传参发起调用，最终裁决归架构师主模型。
-  - 通过调用 `maesgate-agent task approve-delivery <TaskID> --hub <hub-alias> --agent <architect-id> --summary "<终验摘要>"`（核心自动生成 Stage 1 合并任务，把该子任务合入组集成分支 `refs/heads/maesgate/<group_id>/base` 并解锁下游）；需返工则登记问题（`issue add`）并调用 `maesgate-agent task request-rework <TaskID> --hub <hub-alias> --agent <architect-id> --patch <补丁路径或标识> --reason "<返工原因>"`（附清晰返工要求）。
+  - 通过调用 `maesgate-agent task approve-delivery <TaskID> --hub <hub-alias> --agent <architect-id> --summary "<终验摘要>"`（服务端在自有 Managed Git 裸仓内静默把子任务提交并入任务组唯一分支 `refs/heads/maesgate/<group_id>/base`、清理临时子任务分支，并将任务置为 `done` 解锁下游；**绝不拉起任何合并会话，绝不触碰目标开发分支**）；需返工则登记问题（`issue add`）并调用 `maesgate-agent task request-rework <TaskID> --hub <hub-alias> --agent <architect-id> --patch <补丁路径或标识> --reason "<返工原因>"`（附清晰返工要求）。
 - **合入目标分支（Managed Git · 硬红线）**：
-  - **严禁架构师未经用户指令在本地自行执行 `git merge` 合入主分支！** 架构师与执行器可能不在同一台机器上。
-  - 全部子任务终验通过后，任务组自动进入 **`pending_merge`（待合并）** 状态；等待用户在 Web 控制台任务组上点击「合并任务组」或明确授权后，统一通过 `POST /api/v1/groups/{id}/git/merge` 将整组合并任务下发给执行器智能体完成合入与 `.worktrees/` 清理，合入汇报 `merged` 后任务组自动转为 `done`。
-  - **串行链条渐进推进（Stacked Group Chaining）**：若需在用户尚未点击合入主干前基于已有 `pending_merge` 任务组继续渐进推进，建组时传入 `parent_group_id: "<父组ID>"`。服务端会自动把父组 Managed Git 集成分支承接到新组裸仓，同时将父组置为 **`frozen`（完全冻结，禁止任何写/追加/合并操作，严格单链禁止分叉）**；待链尾最新任务组完成 Stage 2 合入目标分支时，整条祖先链将一次性合入并原子级联收敛为 `done`（若子组在 `staged` 时被删除或运行中收敛为 `abandoned`，父组自动解冻回 `pending_merge`）。
+  - **严禁自动合并，也严禁架构师未经用户指令在本地自行执行 `git merge` 合入目标分支！** 架构师与执行器可能不在同一台机器上，且任务可能源自任意开发分支或派生分支。
+  - 全部子任务终验通过后，任务组自动进入 **`pending_merge`（待合并）** 状态；**仅在不存在子任务组（未冻结）时**，由用户在 Web 控制台任务组上点击「合并任务组」并**显式指定目标分支**，通过 `POST /api/v1/groups/{id}/git/merge` 下发唯一一次整组合并任务；合入完成后删除本地工作区中的临时任务组/子任务分支（仅在 MaesGate Managed Git 仓库保留），回报 `merged` 后任务组自动转为 `done`。
+  - **串行链条渐进推进（Stacked Group Chaining）**：若需在用户尚未合入目标分支前基于已有 `pending_merge` 任务组继续渐进推进，建组时传入 `parent_group_id: "<父组ID>"`。服务端会自动把父组 Managed Git 唯一分支 `refs/heads/maesgate/<parent>/base` 承接到新组裸仓，同时将父组置为 **`frozen`（完全冻结，禁止任何写/追加/合并操作，严格单链禁止分叉）**；待链尾最新任务组由人工点击合并合入目标分支时，所有前置冻结父任务组仅做状态级联收敛为 `done`（实际合并动作只由链尾组这一次人工操作完成；若子组在 `staged` 时被删除或运行中收敛为 `abandoned`，父组自动解冻回 `pending_merge`）。
 
 ## 4. 故障分级介入
 

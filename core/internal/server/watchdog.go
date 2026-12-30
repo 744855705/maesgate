@@ -238,8 +238,8 @@ func (s *Server) reconcileQueuedMergeTask(ctx context.Context, group *model.Grou
 		}
 		return
 	}
-	// 仅对仍可派发的任务组重投；已完成/放弃/未启动的组留给超时收口，不再拉起新会话。
-	if group == nil || (group.Status != model.GroupPendingMerge && group.Status != model.GroupRunning) {
+	// 仅对处于 pending_merge 等待人工合入的任务组重投；已完成/冻结/放弃/进行中的组不再重投合并会话。
+	if group == nil || group.Status != model.GroupPendingMerge {
 		return
 	}
 	lastAction, ok := parseMergeTaskTime(mt.UpdatedAt)

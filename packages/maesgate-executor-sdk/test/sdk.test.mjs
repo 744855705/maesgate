@@ -1016,3 +1016,96 @@ test('archive_session detaches managed session and invokes adapter.archiveSessio
     fs.rmSync(tokenDir, { recursive: true, force: true });
   }
 });
+
+test('duplicate launch_session frames for the same taskId only open a single session', async () => {
+  const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maesgate-sdk-dedup-'));
+  const tokenPath = path.join(tokenDir, 'executor.token');
+  fs.writeFileSync(tokenPath, 'dedup-token\n', 'utf8');
+
+  let sseRes = null;
+  let createCalls = 0;
+  let leaseCalls = 0;
+  let boundCalls = 0;
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    for await (const _ of req) { /* drain */ }
+    if (req.method === 'POST' && url.pathname === '/api/v1/executors/register') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/events/launcher') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(': connected\n\n');
+      sseRes = res;
+      return;
+    }
+    if (req.method === 'POST' && url.pathname.endsWith('/launch-lease')) {
+      leaseCalls += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, acquired: true }));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname.endsWith('/session-bound')) {
+      boundCalls += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, tasks: [] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  const runtime = createBridgeRuntime(
+    {
+      id: 'dsh-dedup-test',
+      displayName: 'DSH Dedup Test',
+      kind: 'dsh',
+      capabilities: { autoSession: true, steer: true, interrupt: true, questionModal: true },
+      createSession: async () => {
+        createCalls += 1;
+        await new Promise((r) => setTimeout(r, 80));
+        return { sessionId: `sess-dedup-${createCalls}` };
+      },
+      sendMessage: async () => true,
+      cancelTurn: async () => true,
+      subscribeEvents: () => () => {},
+    },
+    { serverUrl: `http://127.0.0.1:${port}`, tokenPath },
+  );
+  runtime.start();
+  try {
+    for (let i = 0; i < 40 && !sseRes; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(sseRes, 'expected launcher SSE connection');
+    const launchPayload = JSON.stringify({
+      task_id: 'G-DEDUP-T01',
+      group_id: 'G-DEDUP',
+      title: 'Dedup Task',
+      repo_path: '/tmp/repo',
+      worktree_path: '/tmp/repo/.worktrees/G-DEDUP-T01',
+      prompt: 'hi',
+    });
+    // Back-to-back duplicate frames arriving before session-bound completes:
+    sseRes.write(`event: launch_session\ndata: ${launchPayload}\n\n`);
+    sseRes.write(`event: launch_session\ndata: ${launchPayload}\n\n`);
+    for (let i = 0; i < 40 && boundCalls === 0; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    // Also a third duplicate frame after session is already bound:
+    sseRes.write(`event: launch_session\ndata: ${launchPayload}\n\n`);
+    await new Promise((r) => setTimeout(r, 120));
+
+    assert.equal(createCalls, 1, 'duplicate launch_session frames must only create one session');
+    assert.equal(leaseCalls, 1, 'duplicate launch_session frames must only request launch-lease once');
+    assert.equal(boundCalls, 1, 'session-bound must only be sent once');
+  } finally {
+    await runtime.dispose();
+    if (sseRes) sseRes.end();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tokenDir, { recursive: true, force: true });
+  }
+});

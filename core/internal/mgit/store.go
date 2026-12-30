@@ -33,7 +33,19 @@ var (
 	ErrRefNotFound = errors.New("mgit: ref not found")
 	// ErrInvalidSHA is returned when a commit SHA argument is not hex.
 	ErrInvalidSHA = errors.New("mgit: invalid commit sha")
+	// ErrMergeConflict is returned when integrating a task commit into the
+	// group's single branch encounters textual/tree merge conflicts.
+	ErrMergeConflict = errors.New("mgit: merge conflict")
 )
+
+// IntegrateResult describes the outcome of integrating a delivered task commit
+// into the group's single integration branch inside the managed bare repo.
+type IntegrateResult struct {
+	Commit        string
+	FastForward   bool
+	Conflict      bool
+	ConflictFiles []string
+}
 
 const (
 	// DefaultHookCommand is the Go hook command installed into managed bare
@@ -530,6 +542,170 @@ func (s *Store) SeedBranchFromRepo(ctx context.Context, srcRepoID, srcRef, dstRe
 		return "", fmt.Errorf("mgit: seeded tip mismatch in %s: got %s, want %s", dstRepoID, seededTip, tip)
 	}
 	return seededTip, nil
+}
+
+// IntegrateTaskIntoGroupBase integrates taskRef (refs/heads/maesgate/<group>/task/<task>)
+// directly into the group's single branch (refs/heads/maesgate/<group>/base)
+// inside the managed bare repository without touching any worktree or target
+// development branch and without spawning any AI merge session.
+//
+//   - If the group branch does not exist yet or is an ancestor of taskHead, it
+//     atomically initializes / fast-forwards the group branch to taskHead.
+//   - If taskHead is already an ancestor of the group branch, it is a no-op.
+//   - If parallel tasks diverged cleanly, it runs bare-repo `git merge-tree`
+//     and creates a clean integration commit on the group branch.
+//   - If parallel tasks have real conflicts, it leaves the group branch
+//     untouched and returns ErrMergeConflict together with ConflictFiles.
+func (s *Store) IntegrateTaskIntoGroupBase(ctx context.Context, repoID, groupID, taskID, taskRef string) (IntegrateResult, error) {
+	if err := ctxErr(ctx); err != nil {
+		return IntegrateResult{}, err
+	}
+	repoDir, err := s.requireRepo(repoID)
+	if err != nil {
+		return IntegrateResult{}, err
+	}
+	if err := validateRefName(taskRef); err != nil {
+		return IntegrateResult{}, err
+	}
+	taskHead, err := s.BranchTip(ctx, repoID, taskRef)
+	if err != nil {
+		return IntegrateResult{}, err
+	}
+	baseRef := GroupBaseRef(groupID)
+	if err := validateRefName(baseRef); err != nil {
+		return IntegrateResult{}, err
+	}
+	baseTip, err := s.BranchTip(ctx, repoID, baseRef)
+	if err != nil {
+		if !errors.Is(err, ErrRefNotFound) {
+			return IntegrateResult{}, err
+		}
+		if err := s.updateRefAtomic(ctx, repoDir, baseRef, taskHead, strings.Repeat("0", 40)); err != nil {
+			return IntegrateResult{}, fmt.Errorf("mgit: initialize %s to %s: %w", baseRef, taskHead, err)
+		}
+		return IntegrateResult{Commit: taskHead, FastForward: true}, nil
+	}
+	if strings.EqualFold(baseTip, taskHead) {
+		return IntegrateResult{Commit: baseTip, FastForward: true}, nil
+	}
+	baseIsAnc, err := s.IsAncestor(ctx, repoID, baseTip, taskHead)
+	if err != nil {
+		return IntegrateResult{}, err
+	}
+	if baseIsAnc {
+		if err := s.updateRefAtomic(ctx, repoDir, baseRef, taskHead, baseTip); err != nil {
+			return IntegrateResult{}, fmt.Errorf("mgit: fast-forward %s to %s: %w", baseRef, taskHead, err)
+		}
+		return IntegrateResult{Commit: taskHead, FastForward: true}, nil
+	}
+	taskIsAnc, err := s.IsAncestor(ctx, repoID, taskHead, baseTip)
+	if err != nil {
+		return IntegrateResult{}, err
+	}
+	if taskIsAnc {
+		return IntegrateResult{Commit: baseTip, FastForward: true}, nil
+	}
+
+	// Diverged parallel task branches: perform bare-repo three-way merge with git merge-tree.
+	mtCmd := exec.CommandContext(ctx, "git", "-C", repoDir,
+		"merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", baseTip, taskHead)
+	mtCmd.Env = gitEnv(nil)
+	var stdout, stderr strings.Builder
+	mtCmd.Stdout = &stdout
+	mtCmd.Stderr = &stderr
+	mtErr := mtCmd.Run()
+	if mtErr != nil {
+		if ctxErr(ctx) != nil {
+			return IntegrateResult{}, ctxErr(ctx)
+		}
+		var exitErr *exec.ExitError
+		if errors.As(mtErr, &exitErr) && exitErr.ExitCode() == 1 {
+			files := parseMergeTreeConflictFiles(stdout.String())
+			return IntegrateResult{
+				Conflict:      true,
+				ConflictFiles: files,
+			}, fmt.Errorf("%w: %s conflicts with %s (%s)", ErrMergeConflict, taskID, baseRef, strings.Join(files, ", "))
+		}
+		return IntegrateResult{}, fmt.Errorf("mgit: merge-tree %s + %s in %q: %w: %s", baseTip, taskHead, repoID, mtErr, strings.TrimSpace(stderr.String()))
+	}
+	treeSHA := parseMergeTreeSHA(stdout.String())
+	if err := validateSHA(treeSHA); err != nil {
+		return IntegrateResult{}, fmt.Errorf("mgit: invalid merge-tree output %q: %w", stdout.String(), err)
+	}
+
+	commitMsg := fmt.Sprintf("maesgate: integrate %s into %s", strings.TrimSpace(taskID), strings.TrimPrefix(baseRef, "refs/heads/"))
+	ctCmd := exec.CommandContext(ctx, "git", "-C", repoDir,
+		"commit-tree", treeSHA, "-p", baseTip, "-p", taskHead, "-m", commitMsg)
+	ctCmd.Env = gitEnv(map[string]string{
+		"GIT_AUTHOR_NAME":     "MaesGate",
+		"GIT_AUTHOR_EMAIL":    "maesgate@local",
+		"GIT_COMMITTER_NAME":  "MaesGate",
+		"GIT_COMMITTER_EMAIL": "maesgate@local",
+	})
+	var ctOut, ctErr strings.Builder
+	ctCmd.Stdout = &ctOut
+	ctCmd.Stderr = &ctErr
+	if err := ctCmd.Run(); err != nil {
+		if ctxErr(ctx) != nil {
+			return IntegrateResult{}, ctxErr(ctx)
+		}
+		return IntegrateResult{}, fmt.Errorf("mgit: commit-tree in %q: %w: %s", repoID, err, strings.TrimSpace(ctErr.String()))
+	}
+	mergeCommit := strings.TrimSpace(ctOut.String())
+	if err := validateSHA(mergeCommit); err != nil {
+		return IntegrateResult{}, fmt.Errorf("mgit: invalid commit-tree output %q: %w", mergeCommit, err)
+	}
+	if err := s.updateRefAtomic(ctx, repoDir, baseRef, mergeCommit, baseTip); err != nil {
+		return IntegrateResult{}, fmt.Errorf("mgit: update %s to %s: %w", baseRef, mergeCommit, err)
+	}
+	return IntegrateResult{Commit: mergeCommit, FastForward: false}, nil
+}
+
+func (s *Store) updateRefAtomic(ctx context.Context, repoDir, refName, newSHA, oldSHA string) error {
+	args := []string{"-C", repoDir, "update-ref", refName, newSHA}
+	if oldSHA != "" {
+		args = append(args, oldSHA)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = gitEnv(nil)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if ctxErr(ctx) != nil {
+			return ctxErr(ctx)
+		}
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func parseMergeTreeSHA(raw string) string {
+	if idx := strings.IndexByte(raw, '\x00'); idx >= 0 {
+		return strings.TrimSpace(raw[:idx])
+	}
+	if idx := strings.IndexByte(raw, '\n'); idx >= 0 {
+		return strings.TrimSpace(raw[:idx])
+	}
+	return strings.TrimSpace(raw)
+}
+
+func parseMergeTreeConflictFiles(raw string) []string {
+	parts := strings.Split(raw, "\x00")
+	if len(parts) <= 1 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	files := make([]string, 0, len(parts)-1)
+	for _, entry := range parts[1:] {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			continue
+		}
+		if !seen[trimmed] {
+			seen[trimmed] = true
+			files = append(files, trimmed)
+		}
+	}
+	sort.Strings(files)
+	return files
 }
 
 // RootCommit returns the root commit reachable from ref. When a history has

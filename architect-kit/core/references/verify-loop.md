@@ -23,7 +23,7 @@
    - 直接在隔离 `worktree_path` 复跑裁判脚本、回归测试与护栏 diff；不得轻信执行器自述；
    - 发现未处理问题（含非阻塞建议）用 `maesgate issue add <TaskID> --severity <blocker|suggestion|deferred> --location <位置> --summary "<问题>"` 登记；
    - 低风险边界微调可在 `worktree_path` 当场修好并复验；需要返工则写 `PATCH.md` 后 `maesgate request-rework <TaskID> --patch <PATCH.md> --reason "<原因>"`；
-   - 通过 → `maesgate approve-delivery <TaskID> --summary "<终验摘要>"`（核心自动生成 Stage 1 合并任务，由执行器把子任务合入组集成分支 `refs/heads/maesgate/<group>/base` 并解锁下游）。
+   - 通过 → `maesgate approve-delivery <TaskID> --summary "<终验摘要>"`（服务端在 Managed Git 裸仓静默把子任务提交并入任务组唯一分支 `refs/heads/maesgate/<group>/base`、清理临时任务分支，置任务 `done` 并解锁下游，绝不拉起合并会话）。
 3. **`executor_question`**：`maesgate questions <TaskID> --role architect` → 常规技术问题直接 `maesgate answer <TaskID> <Q-xx> --answer "..."`；仅规格冲突/业务未决才升级人工。
 4. **`session_stalled`**：`maesgate session-state <TaskID> --role executor` 看 `runtime_status` / `last_assistant_excerpt` / `last_error`，自主选择：
    - 普通插话：`maesgate send <TaskID> --message "<指令>"`；
@@ -52,7 +52,7 @@
 
 ## 4. 工作流纪律
 
-- **两段式集成分支合入**：子任务分支为 `refs/heads/maesgate/<group>/task/<task>`，每个子任务终验通过后核心自动生成 Stage 1 合并任务，由执行器合入组集成分支 `refs/heads/maesgate/<group>/base` 并解锁下游；整组终验通过后任务组进入 `pending_merge`，等待用户在 Web 控制台触发 Stage 2 合并任务，把组集成分支合入目标分支（如 `main`），严禁架构师未经用户指令在本地自行 `git merge`。
+- **单任务组单分支，合并仅由人工操作**：子任务终验通过后由服务端在 Managed Git 裸仓静默并入任务组唯一分支 `refs/heads/maesgate/<group>/base` 并清理临时任务分支（无自动合并会话）；整组终验通过后任务组进入 `pending_merge`，仅在无子任务组时由用户在 Web 控制台点击「合并任务组」并显式指定目标分支（任意开发分支或派生分支）发起合并，合入完成后删除本地临时任务组分支（仅在 Managed Git 保留），严禁自动合并或架构师擅自在本地 `git merge`。
 - **动态 `Effective Base Commit` 优先**：后置任务以任务实时下发的基线为准。
 - **绝不自动回滚/绝不改判状态**；`done` 只能由 `approve-delivery` 触发。
 

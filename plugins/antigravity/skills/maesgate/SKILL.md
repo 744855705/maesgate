@@ -28,15 +28,15 @@ description: Single-entry Architect orchestrator for MaesGate 2.0 (pure HTTP API
 ### 路线 B：启动与监管任务组
 1. **查询在线且已授权的执行器**：获取执行器列表、可用模型与推理强度。
 2. **三步显式选定执行三元组**：请用户选定执行器 → 模型 → 推理强度（严禁静默选默认）。
-3. **启动并按波次派发**：启动任务组后按依赖波次调用 `dispatch`。
+3. **启动与按波次派发**：调用 `start_group` 启动任务组（**`start_group` 已自动派发首波 Wave 1 所有无前置任务，返回 `launched` 列表，严禁再对首波调用 `dispatch_tasks`**）；后续仅在下游波次解锁或动态 `add_task` 后再显式调用 `dispatch_tasks`。
 4. **事件驱动监管**：
    - `pending_approval`：对照任务目标与影响面审批方案（`approve-plan` / `reject-plan`）。
    - `executor_question`：依据既定设计直接答复，仅未决业务取舍升级用户。
-   - `pending_verify`：通过 API 查看交付摘要、问题账本与 MaesGate Managed Git diff；必要时经 MaesGate 派发 Helper（只读/只测，留痕存于服务端 `~/.maesgate/helper/runs/`）辅助复查——**Helper 无任何默认/持久化路由配置**，每次调用前必须先查在线执行器并询问用户选定本次执行器、模型与推理强度，再显式传参调用；通过调 `maesgate-agent task approve-delivery <TaskID> --hub <hub-alias> --agent <architect-id> --summary "<终验摘要>"`（核心自动生成 Stage 1 合并任务，把子任务合入组集成分支 `refs/heads/maesgate/<group_id>/base` 并解锁下游），不通过登记问题并 `maesgate-agent task request-rework <TaskID> --hub <hub-alias> --agent <architect-id> --patch <补丁路径或标识> --reason "<返工原因>"`。
+   - `pending_verify`：通过 API 查看交付摘要、问题账本与 MaesGate Managed Git diff；必要时经 MaesGate 派发 Helper（只读/只测，留痕存于服务端 `~/.maesgate/helper/runs/`）辅助复查——**Helper 无任何默认/持久化路由配置**，每次调用前必须先查在线执行器并询问用户选定本次执行器、模型与推理强度，再显式传参调用；通过调 `maesgate-agent task approve-delivery <TaskID> --hub <hub-alias> --agent <architect-id> --summary "<终验摘要>"`（服务端在裸仓静默将子任务提交并入任务组唯一分支 `refs/heads/maesgate/<group_id>/base` 并清理临时任务分支，置任务为 `done` 解锁下游，**绝不拉起合并会话**），不通过登记问题并 `maesgate-agent task request-rework <TaskID> --hub <hub-alias> --agent <architect-id> --patch <补丁路径或标识> --reason "<返工原因>"`。
 5. **Managed Git 合入收口（硬红线）**：
-   - **严禁架构师未经用户明确指令在本地自行执行 `git merge` 合入目标分支！**
-   - 每个子任务终验通过后，核心自动生成 Stage 1 合并任务，由执行器智能体把该子任务分支合入任务组集成分支 `refs/heads/maesgate/<group_id>/base` 并解锁下游；全部子任务终验通过后，任务组自动进入 **`pending_merge`（待合并）** 状态；等待用户在 Web 控制台任务组卡片/详情页点击「合并任务组」或明确授权后，统一通过 `POST /api/v1/groups/{id}/git/merge` 下发 Stage 2 合并任务，由执行器智能体把集成分支合入目标分支并汇报 `merged`，任务组自动转为 `done`。
-   - **渐进式串行推进（任务组串联）**：若需基于已进入 `pending_merge` 的前序任务组继续推进而无需人工先合入主干，可在建组时传入 `parent_group_id: "<父组ID>"`。服务端会自动承接父组 Managed Git 集成分支并完全冻结父组（`frozen`，严格单链禁止分叉）；后续合并链尾组时，上游已冻结祖先组会一并合入目标分支并级联转为 `done`（子组删除或终止则父组自动解冻）。
+   - **禁止任何自动合并，严禁架构师未经用户明确指令在本地自行执行 `git merge` 合入目标分支！**
+   - 单任务组仅维持唯一分支 `refs/heads/maesgate/<group_id>/base`；全部子任务终验通过后，任务组自动进入 **`pending_merge`（待合并）** 状态；**仅在无子任务组（未冻结）时**，由用户在 Web 控制台任务组卡片/详情页点击「合并任务组」并**显式输入目标分支**（可为任意开发分支或派生分支），通过 `POST /api/v1/groups/{id}/git/merge` 下发整组合并任务；合入完成后清理本地工作区临时任务组/子任务分支（仅在 MaesGate Managed Git 保留），回报 `merged` 后任务组自动转为 `done`。
+   - **渐进式串行推进（任务组串联）**：若需基于已进入 `pending_merge` 的前序任务组继续推进而无需先合入目标分支，可在建组时传入 `parent_group_id: "<父组ID>"`。服务端会自动承接父组唯一分支并完全冻结父组（`frozen`，严格单链禁止分叉、禁止合并）；后续由人工合并链尾组时，上游已冻结祖先组会一并包含并级联置为 `done`（子组删除或终止则父组自动解冻）。
 
 ## 3. 故障分级介入
 

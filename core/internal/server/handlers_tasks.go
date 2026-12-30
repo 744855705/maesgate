@@ -90,7 +90,7 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request, out any) bool 
 	return true
 }
 
-// handleCreateGroup 注册 staged 任务组，并同步建立集成枝（主分支全程零改动）。
+// handleCreateGroup 注册 staged 任务组，并建立任务组唯一分支（工作区原分支零改动）。
 func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	var req createGroupRequest
 	if !s.readBody(w, r, &req) {
@@ -492,10 +492,10 @@ func (s *Server) handleReleaseTask(w http.ResponseWriter, r *http.Request) {
 			if rec := s.groupRecoveryBlocked(ctx, group.GroupID); rec != nil {
 				warnings = append(warnings, task.TaskID+": 任务组级恢复器处于 "+rec.State+" 状态，已阻塞自动派发")
 			} else {
-				launched, _, dispatchErr := s.ensureDispatchedWorktree(ctx, group, task.TaskID)
+				launched, skipReason, dispatchErr := s.dispatchSingleTaskLocked(ctx, group, task.TaskID)
 				if dispatchErr != nil {
 					warnings = append(warnings, task.TaskID+": "+dispatchErr.Error())
-				} else {
+				} else if skipReason == "" {
 					task = launched
 					s.launchTask(ctx, group, launched)
 				}
@@ -628,11 +628,13 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 	launched := make([]string, 0, len(ready))
 	warnings := make([]string, 0)
 	for _, task := range ready {
-		// start-group 只为首批无前置的 ready 任务开门，同样走带链式基线的派发路径：
-		// effective_base_commit 记录的是本次开门时刻集成枝的真实 HEAD。
-		window, _, launchErr := s.ensureDispatchedWorktree(ctx, group, task.TaskID)
+		// start-group 自动派发首波无前置的 ready 任务（在 dispatchMu 内幂等登记，避免紧接着的 dispatch_tasks 重复开窗）。
+		window, skipReason, launchErr := s.dispatchSingleTaskLocked(ctx, group, task.TaskID)
 		if launchErr != nil {
 			warnings = append(warnings, task.TaskID+": "+launchErr.Error())
+			continue
+		}
+		if skipReason != "" {
 			continue
 		}
 		s.launchTask(ctx, group, window)
@@ -745,6 +747,17 @@ func (s *Server) handleLaunchLease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		if strings.TrimSpace(task.SessionID) != "" {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":          false,
+				"task_id":     taskID,
+				"session_id":  task.SessionID,
+				"error":       map[string]string{"code": "already_bound", "message": "task " + taskID + " already has bound session " + task.SessionID},
+				"acquired":    false,
+				"instance_id": instanceID,
+			})
+			return
+		}
 		targetExecutor = strings.TrimSpace(task.TargetExecutor)
 	}
 	requestExecutor := strings.TrimSpace(req.ExecutorID)
@@ -1162,7 +1175,7 @@ func (s *Server) handleRequestRework(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleApproveDelivery 终验通过并自动合并进集成枝。
+// handleApproveDelivery 终验通过并在服务端裸仓静默并入任务组唯一分支（绝不拉起合并会话、绝不修改目标开发分支）。
 func (s *Server) handleApproveDelivery(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Summary      string `json:"summary"`
@@ -1180,6 +1193,20 @@ func (s *Server) handleApproveDelivery(w http.ResponseWriter, r *http.Request) {
 	result, err := s.approveDeliveryWithIdentity(r.Context(), taskID, req.Summary, override)
 	if err != nil {
 		s.writeErr(w, err)
+		return
+	}
+	if result.Conflict {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":             false,
+			"code":           "merge_conflict",
+			"error":          map[string]string{"code": "merge_conflict", "message": "task " + taskID + " conflicts with group branch " + result.TargetBranch},
+			"task_id":        result.TaskID,
+			"status":         result.Status,
+			"target_branch":  result.TargetBranch,
+			"conflict":       true,
+			"conflict_files": result.ConflictFiles,
+			"warnings":       result.Warnings,
+		})
 		return
 	}
 	if result.Status == string(model.StatusDone) {
@@ -1207,6 +1234,8 @@ func (s *Server) handleResolveEscalation(w http.ResponseWriter, r *http.Request)
 		s.writeErr(w, err)
 		return
 	}
+	s.clearDispatched(taskID)
+	s.leases.release(taskID)
 	s.publishNewEvents(ctx)
 	if task.Status == model.StatusCancelled {
 		s.publishCancelSession(task, seq, req.Reason, true)
@@ -1235,6 +1264,8 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	s.clearDispatched(taskID)
+	s.leases.release(taskID)
 	s.publishNewEvents(ctx)
 	s.publishCancelSession(task, seq, req.Reason, true)
 	s.notifyEvent(ctx, notify.EventEscalated, task.GroupID, taskID, "任务已人工终止", req.Reason)

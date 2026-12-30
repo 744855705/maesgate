@@ -17,43 +17,37 @@ func TestStackedGroupChainEndToEndManagedGitAndCascadeMerge(t *testing.T) {
 	setupClusterHookHelper(t, h)
 	ctx := context.Background()
 
-	// 1. G1 完成子任务并通过 Stage 1 合并进入 pending_merge。
+	// 1. G1 完成子任务：approve-delivery 仅在服务端裸仓静默并入任务组唯一分支，绝不创建合并任务，直接进入 pending_merge。
 	g1ID := "GC1"
 	work, base, g1TaskHead, g1TaskID, nodeToken := setupMergeHardeningTask(t, h, g1ID)
 
 	code, approved1 := clusterRequest(t, h, http.MethodPost, "/api/v1/tasks/"+g1TaskID+"/approve-delivery",
-		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{"summary": "g1 stage1"})
+		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{"summary": "g1 done"})
 	if code != http.StatusOK {
 		t.Fatalf("G1 approve delivery: got %d (%v)", code, approved1)
 	}
-	mt1ID, _ := approved1["merge_task_id"].(string)
-	ctx1 := mergeHardeningContext(t, h, mt1ID, nodeToken)
-	grant1, _ := ctx1["merge_grant"].(string)
-
-	runGit(t, work, "checkout", "-b", "g1-base", base)
-	runGit(t, work, "merge", "--no-ff", "task-branch", "-m", "stage1 merge G1 task")
-	g1BaseTip := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-	g1GitURL := h.http.URL + "/git/" + g1ID + ".git"
-	if out, err := gitPushHTTP(work, g1GitURL,
-		g1BaseTip+":refs/heads/maesgate/"+g1ID+"/base",
-		"http.extraHeader=Authorization: Bearer "+nodeToken,
-		"http.extraHeader="+mergeGrantHeader+": "+grant1,
-		"http.extraHeader="+mergeTaskHeader+": "+mt1ID); err != nil {
-		t.Fatalf("push G1 Stage1 base: %v\n%s", err, out)
+	if approved1["status"] != string(model.StatusDone) {
+		t.Fatalf("G1 approve delivery status = %v, want done (no auto merge)", approved1)
 	}
-	code, rep1 := mergeHardeningReport(t, h, mt1ID, nodeToken, map[string]any{
-		"status":       "merged",
-		"merge_commit": g1BaseTip,
-		"merge_grant":  grant1,
-	})
-	if code != http.StatusOK {
-		t.Fatalf("G1 Stage1 report: got %d (%v)", code, rep1)
+	if mt, _ := approved1["merge_task_id"].(string); mt != "" {
+		t.Fatalf("G1 approve delivery unexpectedly created merge_task_id=%q", mt)
+	}
+	if mts, mErr := h.server.store.ListMergeTasksByGroup(ctx, g1ID); mErr != nil || len(mts) != 0 {
+		t.Fatalf("G1 should have zero merge tasks after approve-delivery, got %d err=%v", len(mts), mErr)
 	}
 	if got := mergeHardeningGroupStatus(t, h, g1ID); got != model.GroupPendingMerge {
 		t.Fatalf("G1 status = %s, want pending_merge", got)
 	}
+	// 单任务组仅维持一条唯一分支 refs/heads/maesgate/GC1/base，临时 task ref 已自动清理。
+	g1BaseTip, err := h.server.mgitStore.BranchTip(ctx, g1ID, mgit.GroupBaseRef(g1ID))
+	if err != nil || g1BaseTip != g1TaskHead {
+		t.Fatalf("G1 base tip = %q err=%v, want %q", g1BaseTip, err, g1TaskHead)
+	}
+	if _, err := h.server.mgitStore.ResolveRef(ctx, g1ID, mgit.TaskBranchRef(g1ID, g1TaskID)); err == nil {
+		t.Fatalf("G1 temporary task branch ref should be deleted after integrating into group branch")
+	}
 
-	// 2. 创建子组 G2（省略 repo_path 和 base_commit，自动继承 G1 仓库并承接 G1 集成分支）。
+	// 2. 创建子组 G2（省略 repo_path 和 base_commit，自动继承 G1 仓库并承接 G1 唯一任务组分支）。
 	g2ID := "GC2"
 	g2TaskID := g2ID + "-T01"
 	code, created2 := clusterRequest(t, h, http.MethodPost, "/api/v1/groups",
@@ -77,7 +71,7 @@ func TestStackedGroupChainEndToEndManagedGitAndCascadeMerge(t *testing.T) {
 		t.Fatalf("G2 parent_group_id = %v, want %s", created2["parent_group_id"], g1ID)
 	}
 
-	// 校验 G2 Managed Git 裸仓已自动承接 G1 的集成分支。
+	// 校验 G2 Managed Git 裸仓已自动承接 G1 的任务组分支。
 	seededTip, err := h.server.mgitStore.BranchTip(ctx, g2ID, mgit.GroupBaseRef(g2ID))
 	if err != nil || seededTip != g1BaseTip {
 		t.Fatalf("G2 seeded base tip = %q err=%v, want %q", seededTip, err, g1BaseTip)
@@ -98,7 +92,7 @@ func TestStackedGroupChainEndToEndManagedGitAndCascadeMerge(t *testing.T) {
 		path   string
 		body   any
 	}{
-		{"merge frozen parent", http.MethodPost, "/api/v1/groups/" + g1ID + "/git/merge", map[string]any{}},
+		{"merge frozen parent", http.MethodPost, "/api/v1/groups/" + g1ID + "/git/merge", map[string]any{"base_branch": "feat/chain/sub-dev"}},
 		{"add task to frozen parent", http.MethodPost, "/api/v1/groups/" + g1ID + "/tasks", map[string]any{"task_id": g1ID + "-T02", "title": "blocked"}},
 		{"update notes on frozen parent", http.MethodPatch, "/api/v1/groups/" + g1ID + "/notes", map[string]any{"notes": "no"}},
 		{"dispatch frozen parent", http.MethodPost, "/api/v1/groups/" + g1ID + "/dispatch", map[string]any{}},
@@ -128,7 +122,7 @@ func TestStackedGroupChainEndToEndManagedGitAndCascadeMerge(t *testing.T) {
 		t.Fatalf("G2 detail chain len = %d (%v), want 2", len(rawChain), detail2["chain"])
 	}
 
-	// 3. 启动并完成 G2 子任务（基于 G1 集成分支开发新提交），推送并完成 Stage 1。
+	// 3. 启动并完成 G2 子任务（基于 G1 任务组分支开发新提交），终验后静默并入 G2 唯一分支且无合并会话。
 	h.mustDo(http.MethodPost, "/api/v1/groups/"+g2ID+"/start", h.archToken, nil, http.StatusOK)
 	h.finishTask(g2ID, g2TaskID, "sess-gc2")
 
@@ -149,66 +143,63 @@ func TestStackedGroupChainEndToEndManagedGitAndCascadeMerge(t *testing.T) {
 		t.Fatalf("push G2 task branch: %v\n%s", err, out)
 	}
 	code, approved2 := clusterRequest(t, h, http.MethodPost, "/api/v1/tasks/"+g2TaskID+"/approve-delivery",
-		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{"summary": "g2 stage1"})
+		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{"summary": "g2 done"})
 	if code != http.StatusOK {
 		t.Fatalf("G2 approve delivery: got %d (%v)", code, approved2)
 	}
-	mt2ID, _ := approved2["merge_task_id"].(string)
-	ctx2 := mergeHardeningContext(t, h, mt2ID, nodeToken)
-	grant2, _ := ctx2["merge_grant"].(string)
-
-	runGit(t, work, "checkout", "-b", "g2-base", g1BaseTip)
-	runGit(t, work, "merge", "--no-ff", "g2-task-branch", "-m", "stage1 merge G2 task into G2 base")
-	g2BaseTip := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-	if out, err := gitPushHTTP(work, g2GitURL,
-		g2BaseTip+":refs/heads/maesgate/"+g2ID+"/base",
-		"http.extraHeader=Authorization: Bearer "+nodeToken,
-		"http.extraHeader="+mergeGrantHeader+": "+grant2,
-		"http.extraHeader="+mergeTaskHeader+": "+mt2ID); err != nil {
-		t.Fatalf("push G2 Stage1 base: %v\n%s", err, out)
+	if approved2["status"] != string(model.StatusDone) {
+		t.Fatalf("G2 approve delivery status = %v, want done", approved2)
 	}
-	code, rep2 := mergeHardeningReport(t, h, mt2ID, nodeToken, map[string]any{
-		"status":       "merged",
-		"merge_commit": g2BaseTip,
-		"merge_grant":  grant2,
-	})
-	if code != http.StatusOK {
-		t.Fatalf("G2 Stage1 report: got %d (%v)", code, rep2)
+	if mt, _ := approved2["merge_task_id"].(string); mt != "" {
+		t.Fatalf("G2 approve delivery unexpectedly created merge_task_id=%q", mt)
 	}
 	if got := mergeHardeningGroupStatus(t, h, g2ID); got != model.GroupPendingMerge {
 		t.Fatalf("G2 status = %s, want pending_merge", got)
 	}
+	g2BaseTip, err := h.server.mgitStore.BranchTip(ctx, g2ID, mgit.GroupBaseRef(g2ID))
+	if err != nil || g2BaseTip != g2TaskHead {
+		t.Fatalf("G2 base tip = %q err=%v, want %q", g2BaseTip, err, g2TaskHead)
+	}
 
-	// 4. 在链尾 G2 触发 Stage 2 合并至 main：G2 与上游冻结的 G1 一并收敛为 done！
-	code, stage2 := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/"+g2ID+"/git/merge",
+	// 4. 在链尾 G2 由人工显式指定多级派生开发分支触发唯一一次整组合并（空目标分支必须拒绝）。
+	code, missingTarget := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/"+g2ID+"/git/merge",
 		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{})
+	if code != http.StatusBadRequest {
+		t.Fatalf("G2 merge without base_branch: got %d (%v), want 400", code, missingTarget)
+	}
+	targetBranch := "feat/chain/sub-dev"
+	code, manualMerge := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/"+g2ID+"/git/merge",
+		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{"base_branch": targetBranch})
 	if code != http.StatusAccepted {
-		t.Fatalf("G2 Stage2 merge create: got %d (%v)", code, stage2)
+		t.Fatalf("G2 manual merge create: got %d (%v)", code, manualMerge)
 	}
-	mtStage2ID, _ := stage2["merge_task_id"].(string)
-	ctxStage2 := mergeHardeningContext(t, h, mtStage2ID, nodeToken)
-	grantStage2, _ := ctxStage2["merge_grant"].(string)
+	mtMergeID, _ := manualMerge["merge_task_id"].(string)
+	ctxMerge := mergeHardeningContext(t, h, mtMergeID, nodeToken)
+	if ctxMerge["target_base_branch"] != "refs/heads/"+targetBranch {
+		t.Fatalf("target_base_branch = %v, want refs/heads/%s", ctxMerge["target_base_branch"], targetBranch)
+	}
+	grantMerge, _ := ctxMerge["merge_grant"].(string)
 
-	runGit(t, work, "checkout", "main")
-	runGit(t, work, "merge", "--no-ff", "g2-base", "-m", "stage2 merge chain GC1 -> GC2 into main")
-	finalMainMerge := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
+	runGit(t, work, "checkout", "-b", targetBranch, base)
+	runGit(t, work, "merge", "--no-ff", g2BaseTip, "-m", "manual merge chain GC1 -> GC2 into "+targetBranch)
+	finalTargetMerge := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
 	if out, err := gitPushHTTP(work, g2GitURL,
-		finalMainMerge+":refs/heads/main",
+		finalTargetMerge+":refs/heads/"+targetBranch,
 		"http.extraHeader=Authorization: Bearer "+nodeToken,
-		"http.extraHeader="+mergeGrantHeader+": "+grantStage2,
-		"http.extraHeader="+mergeTaskHeader+": "+mtStage2ID); err != nil {
-		t.Fatalf("push G2 Stage2 main: %v\n%s", err, out)
+		"http.extraHeader="+mergeGrantHeader+": "+grantMerge,
+		"http.extraHeader="+mergeTaskHeader+": "+mtMergeID); err != nil {
+		t.Fatalf("push G2 manual merge to %s: %v\n%s", targetBranch, err, out)
 	}
-	code, repStage2 := mergeHardeningReport(t, h, mtStage2ID, nodeToken, map[string]any{
+	code, repMerge := mergeHardeningReport(t, h, mtMergeID, nodeToken, map[string]any{
 		"status":       "merged",
-		"merge_commit": finalMainMerge,
-		"merge_grant":  grantStage2,
+		"merge_commit": finalTargetMerge,
+		"merge_grant":  grantMerge,
 	})
 	if code != http.StatusOK {
-		t.Fatalf("G2 Stage2 report: got %d (%v)", code, repStage2)
+		t.Fatalf("G2 manual merge report: got %d (%v)", code, repMerge)
 	}
 
-	// G2 和被接管的 G1 均变为 done，且 G1 记录 merged_via_group_id=GC2。
+	// G2 和被接管的 G1 均变为 done，且 G1 记录 merged_via_group_id=GC2；托管仓内任务组分支仍保留。
 	g2Final, err := h.server.engine.GetGroup(ctx, g2ID)
 	if err != nil || g2Final.Status != model.GroupDone {
 		t.Fatalf("G2 expected done, got %+v err=%v", g2Final, err)
@@ -217,11 +208,14 @@ func TestStackedGroupChainEndToEndManagedGitAndCascadeMerge(t *testing.T) {
 	if err != nil || g1Final.Status != model.GroupDone || g1Final.MergedViaGroupID != g2ID {
 		t.Fatalf("G1 expected cascaded done via %s, got %+v err=%v", g2ID, g1Final, err)
 	}
+	if _, err := h.server.mgitStore.BranchTip(ctx, g2ID, mgit.GroupBaseRef(g2ID)); err != nil {
+		t.Fatalf("G2 group branch must remain preserved in Managed Git after merge: %v", err)
+	}
 	// 最终合并提交同时包含 G1 与 G2 的全部代码提交。
 	for _, commit := range []string{base, g1TaskHead, g1BaseTip, g2TaskHead, g2BaseTip} {
-		ok, aErr := h.server.mgitStore.IsAncestor(ctx, g2ID, commit, finalMainMerge)
+		ok, aErr := h.server.mgitStore.IsAncestor(ctx, g2ID, commit, finalTargetMerge)
 		if aErr != nil || !ok {
-			t.Fatalf("commit %s must be ancestor of final main merge %s: ok=%v err=%v", commit, finalMainMerge, ok, aErr)
+			t.Fatalf("commit %s must be ancestor of final target merge %s: ok=%v err=%v", commit, finalTargetMerge, ok, aErr)
 		}
 	}
 }

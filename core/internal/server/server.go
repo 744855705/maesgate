@@ -110,6 +110,10 @@ type Server struct {
 	mergeLocks   map[string]*sync.Mutex
 	mergeLocksMu sync.Mutex
 
+	// 派发幂等锁与内存已派发标记：防止 start_group + dispatch_tasks 或并发 dispatch 重复开窗。
+	dispatchMu      sync.Mutex
+	dispatchedTasks map[string]struct{}
+
 	// 任务组级唯一梯度恢复器运行期状态（单 goroutine 巡检）。
 	recoveryMu        sync.Mutex
 	recoveryCancel    context.CancelFunc
@@ -177,8 +181,9 @@ func New(opts Options) (*Server, error) {
 		mgitStore:    mgitStore,
 		loginLimiter: clusterauth.NewRateLimiter(10, time.Minute),
 		nodeLimiter:  clusterauth.NewRateLimiter(60, time.Minute),
-		pendingNodes: newPendingNodeRegistry(),
-		mergeLocks:   make(map[string]*sync.Mutex),
+		pendingNodes:    newPendingNodeRegistry(),
+		mergeLocks:      make(map[string]*sync.Mutex),
+		dispatchedTasks: make(map[string]struct{}),
 	}
 	if len(opts.RecoveryIntervals) > 0 {
 		s.recoveryIntervals = append([]time.Duration(nil), opts.RecoveryIntervals...)

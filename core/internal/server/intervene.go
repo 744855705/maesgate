@@ -158,6 +158,8 @@ func (s *Server) handleInterveneInternal(w http.ResponseWriter, r *http.Request,
 			s.writeInterveneErr(w, err)
 			return
 		}
+		s.clearDispatched(taskID)
+		s.leases.release(taskID)
 		s.publishNewEvents(ctx)
 		updated, seq, warnings = s.maybeAutoDispatchAfterIntervene(ctx, group, updated, req, reason, seq, warnings)
 	case InterveneReassign:
@@ -192,6 +194,10 @@ func (s *Server) handleInterveneInternal(w http.ResponseWriter, r *http.Request,
 		if err != nil {
 			s.writeInterveneErr(w, err)
 			return
+		}
+		if !keepSession {
+			s.clearDispatched(taskID)
+			s.leases.release(taskID)
 		}
 		s.publishNewEvents(ctx)
 		if keepSession && strings.TrimSpace(updated.SessionID) != "" {
@@ -230,6 +236,8 @@ func (s *Server) handleInterveneInternal(w http.ResponseWriter, r *http.Request,
 			s.writeInterveneErr(w, err)
 			return
 		}
+		s.clearDispatched(taskID)
+		s.leases.release(taskID)
 		s.publishNewEvents(ctx)
 		s.notifyEvent(ctx, notify.EventEscalated, task.GroupID, taskID, "任务已人工终止",
 			fmt.Sprintf("任务 %s 已终止并归档旧会话、销毁未合入 worktree。原因：%s", taskID, reason))
@@ -329,9 +337,12 @@ func (s *Server) maybeAutoDispatchAfterIntervene(ctx context.Context, group *mod
 		warnings = append(warnings, task.TaskID+": "+msg)
 		return task, seq, warnings
 	}
-	launched, _, dispatchErr := s.ensureDispatchedWorktree(ctx, group, task.TaskID)
+	launched, skipReason, dispatchErr := s.dispatchSingleTaskLocked(ctx, group, task.TaskID)
 	if dispatchErr != nil {
 		warnings = append(warnings, task.TaskID+": "+dispatchErr.Error())
+		return task, seq, warnings
+	}
+	if skipReason != "" {
 		return task, seq, warnings
 	}
 	s.launchTask(ctx, group, launched)

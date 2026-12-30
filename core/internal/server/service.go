@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -278,7 +279,7 @@ func (s *Server) launchPromptWithBase(task *model.Task, group *model.Group, effB
 	}
 	integrationHint := ""
 	if hasIntegrationBranch {
-		integrationHint = fmt.Sprintf("- 任务组集成分支（已包含前置子任务改动）：`%s` @ `%s`（开 `.worktrees/%s` 前请先从 Managed Git `/git/%s.git` 拉取该集成分支并基于其最新提交开树）\n",
+		integrationHint = fmt.Sprintf("- 任务组唯一分支（已包含前置子任务或父任务组改动）：`%s` @ `%s`（开 `.worktrees/%s` 前请先从 Managed Git `/git/%s.git` 拉取该分支并基于其最新提交开树）\n",
 			mgit.GroupBaseRef(group.GroupID), effBase, task.TaskID, managedRepoID("", group.GroupID))
 	}
 	return fmt.Sprintf("你是 MaesGate 2.0 托管的执行器会话，负责任务 %s（组 %s｜%s）。\n\n"+
@@ -287,7 +288,7 @@ func (s *Server) launchPromptWithBase(task *model.Task, group *model.Group, effB
 		"- 目标逻辑分支 branch_name: %s\n"+
 		"- Effective Base Commit: %s\n"+
 		"%s"+
-		"- 推荐本地隔离目录: .worktrees/%s（完成后随合并销毁，严禁直接污染主分支）\n\n"+
+		"- 推荐本地隔离目录: .worktrees/%s（完成后随人工整组合并清理，严禁直接污染工作区原有开发分支）\n\n"+
 		"请先加载 maesgate skill，然后通过 `maesgate-agent` 依次执行（任务/Git 子命令均需 `--hub <hub-alias> --agent <agent-id>`）：\n"+
 		"1. `maesgate-agent task task-info %s --hub <hub-alias> --agent <agent-id>` 读取完整任务目标、目的与影响面\n"+
 		"2. `maesgate-agent task claim %s --hub <hub-alias> --agent <agent-id> --executor <你的名字> --session <本会话ID>`\n"+
@@ -348,15 +349,18 @@ type deliveryResult struct {
 	Seq              int64    `json:"seq"`
 }
 
-// approveDelivery 编排终验通过：两段式合并 Stage 1（若子任务已推送 Managed Git 分支，则自动派发执行器智能体
-// 将该子任务渐进合入任务组集成分支 refs/heads/maesgate/<groupID>/base；合入回报后自动置 done 并解锁下游）。
+// approveDelivery 编排终验通过：单任务组维持唯一分支 refs/heads/maesgate/<groupID>/base，
+// 终验通过后在服务端 Managed Git 裸仓静默并入该任务组分支并清理临时子任务分支 ref，绝不拉起任何合并会话，
+// 绝不触碰目标开发分支（合入目标分支仅能在整组 pending_merge 且无子任务组时由人工操作触发）。
 func (s *Server) approveDelivery(ctx context.Context, taskID, summary string) (*deliveryResult, error) {
 	return s.approveDeliveryWithIdentity(ctx, taskID, summary, gitwt.GitIdentity{})
 }
 
 // approveDeliveryWithIdentity 在控制面完成终验：
-//   - 若子任务已推送任务分支到 Managed Git 且具备目标执行器：保持 status=merging，派发 Stage 1 合并任务合入任务组集成分支；
-//   - 否则（无 Managed Git 分支的纯控制面单测场景）：直接推进为 done 并按需解锁下游任务。
+//   - 若子任务已推送临时任务分支到 Managed Git：在组锁保护下于服务端裸仓静默并入任务组唯一分支
+//     refs/heads/maesgate/<groupID>/base（快进或裸仓 merge-tree），并删除临时 task/<taskID> ref；
+//     若并行任务出现冲突，则不污染任务组分支、不拉起合并会话，直接返回冲突清单交架构师打回 rework。
+//   - 随后直接调用 CompleteTask 将任务推进为 done 并按需解锁下游任务；整组完成时转为 pending_merge 等待人工操作。
 func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summary string, _ gitwt.GitIdentity) (*deliveryResult, error) {
 	task, err := s.engine.GetTask(ctx, taskID)
 	if err != nil {
@@ -366,53 +370,57 @@ func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summar
 	if err != nil {
 		return nil, err
 	}
-	_, mergeSeq, err := s.engine.BeginMerge(ctx, taskID)
-	if err != nil {
-		return nil, err
+	if group.Status == model.GroupFrozen {
+		return nil, groupFrozenErr(group)
 	}
-	s.publishNewEvents(ctx)
+	if task.Status != model.StatusPendingVerify {
+		return nil, fmt.Errorf("%w: approve delivery requires pending_verify, task %s is %s", model.ErrInvalidTransition, taskID, task.Status)
+	}
 
 	repoID := managedRepoID("", group.GroupID)
 	taskBranchRef := normalizeBranchRef(mgit.TaskBranchRef(group.GroupID, taskID))
 	commitSHA := strings.TrimSpace(firstNonEmpty(task.MergeCommit, effectiveBaseCommit(group, task)))
-	taskBranchHead := ""
 	if s.mgitStore != nil {
 		if sha, revErr := s.mgitStore.BranchTip(ctx, repoID, taskBranchRef); revErr == nil && strings.TrimSpace(sha) != "" {
-			taskBranchHead = strings.TrimSpace(sha)
-			commitSHA = taskBranchHead
+			lock := s.groupMergeLock(group.GroupID)
+			lock.Lock()
+			res, intErr := s.mgitStore.IntegrateTaskIntoGroupBase(ctx, repoID, group.GroupID, taskID, taskBranchRef)
+			if intErr == nil {
+				// 单任务组只保留唯一任务组分支，临时子任务 ref 随并入即清理。
+				_ = s.mgitStore.DeleteBranchRef(ctx, repoID, taskBranchRef)
+			}
+			lock.Unlock()
+			if intErr != nil {
+				if errors.Is(intErr, mgit.ErrMergeConflict) {
+					return &deliveryResult{
+						TaskID:        taskID,
+						Status:        string(task.Status),
+						TargetBranch:  mgit.GroupBaseRef(group.GroupID),
+						Conflict:      true,
+						ConflictFiles: res.ConflictFiles,
+						Warnings:      []string{"子任务与任务组分支存在冲突，未自动拉起合并会话，请打回原任务 rework 解决冲突"},
+					}, nil
+				}
+				return nil, intErr
+			}
+			commitSHA = res.Commit
 		}
-	}
-
-	// Stage 1：真实 Managed Git 任务分支存在且能定位执行器 → 派发执行器智能体渐进合入任务组集成分支。
-	// 优先使用 task.TargetExecutor（对应实时 launcher SSE 通道，如 dsh-web），其次回退 task.Executor 与组默认执行器。
-	executorID := firstNonEmpty(strings.TrimSpace(task.TargetExecutor), strings.TrimSpace(task.Executor), strings.TrimSpace(group.DefaultExecutor))
-	if taskBranchHead != "" && executorID != "" && s.authSvc != nil && s.store != nil {
-		mt, dispErr := s.dispatchTaskIntegrationMerge(ctx, group, task, repoID, taskBranchRef, taskBranchHead, executorID, summary)
-		if dispErr != nil {
-			return nil, dispErr
-		}
-		return &deliveryResult{
-			TaskID:       taskID,
-			Status:       string(model.StatusMerging),
-			Commit:       taskBranchHead,
-			MergeTaskID:  mt.MergeTaskID,
-			TargetBranch: mt.TargetBaseBranch,
-			Seq:          mergeSeq,
-		}, nil
 	}
 
 	completed, unlocked, groupDone, seq, completeErr := s.engine.CompleteTask(ctx, taskID, commitSHA)
 	if completeErr != nil {
 		return nil, completeErr
 	}
+	s.clearDispatched(taskID)
 	s.publishNewEvents(ctx)
 
 	result := &deliveryResult{
-		TaskID:    taskID,
-		Status:    string(completed.Status),
-		Commit:    commitSHA,
-		GroupDone: groupDone,
-		Seq:       seq,
+		TaskID:       taskID,
+		Status:       string(completed.Status),
+		Commit:       commitSHA,
+		TargetBranch: mgit.GroupBaseRef(group.GroupID),
+		GroupDone:    groupDone,
+		Seq:          seq,
 	}
 	for _, downstream := range unlocked {
 		result.Unlocked = append(result.Unlocked, downstream.TaskID)
@@ -424,9 +432,12 @@ func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summar
 				result.Warnings = append(result.Warnings, fmt.Sprintf("%s: 任务组级恢复器处于 %s 状态，已阻塞自动派发", downstream.TaskID, rec.State))
 				continue
 			}
-			launched, _, dispatchErr := s.ensureDispatchedWorktree(ctx, group, downstream.TaskID)
+			launched, skippedReason, dispatchErr := s.dispatchSingleTaskLocked(ctx, group, downstream.TaskID)
 			if dispatchErr != nil {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("%s: %v", downstream.TaskID, dispatchErr))
+				continue
+			}
+			if skippedReason != "" {
 				continue
 			}
 			s.launchTask(ctx, group, launched)
@@ -438,7 +449,7 @@ func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summar
 	s.notifyManualGateReadyAfterUpstream(ctx, group, taskID)
 	s.notifyEvent(ctx, notify.EventTaskDone, group.GroupID, taskID, "任务终验通过", firstNonEmpty(summary, task.Title))
 	if groupDone {
-		s.notifyEvent(ctx, notify.EventGroupDone, group.GroupID, "", "任务组待合并", "全部子任务已终验通过，任务组已进入「待合并」状态，请在控制台任务组卡片或详情页点击「合并任务组」下发执行器合入目标分支")
+		s.notifyEvent(ctx, notify.EventGroupDone, group.GroupID, "", "任务组待合并", "全部子任务已终验通过并汇总至任务组分支，任务组已进入「待合并」状态；请由人工决定点击「合并任务组」指定目标分支合入，或基于本任务组继续创建子任务组")
 		result.Warnings = append(result.Warnings, groupDoneWarning(group))
 	}
 	return result, nil
@@ -522,9 +533,9 @@ func (s *Server) notifyManualGateReadyAfterUpstream(ctx context.Context, group *
 	}
 }
 
-// groupDoneWarning 是组完成时给运维的收尾提示（不构成错误，故走 warnings）。
+// groupDoneWarning 是组进入待合并状态时给人工的提示（不构成错误，故走 warnings）。
 func groupDoneWarning(group *model.Group) string {
-	return "group done: 请在主分支执行 `git merge --no-ff " + group.IntegrationBranch + "` 完成人工合入"
+	return "group pending_merge: 请由人工在控制台点击「合并任务组」指定目标分支合入（或创建子任务组继续接力）"
 }
 
 // firstNonEmpty 返回第一个非空字符串，避免调用处散落 if/else。
