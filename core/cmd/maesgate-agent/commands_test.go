@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -178,8 +179,14 @@ type fakeHub struct {
 	tokens    map[string]string // token -> "role:agent_id"
 	authSeen  []string
 	helloSeen []map[string]any
+	gitSeen   []gitPushRequest
 	waitToken string
 	streamTag string
+}
+
+type gitPushRequest struct {
+	path    string
+	headers http.Header
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -223,6 +230,11 @@ func newFakeHub(t *testing.T) *fakeHub {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "token": token, "node_id": "node_" + agentID})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/health":
 			_, _ = w.Write([]byte(`{"ok":true,"version":"0.2.0","protocol_version":"v1"}`))
+		case strings.HasPrefix(r.URL.Path, "/git/"):
+			hub.mu.Lock()
+			hub.gitSeen = append(hub.gitSeen, gitPushRequest{path: r.URL.Path, headers: r.Header.Clone()})
+			hub.mu.Unlock()
+			http.Error(w, `{"error":"git push denied by test hub"}`, http.StatusForbidden)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/groups":
 			auth := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 			hub.mu.Lock()
@@ -243,6 +255,125 @@ func newFakeHub(t *testing.T) *fakeHub {
 	}))
 	t.Cleanup(hub.server.Close)
 	return hub
+}
+
+func setupPushRepo(t *testing.T, branch string) string {
+	t.Helper()
+	repo := t.TempDir()
+	runGitCmd := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=Repo Test",
+			"GIT_AUTHOR_EMAIL=repo@example.com",
+			"GIT_COMMITTER_NAME=Repo Test",
+			"GIT_COMMITTER_EMAIL=repo@example.com",
+			"GIT_TERMINAL_PROMPT=0",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGitCmd("init", "-q")
+	runGitCmd("checkout", "-q", "-b", branch)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("demo\n"), 0o644); err != nil {
+		t.Fatalf("write repo file: %v", err)
+	}
+	runGitCmd("add", "README.md")
+	runGitCmd("-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+	return repo
+}
+
+func TestGitPushInjectsBindingAndMergeHeaders(t *testing.T) {
+	setupIsolatedState(t)
+	executor := registerAgent(t, "codex", "executor", "")
+	executorID, _ := executor["agent_id"].(string)
+	hub := newFakeHub(t)
+	if result := runCLI(t, "hub", "add", hub.server.URL, "--name", "local"); result.code != 0 {
+		t.Fatalf("hub add failed: %s", result.stderr)
+	}
+	if result := runCLI(t, "hub", "pair", "local", "--agent", executorID, "--code", "code-exec"); result.code != 0 {
+		t.Fatalf("hub pair failed: %s", result.stderr)
+	}
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+
+	repo := setupPushRepo(t, "maesgate/G1/task/G1-T01")
+	result := runCLI(t, "git", "push", "--hub", "local", "--agent", executorID,
+		"--task", "G1-T01", "--group", "G1", "--dir", repo)
+	if result.code == 0 {
+		t.Fatal("push against a rejecting hub must fail")
+	}
+	request := lastGitPushRequest(t, hub)
+	if request.path != "/git/G1.git/info/refs" {
+		t.Fatalf("task push path = %q", request.path)
+	}
+	if got := request.headers.Get("X-Maesgate-Group-Id"); got != "G1" {
+		t.Fatalf("task push group header = %q", got)
+	}
+	if got := request.headers.Get("X-Maesgate-Task-Id"); got != "G1-T01" {
+		t.Fatalf("task push task header = %q", got)
+	}
+	if request.headers.Get("X-Maesgate-Merge-Task-Id") != "" || request.headers.Get("X-Maesgate-Merge-Grant") != "" {
+		t.Fatal("task push must not send merge headers")
+	}
+
+	// Merge mode: push current HEAD to the target branch with the paired
+	// one-time merge headers, without requiring --task and without leaking the
+	// grant in CLI output. Only explicitly passed group/task flags declare
+	// claim headers.
+	mergeGrant := "mg_cli-secret-grant"
+	result = runCLI(t, "git", "push", "--hub", "local", "--agent", executorID,
+		"--dir", repo, "--repo-id", "G1", "--base-branch", "maesgate/G1/base",
+		"--merge-task", "mt_1", "--merge-grant", mergeGrant)
+	if result.code == 0 {
+		t.Fatal("merge push against a rejecting hub must fail")
+	}
+	if strings.Contains(result.stdout+result.stderr, mergeGrant) {
+		t.Fatalf("merge grant leaked in CLI output: %s%s", result.stdout, result.stderr)
+	}
+	request = lastGitPushRequest(t, hub)
+	if request.path != "/git/G1.git/info/refs" {
+		t.Fatalf("merge push path = %q", request.path)
+	}
+	if got := request.headers.Get("X-Maesgate-Merge-Task-Id"); got != "mt_1" {
+		t.Fatalf("merge task header = %q", got)
+	}
+	if got := request.headers.Get("X-Maesgate-Merge-Grant"); got != mergeGrant {
+		t.Fatalf("merge grant header = %q", got)
+	}
+	if request.headers.Get("X-Maesgate-Group-Id") != "" || request.headers.Get("X-Maesgate-Task-Id") != "" {
+		t.Fatal("merge push without explicit --group/--task must not declare claim headers")
+	}
+
+	// Bad sample: half of the merge pair is rejected before contacting the hub.
+	before := gitPushRequestCount(hub)
+	result = runCLI(t, "git", "push", "--hub", "local", "--agent", executorID,
+		"--dir", repo, "--repo-id", "G1", "--merge-task", "mt_1")
+	if result.code == 0 || !strings.Contains(result.stderr+result.stdout, "must be provided together") {
+		t.Fatalf("unpaired merge flag should fail clearly: code=%d out=%s%s", result.code, result.stdout, result.stderr)
+	}
+	if after := gitPushRequestCount(hub); after != before {
+		t.Fatalf("unpaired merge flag contacted hub: %d -> %d", before, after)
+	}
+}
+
+func lastGitPushRequest(t *testing.T, hub *fakeHub) gitPushRequest {
+	t.Helper()
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	if len(hub.gitSeen) == 0 {
+		t.Fatal("no git push request recorded")
+	}
+	return hub.gitSeen[len(hub.gitSeen)-1]
+}
+
+func gitPushRequestCount(hub *fakeHub) int {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	return len(hub.gitSeen)
 }
 
 func TestMultiRoleTokenIsolationAndHubPair(t *testing.T) {
