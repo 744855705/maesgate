@@ -239,8 +239,10 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"authenticated": false,
 		"username":      clusterauth.DefaultAdminID,
 	}
-	if sess, ok := s.adminSession(r); ok {
-		setAdminSessionCookie(w, sess)
+	if sess, renewed, ok := s.adminSessionWithRenewal(r); ok {
+		if renewed {
+			setAdminSessionCookie(w, sess)
+		}
 		resp["authenticated"] = true
 		resp["admin_id"] = sess.AdminID
 		resp["csrf_token"] = sess.CSRFToken

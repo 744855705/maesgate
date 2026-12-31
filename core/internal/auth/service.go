@@ -283,7 +283,8 @@ func (s *Service) ValidateSessionWithRenewal(ctx context.Context, sessionID stri
 	}
 	nowStr := now.Format(time.RFC3339Nano)
 	// 滑动续期：按登录时持久化的原始 TTL 续期（长于默认值则夹到 DefaultSessionTTL），
-	// 剩余不足该周期一半时续满一个周期；历史会话未记录 TTL 时按 expires-created 推导，
+	// 只要距上次过期基准推进达到最小写库节流阈值（1 分钟）即续满一个周期；
+	// 新建或刚续期的会话（时间差 < 1 分钟）不重复写 expires_at，历史会话未记录 TTL 时按 expires-created 推导，
 	// 全程不会因反复续期把 TTL 越推越大。
 	renewalTTL := time.Duration(sess.TTLSeconds) * time.Second
 	if renewalTTL <= 0 {
@@ -295,7 +296,7 @@ func (s *Service) ValidateSessionWithRenewal(ctx context.Context, sessionID stri
 		renewalTTL = DefaultSessionTTL
 	}
 	renewed := false
-	if renewalTTL >= time.Hour && exp.Sub(now) < renewalTTL/2 {
+	if renewalTTL >= time.Minute && now.Add(renewalTTL).Sub(exp) >= time.Minute {
 		newExp := now.Add(renewalTTL).Format(time.RFC3339Nano)
 		if rErr := s.store.RenewAuthSession(ctx, sessionID, nowStr, newExp); rErr == nil {
 			sess.ExpiresAt = newExp
