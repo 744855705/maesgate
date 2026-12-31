@@ -16,6 +16,9 @@ type ReconcileResult struct {
 	PendingPlans      []string `json:"pending_plans"`
 	PendingSubmits    []string `json:"pending_submits"`
 	Warnings          []string `json:"warnings"`
+	// RolledForwardIntents / AbortedIntents 记录本次对账前滚提交与安全释放的 op_intents op_id。
+	RolledForwardIntents []string `json:"rolled_forward_intents"`
+	AbortedIntents       []string `json:"aborted_intents"`
 }
 
 // Reconcile 执行启动自愈与容灾对账（幂等，纯控制面状态对账，零节点文件系统访问）：
@@ -26,12 +29,14 @@ func (s *Server) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 		ctx = context.Background()
 	}
 	result := &ReconcileResult{
-		AbortedMerges:    []string{},
-		MissingWorktrees: []string{},
-		RevertedTasks:    []string{},
-		PendingPlans:     []string{},
-		PendingSubmits:   []string{},
-		Warnings:         []string{},
+		AbortedMerges:        []string{},
+		MissingWorktrees:     []string{},
+		RevertedTasks:        []string{},
+		PendingPlans:         []string{},
+		PendingSubmits:       []string{},
+		Warnings:             []string{},
+		RolledForwardIntents: []string{},
+		AbortedIntents:       []string{},
 	}
 
 	detached, err := s.store.DetachDeadObservers(ctx, daemon.ProcessAlive)
@@ -44,6 +49,16 @@ func (s *Server) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 	// 启动时重置所有遗留 online 执行器为 offline，防止旧进程/旧版残留在库中的状态误报在线。
 	if _, execErr := s.store.DB().ExecContext(ctx, `UPDATE executors SET status = ? WHERE status = ?`, model.ExecutorStatusOffline, model.ExecutorStatusOnline); execErr != nil {
 		result.Warnings = append(result.Warnings, "reset stale executors: "+execErr.Error())
+	}
+
+	// 跨 SQLite / Managed Git 持久意图前滚对账：在大组单写锁内依据裸仓真实 SHA 决定前滚或释放，
+	// 绝不盲删 base/group/merged 等受控 ref；对账异常记入 Warnings 不阻断既有恢复流程。
+	if intentRes, intentErr := s.ReconcileOpIntents(ctx); intentErr != nil {
+		result.Warnings = append(result.Warnings, "reconcile op intents: "+intentErr.Error())
+	} else if intentRes != nil {
+		result.RolledForwardIntents = append(result.RolledForwardIntents, intentRes.RolledForward...)
+		result.AbortedIntents = append(result.AbortedIntents, intentRes.Aborted...)
+		result.Warnings = append(result.Warnings, intentRes.Warnings...)
 	}
 
 	groups, err := s.engine.ListGroups(ctx, "")
