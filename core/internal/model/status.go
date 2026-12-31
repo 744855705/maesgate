@@ -20,12 +20,19 @@ const (
 	StatusPlanRejected    TaskStatus = "plan_rejected"
 	StatusApproved        TaskStatus = "approved"
 	StatusInProgress      TaskStatus = "in_progress"
-	StatusPendingVerify   TaskStatus = "pending_verify"
-	StatusRework          TaskStatus = "rework"
-	StatusMerging         TaskStatus = "merging"
-	StatusDone            TaskStatus = "done"
-	StatusEscalated       TaskStatus = "escalated"
-	StatusCancelled       TaskStatus = "cancelled"
+	// StatusAwaitingWaveMerge 表示任务已提交验证（verified_task_head_sha 已落库），等待所在 Wave 统一合入。
+	StatusAwaitingWaveMerge TaskStatus = "awaiting_wave_merge"
+	// StatusManualHold 是人工挂起态：仅可由 staged/ready 进入，由 release 恢复原态。
+	StatusManualHold TaskStatus = "manual_hold"
+	// StatusRework 表示任务被 request-rework 打回返工。
+	StatusRework TaskStatus = "rework"
+	// Deprecated: 旧版 v2.0 任务级待终验状态；四层模型使用 StatusAwaitingWaveMerge，由 G2/G3 清理。
+	StatusPendingVerify TaskStatus = "pending_verify"
+	// Deprecated: 旧版 v2.0 任务级合并中状态；四层模型由 Wave.merging 派生，由 G2/G3 清理。
+	StatusMerging   TaskStatus = "merging"
+	StatusDone      TaskStatus = "done"
+	StatusEscalated TaskStatus = "escalated"
+	StatusCancelled TaskStatus = "cancelled"
 )
 
 // String 便于日志与事件负载直接打印状态。
@@ -45,12 +52,22 @@ type GroupStatus string
 
 // 任务组状态常量。
 const (
-	GroupStaged       GroupStatus = "staged"
-	GroupRunning      GroupStatus = "running"
+	GroupStaged GroupStatus = "staged"
+	// GroupActive 表示大组已进入四层执行态（至少一个 Stage 正在推进）。
+	GroupActive GroupStatus = "active"
+	// GroupReadyToMerge 表示大组全部 Stage 完成、等待人工最终合并，可追加渐进 Stage。
+	GroupReadyToMerge GroupStatus = "ready_to_merge"
+	// GroupMerged 是大组最终合并终态，不可逆。
+	GroupMerged    GroupStatus = "merged"
+	GroupAbandoned GroupStatus = "abandoned"
+	// Deprecated: 旧版 v2.0 大组执行中状态，四层模型使用 GroupActive，由 G2/G3 清理。
+	GroupRunning GroupStatus = "running"
+	// Deprecated: 旧版 v2.0 待合并状态，四层模型使用 GroupReadyToMerge，由 G2/G3 清理。
 	GroupPendingMerge GroupStatus = "pending_merge"
-	GroupFrozen       GroupStatus = "frozen"
-	GroupDone         GroupStatus = "done"
-	GroupAbandoned    GroupStatus = "abandoned"
+	// Deprecated: 旧版链式接管冻结状态，四层模型改用 Stage/Wave 与串行链条约束，由 G2/G3 清理。
+	GroupFrozen GroupStatus = "frozen"
+	// Deprecated: 旧版 v2.0 完成状态，四层模型使用 GroupMerged，由 G2/G3 清理。
+	GroupDone GroupStatus = "done"
 )
 
 // String 便于日志输出。
