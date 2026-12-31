@@ -274,3 +274,160 @@ func TestVersionComparison(t *testing.T) {
 		t.Fatalf("2.30.0 should not satisfy 2.40.0")
 	}
 }
+
+func TestSanitizeRemoteURL(t *testing.T) {
+	const secret = "ghp_supersecret123"
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"", ""},
+		{"https://user:" + secret + "@github.com/Org/Repo.git", "https://github.com/Org/Repo.git"},
+		{"http://" + secret + "@github.com:80/Org/Repo", "http://github.com:80/Org/Repo"},
+		{"ssh://git:" + secret + "@GitHub.com:22/Org/Repo.git", "ssh://GitHub.com:22/Org/Repo.git"},
+		{"git+ssh://user:" + secret + "@github.com/Org/Repo.git", "git+ssh://github.com/Org/Repo.git"},
+		{"git://user:" + secret + "@github.com/Org/Repo.git", "git://github.com/Org/Repo.git"},
+		{"user:" + secret + "@github.com:Org/Repo.git", "github.com:Org/Repo.git"},
+		{"git@github.com:Org/Repo.git", "github.com:Org/Repo.git"},
+		{"C:\\work\\repo", "C:\\work\\repo"},
+	}
+	for _, tc := range cases {
+		got := SanitizeRemoteURL(tc.raw)
+		if got != tc.want {
+			t.Errorf("SanitizeRemoteURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		if strings.Contains(got, secret) || strings.Contains(got, "user:") || strings.Contains(got, "git@") {
+			t.Errorf("SanitizeRemoteURL(%q) leaked userinfo: %q", tc.raw, got)
+		}
+		norm := NormalizeRemoteURL(tc.raw)
+		if strings.Contains(norm, secret) {
+			t.Errorf("NormalizeRemoteURL(%q) leaked secret: %q", tc.raw, norm)
+		}
+	}
+}
+
+func TestNormalizeRemoteURLCrossProtocolCredentials(t *testing.T) {
+	forms := []string{
+		"git@GitHub.com:Org/Repo.git",
+		"https://github.com/Org/Repo",
+		"https://oauth2:tok_abc123@github.com/Org/Repo.git",
+		"http://user:tok_abc123@github.com:80/Org/Repo.git/",
+		"ssh://git@github.com:22/Org/Repo.git",
+		"ssh://user:tok_abc123@github.com/Org/Repo/",
+		"git+ssh://user:tok_abc123@github.com/Org/Repo.git",
+		"git://user:tok_abc123@github.com/Org/Repo.git",
+		"user:tok_abc123@github.com:Org/Repo.git",
+	}
+	const want = "github.com/Org/Repo"
+	for _, raw := range forms {
+		if got := NormalizeRemoteURL(raw); got != want {
+			t.Errorf("NormalizeRemoteURL(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestEvaluateWorkspaceMatch(t *testing.T) {
+	base := WorkspaceMatchRequest{
+		FolderExists:        true,
+		IsGitRepo:           true,
+		WorkspaceRoot:       "/home/u/agent-taskhub/",
+		RepoTopLevel:        "/home/u/agent-taskhub",
+		FolderName:          "/home/u/agent-taskhub",
+		ExpectedFolder:      "agent-taskhub",
+		ExpectedRemoteURL:   "https://github.com/Org/agent-taskhub.git",
+		RemoteURL:           "git@github.com:Org/agent-taskhub.git",
+		HasRemote:           true,
+		RootCommitCount:     1,
+		RepoFingerprint:     "fp-1",
+		ExpectedFingerprint: "fp-1",
+	}
+	cases := []struct {
+		name     string
+		mutate   func(*WorkspaceMatchRequest)
+		wantOK   bool
+		wantCode string
+		wantInit bool
+	}{
+		{"cross-protocol remote match", func(r *WorkspaceMatchRequest) {}, true, "", false},
+		{"local base commit absent is ignored", func(r *WorkspaceMatchRequest) {
+			r.BaseCommit = "deadbeef"
+			r.BaseCommitReachable = false
+		}, true, "", false},
+		{"windows separators and case drive", func(r *WorkspaceMatchRequest) {
+			r.WorkspaceRoot = "C:\\Work\\agent-taskhub\\"
+			r.RepoTopLevel = "c:/work/agent-taskhub"
+		}, true, "", false},
+		{"missing folder", func(r *WorkspaceMatchRequest) { r.FolderExists = false }, false, CodeWorkspaceFolderMissing, false},
+		{"not git repo needs manual init", func(r *WorkspaceMatchRequest) { r.IsGitRepo = false }, false, CodeWorkspaceNotGitRepo, true},
+		{"nested subdir toplevel rejected", func(r *WorkspaceMatchRequest) {
+			r.RepoTopLevel = "/home/u"
+		}, false, CodeTopLevelMismatch, false},
+		{"clean path equivalence of parent still rejected vs child", func(r *WorkspaceMatchRequest) {
+			r.WorkspaceRoot = "/home/u/agent-taskhub/sub"
+			r.RepoTopLevel = "/home/u/agent-taskhub"
+		}, false, CodeTopLevelMismatch, false},
+		{"folder name mismatch", func(r *WorkspaceMatchRequest) { r.FolderName = "/home/u/other" }, false, CodeFolderNameMismatch, false},
+		{"different remote rejected without credential leak", func(r *WorkspaceMatchRequest) {
+			r.RemoteURL = "https://user:ghp_leakme@github.com/Org/Other.git"
+		}, false, CodeRemoteURLMismatch, false},
+		{"has remote rejects fingerprint bypass on remote mismatch", func(r *WorkspaceMatchRequest) {
+			r.ExpectedRemoteURL = "https://github.com/Org/Expected.git"
+			r.RemoteURL = "https://github.com/Org/Other.git"
+			r.RepoFingerprint = r.ExpectedFingerprint
+		}, false, CodeRemoteURLMismatch, false},
+		{"expected remote empty with node remote rejects bypass", func(r *WorkspaceMatchRequest) {
+			r.ExpectedRemoteURL = ""
+			r.HasRemote = true
+		}, false, CodeRemoteURLMismatch, false},
+		{"expected remote set with missing node remote fails closed", func(r *WorkspaceMatchRequest) {
+			r.HasRemote = false
+			r.RemoteURL = ""
+		}, false, CodeRemoteURLMismatch, false},
+		{"remote-free single root fallback passes", func(r *WorkspaceMatchRequest) {
+			r.ExpectedRemoteURL = ""
+			r.RemoteURL = ""
+			r.HasRemote = false
+			r.IsShallow = false
+			r.IsEmptyRepo = false
+			r.RootCommitCount = 1
+		}, true, "", false},
+		{"remote-free shallow clone fails closed", func(r *WorkspaceMatchRequest) {
+			r.ExpectedRemoteURL = ""
+			r.RemoteURL = ""
+			r.HasRemote = false
+			r.IsShallow = true
+		}, false, CodeRemoteRequiredForFallback, false},
+		{"remote-free empty repo fails closed", func(r *WorkspaceMatchRequest) {
+			r.ExpectedRemoteURL = ""
+			r.RemoteURL = ""
+			r.HasRemote = false
+			r.IsEmptyRepo = true
+			r.RootCommitCount = 0
+		}, false, CodeRemoteRequiredForFallback, false},
+		{"remote-free multi-root repo fails closed", func(r *WorkspaceMatchRequest) {
+			r.ExpectedRemoteURL = ""
+			r.RemoteURL = ""
+			r.HasRemote = false
+			r.RootCommitCount = 2
+		}, false, CodeRemoteRequiredForFallback, false},
+		{"remote-free fingerprint mismatch", func(r *WorkspaceMatchRequest) {
+			r.ExpectedRemoteURL = ""
+			r.RemoteURL = ""
+			r.HasRemote = false
+			r.RepoFingerprint = "fp-other"
+		}, false, CodeRepoFingerprintMismatch, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base
+			tc.mutate(&req)
+			res := EvaluateWorkspaceMatch(req)
+			if res.OK != tc.wantOK || res.NeedsInit != tc.wantInit || res.Code != tc.wantCode {
+				t.Fatalf("EvaluateWorkspaceMatch() = %+v, want OK=%v NeedsInit=%v Code=%q", res, tc.wantOK, tc.wantInit, tc.wantCode)
+			}
+			if strings.Contains(res.Message, "ghp_") {
+				t.Fatalf("result message leaked credential: %q", res.Message)
+			}
+		})
+	}
+}
