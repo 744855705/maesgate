@@ -36,16 +36,22 @@ type Group struct {
 	// IsolationMode 是组级隔离模式，合法值见 IsolationWorktree/IsolationNone（空串表示未显式配置）。
 	IsolationMode string `json:"isolation_mode,omitempty"`
 	// MaxTokens / MaxDurationSec 是组级可选预算护栏；0 表示不限制。
-	MaxTokens      int64  `json:"max_tokens,omitempty"`
-	MaxDurationSec int64  `json:"max_duration_sec,omitempty"`
+	MaxTokens      int64 `json:"max_tokens,omitempty"`
+	MaxDurationSec int64 `json:"max_duration_sec,omitempty"`
 	// ParentGroupID 指向串行链条中的直接父任务组（G1 ← G2 ← G3）；为空表示独立根组。
 	ParentGroupID string `json:"parent_group_id,omitempty"`
 	// TakenOverBy 指向当前接管本组的活跃子任务组 ID；非空时本组处于完全冻结态。
 	TakenOverBy string `json:"taken_over_by,omitempty"`
 	// MergedViaGroupID 在级联合并收口时记录实际合入目标分支的下游链尾组 ID。
 	MergedViaGroupID string `json:"merged_via_group_id,omitempty"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
+	// ProjectID 是项目级 Managed Git 归属项目 ID；FolderName 是去路径化目录名。
+	ProjectID  string `json:"project_id,omitempty"`
+	FolderName string `json:"folder_name,omitempty"`
+	// NormalizedRemoteURL / RepoFingerprint 用于工作区脱敏归一化双重预检（严禁含明文凭据）。
+	NormalizedRemoteURL string `json:"normalized_remote_url,omitempty"`
+	RepoFingerprint     string `json:"repo_fingerprint,omitempty"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 // Task 是单个任务的全量状态快照。
@@ -105,8 +111,20 @@ type Task struct {
 	SameFailureStreak      int    `json:"same_failure_streak,omitempty"`
 	// ScopeCheckJSON 保存最近一次确定性 Scope/Guardrail 校验结果 JSON。
 	ScopeCheckJSON string `json:"scope_check_json,omitempty"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	// StageID / WaveNumber 将任务挂接到 Group→Stage→Wave→Task 四层结构。
+	StageID    string `json:"stage_id,omitempty"`
+	WaveNumber int    `json:"wave_number,omitempty"`
+	// AssigneeRole 区分 executor 与 architect 任务（同一 Wave 内严禁混排）。
+	AssigneeRole AssigneeRole `json:"assignee_role,omitempty"`
+	// CodingProfile 是建任务时绑定的编码画像；BlockedReason 记录工作区或依赖阻塞原因。
+	CodingProfile string `json:"coding_profile,omitempty"`
+	BlockedReason string `json:"blocked_reason,omitempty"`
+	// VerifiedTaskHeadSHA 是 submit-verify 落库并通过校验的任务提交 SHA，Wave 合并严格取该值。
+	VerifiedTaskHeadSHA string `json:"verified_task_head_sha,omitempty"`
+	// LeaseEpoch 绑定当前执行会话单活租约代数；租约切换或吊销后旧 epoch 凭据立即失效。
+	LeaseEpoch int64  `json:"lease_epoch,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 // PlanSubmission 是执行器提交的施工计划（双闸门第一道闸门的输入）。
