@@ -19,7 +19,21 @@ description: >-
 
 ## 架构师双闸门托管闭环
 
-架构师通过 MaesGate MCP 工具 `pending_actions` 拉取未闭环待办，或订阅 HTTP SSE `GET /api/v1/events/group?since_seq=<N>`（Node Token 认证）接收事件；收到事件后按以下规则处理。事件只是提醒，审批前必须重新读取任务详情，避免凭载荷猜测。
+### 事件阻塞等待规范（硬性要求）
+
+- 启动任务组、派发波次或处理完一次事件后，必须用单条后台阻塞命令等待下一次事件：
+  ```bash
+  maesgate-agent task watch --group <GroupID> --once --since-seq <N> --timeout 3600 --hub <hub-alias> --agent <architect-id>
+  ```
+- **严禁轮询**：严禁使用 `schedule`、定时器或 `while`/`for` 循环轮询 `pending_actions`、`task-info`、`list_groups`、`get_session_state` 等状态接口。
+- **`pending_actions` 仅限一次性补收**：MaesGate MCP 工具 `pending_actions` 仅用于首次接管、恢复上下文或怀疑漏事件时的一次性补收，绝不能放进循环。
+- **续挂与退出码规则**：
+  - `rc=0`：命中目标事件并向 stdout 输出一行含 `seq` 的 JSON（处理完成后使用返回的 `seq` 重新挂起下一次等待）；首次等待可省略 `--since-seq`（默认 `0`，会先补收历史未闭环事件）。
+  - `rc=124`：超时内无目标事件，按同一 `--since-seq` 续挂。
+  - `rc=125`：服务端不可达，保持现状并稍后重挂（绝不回滚已完成改动）。
+  - `rc=1`：参数、鉴权或协议错误，先排查后再重挂。
+
+收到事件后按以下规则处理。事件只是提醒，审批前必须重新读取任务详情，避免凭载荷猜测。
 
 1. **`pending_approval`（第一道闸门：计划审批）**：
    - 先调用 `maesgate-agent task task-info <TaskID> --hub <alias> --agent <architect-id>`，读取任务规格 `task_md`、`latest_plan` 中的完整 `files`、`commands`、`summary`、`rollback`、`owner_architect`、`target_executor` 与 `effective_base_commit`；若执行器在审批前修订重交，以最新 `plan_rev` 为准。

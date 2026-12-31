@@ -30,7 +30,14 @@ description: MaesGate 2.0 Architect orchestrator skill (pure HTTP API + Managed 
 
 ## 3. 双闸门监管与验收
 
-- **监听推进**：消费事件流 `GET /api/v1/events/group?since_seq=<N>`，或用 `maesgate-agent task task-info <TaskID> --hub <hub-alias> --agent <architect-id>` 查询任务状态，禁止空轮询。
+- **阻塞等待推进（硬性规范）**：
+  - 启动任务组、派发波次或处理完一次事件后，必须用单条后台阻塞命令等待下一次事件：
+    ```bash
+    maesgate-agent task watch --group <GroupID> --once --since-seq <N> --timeout 3600 --hub <hub-alias> --agent <architect-id>
+    ```
+  - 严禁使用 `schedule`、定时器或 `while`/`for` 循环轮询 `pending_actions`、`task-info`、`list_groups`、`get_session_state` 等状态接口。
+  - `pending_actions` 仅用于首次接管、恢复上下文或怀疑漏事件时的一次性补收，绝不能放进循环。
+  - 命中事件并处理完成后，使用返回的 `seq` 重新挂起下一次等待；`rc=124` 按同一 `--since-seq` 续挂；`rc=125` 保持现状并稍后重挂；首次等待可省略 `--since-seq`（默认 `0`，会先补收历史未闭环事件）。
 - **方案审批（Gate 1: `pending_approval`）**：
   - 核查执行器提交的 `files`、`commands`、`summary`、`rollback` 是否符合任务 `goal` 与 `impact_scope`。
   - 合规调用 `maesgate-agent task approve-plan <TaskID> --hub <hub-alias> --agent <architect-id> --reason "<放行依据>"`，偏题或超范围调用 `maesgate-agent task reject-plan <TaskID> --hub <hub-alias> --agent <architect-id> --reason "<打回原因>"`。

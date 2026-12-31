@@ -2,15 +2,21 @@
 
 > 本文件属于 `architect-kit/core` 的唯一核心协议；客户端适配器只决定事件循环模式，不改变事件处置规则。
 
-## 1. 事件监听
+## 1. 事件阻塞等待（硬性规范）
 
-| `event_loop_mode` | 监听命令 |
-|---|---|
-| `async_background_watch` | 后台 `maesgate watch-group <GroupID> --role architect --architect <architect_id> --since-seq <N> --timeout 3600`；退出即宿主唤醒，换新 `--since-seq` 续挂 |
-| `sync_watch_or_pending_actions` | 分段前台 `maesgate watch-group <GroupID> --role architect --architect <architect_id> --since-seq <N> --timeout 120`；每段结束后 `maesgate pending-actions --architect <architect_id>` 拉取未闭环待办并逐条处理 |
+1. 启动任务组、派发波次或处理完一次事件后，必须用单条后台阻塞命令等待下一次事件：
 
-- `watch-group` 退出码：`0` 有事件待消费（读事件后按类型处理）；`124` 正常超时（保持现状，换新 `--since-seq` 续挂）；`125` 服务不可达（保持现状，稍后重挂，绝不回滚已完成改动）。
-- 续挂前用上一条事件返回的 `seq` 作为新 `--since-seq`，避免重复消费。
+   ```bash
+   maesgate-agent task watch --group <GroupID> --once --since-seq <N> --timeout 3600 --hub <hub-alias> --agent <architect-id>
+   ```
+
+2. **严禁使用 `schedule`、定时器或 `while`/`for` 循环轮询** `pending_actions`、`task-info`、`list_groups`、`get_session_state` 等状态接口。
+3. `pending_actions` 仅用于首次接管、恢复上下文或怀疑漏事件时的一次性补收，绝不能放进循环。
+4. 退出码与续挂规则：
+   - `rc=0`：命中目标事件（`plan_submitted` / `verify_submitted` / `executor_question` / `session_stalled` / `task_escalated` / `group_pending_merge` / `group_done`）并向 stdout 输出一行含 `seq` 的 JSON；处理完成后使用返回的 `seq` 作为新 `--since-seq` 重新挂起下一次等待。首次等待可省略 `--since-seq`（默认 `0`，会先补收历史未闭环事件）。
+   - `rc=124`：超时内无目标事件，保持现状并按同一 `--since-seq` 续挂。
+   - `rc=125`：服务端不可达，保持现状并稍后重挂，绝不回滚已完成改动。
+   - `rc=1`：参数、鉴权或协议错误。
 
 ## 2. 事件处置
 
@@ -34,9 +40,9 @@
 6. **`task_manual_gate_waiting` / `task_manual_released`**：`manual_hold: true` 时绝不绕过人工闸门；收到 `task_manual_released` 后按波次纪律 `maesgate dispatch <GroupID> --task <TaskID>`。
 7. **`task_unlocked` / 波次推进**：确认上游已合入集成枝且基线干净后，`maesgate dispatch <GroupID>` 推送下一波；追加波次用 `maesgate add-task <GroupID> --file <task.json>`（只落库，不自动开窗）。
 
-## 3. 同步模式（`sync_watch_or_pending_actions`）的 `pending-actions` 续办
+## 3. `pending_actions` 一次性补收（严禁轮询）
 
-`maesgate pending-actions --architect <architect_id>` 返回 `{"ok":true,"architect_id":"...","actions":[...]}`，按 `action` 一键续办：
+MCP 工具 `pending_actions`（仅用于首次接管、恢复上下文或怀疑漏事件时的一次性补收，绝不能放入 `schedule`、定时器或 `while`/`for` 循环）返回 `{"ok":true,"architect_id":"...","actions":[...]}`，按 `action` 逐条处理：
 
 | `action` | `kind` | 处置 |
 |---|---|---|
@@ -47,8 +53,7 @@
 | `resolve_escalation` | `escalated` | 人工拍板后重试或取消 |
 | `release_manual_hold` | `manual_hold` | 等人类放行，不自动处理 |
 
-- 处理完一轮后重新执行 `pending-actions`，直到 `actions` 为空；随后继续分段 `watch-group`。
-- 任务组级状态与事件仍以 `new` / `watch-group` 为准，`pending-actions` 只是同步客户端的一键续办入口。
+- 补收并处理完当前未闭环待办后，立即回到单条后台 `maesgate-agent task watch` 阻塞等待，严禁循环调用 `pending_actions`。
 
 ## 4. 工作流纪律
 

@@ -1387,6 +1387,8 @@ func cmdTask(ctx context.Context, e *env, args []string) error {
 		return e.resolveTarget(strings.TrimSpace(*hub), strings.TrimSpace(*agent), true)
 	}
 	switch sub {
+	case "watch":
+		return cmdTaskWatch(ctx, e, rest)
 	case "create-group":
 		fs := newCommand("task create-group")
 		hub := fs.String("hub", "", "Hub 别名")

@@ -1,255 +1,327 @@
-# MaesGate 架构设计规格书（v1.2 最终定稿）
+# MaesGate 纯多节点架构与全业务流程规格书
 
-> **当前阶段**：架构方案最终定稿（待用户确认「开始建仓拆包」后正式落地）。
-> **目标仓库**：`/home/yanhongbin/agent-plugin/maesgate`（远端：`git@github.com:744855705/maesgate.git`，本机 Go `1.27.5` 已就绪）。
-> **核心定位**：一套面向 **Windows / Linux / macOS** 的本地多智能体任务分发、DAG 调度、双闸门自动审批、真并行 `git worktree` 隔离与单向任务告警系统。
+> **文档状态**：权威架构与业务流程定稿（取代历次 v1.x / 单机 TaskHub / 零散草案）  
+> **适用范围**：MaesGate Hub 服务端（`maesgate`）、唯一节点客户端（`maesgate-agent`）、执行器桥接插件（DSH / Codex）、架构师与执行器 Skill、Web 控制台。  
+> **关联有效文档**：[AGENT_INSTALL_GUIDE.md](./AGENT_INSTALL_GUIDE.md)（自动化安装）、[TASKHUB_UNINSTALL_GUIDE.md](./TASKHUB_UNINSTALL_GUIDE.md)（旧版卸载）、[THEME_SPEC.md](./THEME_SPEC.md)（前端主题与模板规范）。
+
+### 核心术语约定（全文统一口径）
+| 术语 | 精确含义 |
+|---|---|
+| **大组（Group）** | 顶层交付、默认模型绑定与 Git 收口单元；拥有唯一只读 `base`、唯一总分支 `group`、最终唯一 `merged`。 |
+| **阶段（Stage）** | 大组内渐进推进的阶段工作包与验收单元（大组默认含 1 个 Stage，可按需追加）；首次启动锁定唯一 `stage_base_sha`。 |
+| **批次（Wave）** | Stage 内的纯角色并行栅栏：纯架构师 Wave（固定 1 任务）或纯执行器 Wave（固定单台 `wave_executor`）。 |
+| **任务（Task）** | 最小执行单元，区分 `assignee_role=executor`（执行器）与 `assignee_role=architect`（架构师直出）。 |
+| **本地忽略文件** | 经 `git rev-parse --git-path info/exclude` 解析的本机非跟踪忽略文件，绝不修改受跟踪 `.gitignore`。 |
 
 ---
 
-## 1. 统一 Monorepo 仓库结构（取代旧独立插件库）
+## 1. 产品第一性原理与 7 条架构铁律
 
-放在 `/home/yanhongbin/agent-plugin/maesgate/`，一个仓库收拢全部组件（落地并把 `~/.gemini/config/plugins/plan-and-verify` 软链切到本仓 `plugins/antigravity/` 后，旧独立 `plan-and-verify` 仓库可安全删除）：
+MaesGate 的本质是一个**以节省高端模型额度、保护高端模型上下文干净为核心目标的多节点智能体任务调度与代码交付系统**：由高端模型（架构师）负责需求评估、拆解、关键契约把关、Wave 级汇总审批与精细终验，将可拆分的开发、机械测试、自动修复与全量语义验收下沉给更快更便宜的模型（执行器 / Helper）以及确定性命令完成。
 
-```text
-/home/yanhongbin/agent-plugin/maesgate/
-├── README.md                              # 总架构说明 + Win/Linux/macOS 一键构建与安装说明
-├── .gitignore
-├── core/                                  # Go 单二进制核心 (零运行时依赖、零 CGO)
-│   ├── go.mod
-│   ├── cmd/maesgate/                       # 统一入口: serve / start-group / claim / submit-plan /
-│   │                                      #   approve-plan / reject-plan / submit-verify /
-│   │                                      #   request-rework / approve-delivery / watch /
-│   │                                      #   watch-group / mcp / notify-test
-│   ├── internal/
-│   │   ├── db/                            # SQLite (modernc.org/sqlite) + schema 迁移
-│   │   ├── dag/                           # DAG Kahn 环检测 + 状态机 + 双闸门凭证签发
-│   │   ├── gitwt/                         # git worktree 真并行隔离 + 单仓库合并互斥锁
-│   │   ├── server/                        # 127.0.0.1 HTTP API + SSE 事件总线 + 双 Token 鉴权
-│   │   ├── notify/                        # 独立单向任务推送引擎 (wecom-webhook / system / shell_hook + 投递台账)
-│   │   └── mcp/                           # 薄 MCP 封装 (Architect / Executor 分角色工具集)
-│   └── web/                               # //go:embed 内嵌单页 Web 看板 (全景、依赖图、推送配置与投递台账)
-├── plugins/
-│   ├── antigravity/                       # Antigravity 架构师插件 (继承并升级原 plan-and-verify v0.3)
-│   │   ├── plugin.json                    # 软链目标: ~/.gemini/config/plugins/plan-and-verify -> plugins/antigravity
-│   │   ├── assets/logo.svg
-│   │   └── skills/{plan-split, rescue-patch, verify-audit}/
-│   └── dsh-maesgate-bridge/                # DeepSeek Harness 桥接插件 (Web + Win/Linux/macOS Desktop 通用)
-│       ├── package.json                   # 对齐本机 DSH ^0.4.0-alpha.1 / cordis ~4.2.2-alpha.3
-│       ├── cordis.patch.yml               # `dsh plugin --profile web|desktop add` 一键装入
-│       ├── src/                           # 反向 SSE 订阅: 同级对话秒开 + 休眠唤醒 + 可选 wecom-aibot 单向推送
-│       └── lib/                           # 预构建产物随仓提交 (安装免构建脚本，对齐 dsh-push-center 范式)
-├── dsh-kit/                               # 同步至 ~/.dsh/ 的配套规则增量与 maesgate Skill
-│   └── skills/maesgate/SKILL.md
-└── scripts/                               # 跨三平台交叉编译与一键安装/软链脚本 (.sh / .ps1)
+全系统必须无条件遵守以下 7 条铁律：
+
+1. **先评 ROI，三层最优分工（省额度优先）**：
+   - 整体不值得建大组的小需求，由架构师直接完成；
+   - 值得建大组的中大型需求，采用**「Helper 查证 + 架构师契约/划算节点直出 + 执行器隔离铺量」**三层分工：建组前只读查证交 **Helper**（人工显式选路由）；高耦合核心契约或沟通税高于直写的小节点由架构师作为单任务纯架构师 Wave 直出并留极简摘要；其余 80–90% 编码、自动修复与全量语义验收下沉给便宜模型。
+2. **纯多机架构，零单机模式**：彻底移除单机模式、本地共享目录与本地直连捷径。即使服务端、架构师与执行器位于同一台物理机，也 100% 走远端网络协议链路。
+3. **唯一交互入口 `maesgate-agent`**：架构师、执行器及本地桥接插件与 Hub 的全部交互（HTTP API、SSE、Managed Git、MCP、本地探针、机械测试与清理）统一收口至 `maesgate-agent`；`maesgate` 仅作为中心服务端与管理员运维二进制。
+4. **工作区去路径化与人工建仓闸门**：跨机严禁依赖绝对路径。仅校验 Git 根目录（`--show-toplevel`）+ 目录名 `folder_name` + 脱敏归一化远端 Git URL（无远端仓库仅限非浅克隆/单根/非空时回退 `repo_fingerprint`）；不要求执行器本机预先存在 `base_commit`；缺失或校验失败直接打回，必须由人工建好后在控制台点击「继续」复检通过才下发。
+5. **本地 Git 零侵入 + `info/exclude` 零脏区忽略**：创建 `.worktrees/`、`.worktrace/` 前，由 `maesgate-agent` 经 `git rev-parse --git-path info/exclude` 原子幂等写入本地忽略（绝不修改受跟踪 `.gitignore`）；除人工在架构师本机执行拉回合并命令外，系统不得污染本地现有分支与工作区，且**绝不向项目真实远端推送任何内容**。
+6. **四层层级 + 不可变 `base` + 纯角色 Wave 栅栏 + 确定性 `merged`**：Hub 维护项目级裸仓与全 Ref 级 `pre-receive` 权限矩阵；大组 `base` 永远只读不可改不可删；执行器 Wave 固定单执行器，全员过本地门禁后先合并至 Wave 暂存分支（先机械合并、真冲突拉智能体解决并复测），再统一交架构师 1 轮 `approve-wave` 经 Hub CAS 推进 `group`；人工在大组层级点击「合并」由 Hub 纯命令 0 Token 产出 `merged`，经「架构师本地收口面板」落地架构师本机。
+7. **机械操作全下沉命令 + 状态严格纯洁 + 持久化零丢唤醒**：全部 9 类机械操作由确定性命令执行（详见 §6.1.2）；**每个状态只做自己的事，终态不可逆**，同大组写操作受大组单写锁、幂等键与持久操作意图日志保护；事件与清理队列持久化入 SQLite，长连接内部静默续连且过滤暂态掉线噪声，**严禁向运行中执行器主动询问进度**。
+
+---
+
+## 2. 边界划分：保留的外围能力 vs 重构的核心链路
+
+### 2.1 明确保留的外围基础设施（零破坏清单）
+1. **认证体系与 30 天滑动长会话**：
+   - 保留单管理员 `admin` 首次设密、密码登录、HttpOnly Session Cookie + `X-CSRF-Token` 防护、活跃会话查看与吊销；
+   - **长登录态滑动续期（Sliding Expiration）**：登录会话默认保存 **30 天（1 个月）**；有效期内任意活跃使用或中途重新登录均刷新过期时间，重新顺延 30 天；
+   - 保留节点接入双通道（通道 A：一键审批推送流；通道 B：一次性 Pairing Code 兑换）、`0600` 隔离 `Node Token`、令牌轮换（`rotate`）、吊销（`revoke`）、解绑（`unbind`）以及 `owner_architect` / `executor_id` 作用域隔离。
+2. **现有前端架构、主题模板化机制与 3 套现有主题**：
+   - 保留 `core/web/` 内嵌单页应用架构（`//go:embed`、`core/web/modules/`、`core/web/sdk/`）；
+   - 保留符合 [THEME_SPEC.md](./THEME_SPEC.md) 的主题发现、静态路由与模板化机制，以及现有的 **3 套前端主题模板**（`maesgate-paper`、`maesgate-studio`、`maesgate-terminal`）；
+   - 新增控制台能力直接基于现有模块与 3 套主题样式体系增量实现。
+3. **Helper 助手控制面（分阶段路由规则）**：
+   - 保留 `helper_inspect` / `helper_review` / `helper_test` / `helper_triage` 四个只读/只测工具、服务端 `~/.maesgate/helper/runs/` 集中留痕与 Web 复核页；
+   - **建大组前（独立调研/排查）**：保持无全局/默认持久化路由，每次调用由人工/架构师显式选定在线已授权执行器、模型与推理强度；
+   - **建大组后（组内辅助与 Stage 二阶全量语义验收）**：直接沿用大组创建时选定的默认执行器与模型配置，强制只读且无 push 权限。
+4. **单向出站推送引擎**：
+   - 保留 `wecom-webhook`、`wecom-aibot`（含扫码关联，硬编码纯单向禁用入站回复）、`system` 跨平台系统通知、`shell_hook` 及最近 200 条投递台账。
+5. **运维、分析、本机设置页与发布体系**：
+   - 保留配置热读写、运维日志、`prune`、SQLite `backup`、DAG/Wave 图、`metrics`（新增**架构师唤醒次数、审批轮次与估算输入 Token** 省额度指标）、Diff 视图；
+   - 保留 `maesgate-agent ui` 本机设置页、全平台原生 `install`/`uninstall` 与 `scripts/build-release.{sh,ps1}` 构建体系。
+
+### 2.2 重点重构与清理范围
+- **彻底收口 `maesgate-agent`**：补齐 §7 全部 CLI/MCP 对称能力，下沉 §6.1.2 全部 9 类机械动作与安全门禁。
+- **瘦身 `maesgate`**：删除 `core/cmd/maesgate` 遗留单机任务客户端命令及服务端直接操作节点磁盘（`gitwt`）的逻辑。
+- **重构模型、Managed Git 与可靠性底座**：以 `Group → Stage → Wave → Task` 取代旧平级串行任务组与 `frozen` 态；落地项目级裸仓、全 Ref 级 `pre-receive` 权限矩阵、SQLite 持久意图日志与持久事件表、执行会话单活租约、三阶验收与受限自动修复、架构师本地收口面板。
+- **清理所有 Skill 与提示词残留**：清除 `.tasks/`、旧 `maesgate watch`、`worktree_path` 跨机直访等单机假设。
+
+---
+
+## 3. 系统拓扑与组件职责
+
+```mermaid
+flowchart LR
+    subgraph ARCH["架构师主机（操作端 / 高端模型）"]
+        A_HOST["架构师宿主<br/>(Antigravity / Claude Code)"]
+        A_AGENT["maesgate-agent<br/>(唯一入口: CLI + MCP + 状态探针 + 原子 Git)"]
+        A_REPO["本地项目工作区<br/>(规划分支零侵入, info/exclude 零脏区)"]
+    end
+
+    subgraph HUB["MaesGate Hub 中心服务端 (maesgate serve)"]
+        AUTH["鉴权与隔离<br/>(Admin 30天滑动会话 / Node Token / Ref ACL / 一次性审批凭据)"]
+        CORE["Group→Stage→Wave→Task 调度引擎<br/>+ 大组单写锁 + 严格状态机 + 会话租约 + Helper Broker"]
+        STATE["双端状态与持久化中心<br/>(SQLite 意图日志 / 持久事件表 group_seq / 清理队列 ACK)"]
+        MGIT["项目级 Managed Git 裸仓<br/>(/git/<project_id>.git + pre-receive 全 Ref 守卫 + CAS)"]
+        DB["SQLite 唯一真值源"]
+        NOTIFY["单向出站推送引擎"]
+        WEB["内嵌 Web 控制台<br/>(保留现有架构与 3 套主题模板)"]
+    end
+
+    subgraph EXEC["执行器主机（算力端 / 便宜快速模型）"]
+        E_BRIDGE["轻量宿主桥接<br/>(经本机 maesgate-agent 预 claim 开窗/状态回执/急停插话)"]
+        E_AGENT["maesgate-agent<br/>(唯一入口: CLI + MCP + 预检 + run-stage-checks + 原子 Git)"]
+        E_WT["匹配工作区/.worktrees/<gid>/<tid>"]
+    end
+
+    A_HOST <-->|"MCP / CLI"| A_AGENT
+    A_AGENT <-->|"HTTP / SSE / Git Smart HTTP"| HUB
+    A_AGENT --- A_REPO
+    HUB -.->|"控制台按需反查架构师本地 Git 状态"| A_AGENT
+
+    E_BRIDGE <-->|"宿主进程内调用本机 maesgate-agent"| E_AGENT
+    E_BRIDGE --- E_WT
+    E_WT <-->|"MCP / CLI"| E_AGENT
+    E_AGENT <-->|"HTTP / SSE / Git Smart HTTP"| HUB
 ```
 
+> **唯一入口口径**：`E_BRIDGE`（DSH / Codex 桥接插件）仅在宿主进程内收发开窗、插话与终止信号，所有与 Hub 的任务状态、幂等 `claim`、Git 及长连接交互一律复用本机 `maesgate-agent`（同一 `Node Token` 与协议层），绝不另起第二套 API 栈。
+
 ---
 
-## 2. 系统全景架构与组件职责
+## 4. 工作区去路径化与本地零侵入纪律
+
+### 4.1 同一工作区的认定与脱敏归一化规则
+跨机器严禁传递或依赖绝对路径。Hub 与执行器通过以下**必要条件同时满足**来认定同一项目工作区（确保命中同项目配置与同一记忆库）：
+1. **Git 根目录一致**：`git rev-parse --show-toplevel` 与目标工作区根目录完全相等（杜绝嵌套子目录误认外层仓库）；
+2. **目录基名一致**：`folder_name`（项目名）一致；
+3. **脱敏归一化远端 Git URL 一致**：归一化前**先剥离 `user:token@` 等 userinfo 凭据**（严禁把含令牌 URL 落库或展示到控制台），再去除首尾空白、尾部 `.git`、统一主机名大小写及 `ssh://`/`git@host:org/repo`/`https://host/org/repo` 规范形式；
+4. **无远端项目的受限回退**：仅当确认仓库无任何 remote、且为**非浅克隆、非空、单根提交**仓库时，允许回退校验 `folder_name + repo_fingerprint`（有远端时禁止指纹旁路；不满足条件则 fail-closed 提示配置远端）。
+
+- **不要求执行器本机预先存在 `base_commit`**：大组基准由架构师推至 Hub Managed Git，执行器统一从 Hub 拉取基线。
+
+### 4.2 多执行器工作区预检与人工「继续」闭环
+1. Stage 启动或派发某执行器 Wave 前，Hub 按 **`(Wave, 目标执行器)`** 粒度并发发起预检。
+2. **区分离线与缺失**：
+   - 目标执行器不在线 → 预检结果/阻塞原因记 `executor_offline`（非新 Wave 状态，等待上线，不误导人工修工作区）；
+   - 目标执行器在线但工作区缺失或校验失败 → **直接打回，不下发、不开窗**，Wave 置 `blocked_workspace`，关联任务保持 `blocked` 并记 `blocked_reason=workspace_preflight`；写入持久事件 `workspace_preflight_failed` 并触发控制台告警与单向通知（纯人工事项，不唤醒架构师；控制台可附只读参考命令，绝不自动替人建仓）。
+3. **人工放行权限与原子恢复**：
+   - 人工在执行器主机建好/修正工作区后，在 Web 控制台点击**「继续」**（或使用人工管理员凭证执行 `maesgate-agent workspace continue`）；
+   - **权限硬约束**：`workspace continue` 仅限已认证 Admin Web 会话（含 CSRF）或人工管理员凭证调用，**严禁 `executor` Node Token 与桥接自动调用**；`workspace init` 仅作为本机人工 bootstrap 工具，不暴露给执行器 MCP/桥接；
+   - Hub 复检通过后，在同一 SQLite 事务内原子将 `Wave: blocked_workspace → active`，并仅将 `blocked_reason=workspace_preflight` 的关联任务恢复至 `ready`。
+
+### 4.3 `info/exclude` 零脏区忽略与 `.worktrees/<gid>/` 清理纪律
+- **建前原子写 `info/exclude`**：创建 `.worktrees/` 或 `.worktrace/` 前，由 `maesgate-agent` 经 **`git rev-parse --git-path info/exclude`** 解析真实路径（兼容子模块与 linked worktree），自动建父目录并用**文件锁 + 临时文件原子替换**幂等追加 `.worktrees/`、`.worktrace/`（已有不动），绝不修改受跟踪 `.gitignore`。
+- **`.worktrees/<gid>/` 按大组隔离且全程保留至大组终态**：
+  - 任务施工树：`.worktrees/<gid>/<tid>`
+  - Wave 冲突解决树：`.worktrees/<gid>/wave-<sid>-<wave>`
+  - Stage 机械验收树：`.worktrees/<gid>/verify-<sid>`
+  - 自动修复树：`.worktrees/<gid>/fix-<sid>-<attempt>`（`attempt` 按 Stage 单调递增不复用）
+  - 单个任务、Wave 或 Stage 完成后均不删工作树；**仅在大组进入 `merged` 或 `abandoned` 时**，Hub 在同一 SQLite 事务内入队带签名的持久清理作业并异步派发全参与节点（大组终态永不等待离线节点 ACK；各节点清树前先本机确认旧进程退出）。
+  - 各节点执行 `maesgate-agent git cleanup-group <gid>` 验签归属后，运行 **`git worktree remove --force` + `git worktree prune`** 并回传持久 ACK；离线节点下次 `connect` 上线自动补清，在线失败按退避重试并支持控制台人工兜底。
+- 除人类在架构师本机显式执行拉回合并命令外，系统不得修改本地现有分支指针、不得修改 `origin`、不得向项目真实远端推送任何分支。
+
+---
+
+## 5. 四层任务层级、项目级 Managed Git 与全 Ref 权限闭环
+
+### 5.1 四层层级：大组（Group）→ 阶段（Stage）→ 批次（Wave）→ 任务（Task）
+废除旧版平级链表式串行任务组（`parent_group_id` + `frozen`），统一为四层结构：
+- **大组（Group）**：唯一 Git 交付、默认模型绑定（`default_executor`、`default_model`、`default_reasoning_effort`）与本地收口单元；拥有唯一只读 `base`、唯一总分支 `group`、最终唯一 `merged`。默认含 1 个 Stage；大组处于 `ready_to_merge` 时可随时 `add-stage` 追加渐进 Stage（删除未启动 Stage 自动回落 `ready_to_merge`）。
+- **阶段（Stage）**：渐进工作包与验收单元。**`stage_base_sha` 仅在 Stage 首次从 `staged → running` 启动时写死一次、永不覆写**（修复启动绝不重算，防原改动逃逸语义验收）。
+- **批次（Wave · 纯角色阶段栅栏）**：**严禁在同一 Wave 内混排架构师任务与执行器任务**：
+  - **纯架构师 Wave**：固定只含 **1 个** `assignee_role=architect` 任务；`architect-finish` 推送 `task/<tid>` 后调用 Hub 控制接口，由 **Hub 内部进程在大组单写锁内 CAS 推进 `group`**（不建 `wave` 暂存分支、不走自我 `approve-wave`）；若触发 `architect-abort --reassign executor`，事务内吊销架构师租约、重置任务为 `executor` 未审批态并绑定 `wave_executor`，整 Wave 转为纯执行器 Wave 回 `staged` 且**必走完整 Gate 1**；
+  - **纯执行器 Wave**：同 Wave 全部任务固定绑定**同一台 `wave_executor`**（默认大组 `default_executor`），共享 `wave_base`；全员过 `submit-verify` 并合入 `wave` 暂存分支后，经架构师 1 轮 `approve-wave` 由 Hub CAS 推进 `group` 至唯一 `wave_commit`，再解锁下一 Wave；
+  - 建包时可直接指定 `wave: 1, 2, 3`，也可仅写 `depends_on` 由 Hub 按 **`(依赖关系, 角色, wave_executor)`** 自动拓扑分层。
+- **任务（Task）**：最小执行单元，分为 `assignee_role=executor` 与 `assignee_role=architect`。
+
+### 5.2 项目级裸仓、主流程与 Hub 服务端 `pre-receive` Ref 权限矩阵
+
+- Hub 按**项目级**维护单一裸仓 `/git/<project_id>.git`；建大组时由架构师侧 `maesgate-agent` 只读读取本机对象库无侵入单向推入（不拉取远端、不碰本地分支）。
 
 ```mermaid
 flowchart TD
-    User["用户 (规划 / 触发 / 收到企微单向提醒后来电脑处理 / 最终合入)"]
+    L0["① 架构师本地规划分支 (dev @ base_commit，零侵入)"]
+    L1["② 大组 Base 分支 (refs/heads/maesgate/<gid>/base · 只读不可改不可删)"]
+    W1["③ 执行器 Wave k (单执行器 · Gate 1 聚合批审 → 施工 → 本地门禁)"]
+    WA["③b 纯架构师 Wave (固定 1 任务 · architect-begin → architect-finish)"]
+    WM["④ Wave 暂存分支 (refs/heads/maesgate/<gid>/wave/<sid>/<w>)<br/>先机械合并; 冲突在同台执行器拉 1 次冲突会话+复跑测试 → 架构师 1 轮 approve-wave"]
+    L3["⑤ 大组总分支 (refs/heads/maesgate/<gid>/group · 唯一工作资产)"]
+    VER["Stage 纯验收态 (verifying)<br/>① 0 Token 机械测试+静态门禁 → ② 只读 helper_review 出报告 → ③ 架构师精验"]
+    FIX["校验失败·修改中 (verify_failed_fixing · 单写锁互斥)<br/>子态 auto_fixing: Hub 受限自动派修 (repair/<sid>/<attempt>)<br/>子态 architect_fixing: 架构师补修补 Wave + start-stage"]
+    RTM["大组待决策态 (ready_to_merge)"]
+    NEXT["add-stage 追加 Stage N+1 (staged → start-stage)"]
+    MRG["⑥ 最终合并分支 (refs/heads/maesgate/<gid>/merged)<br/>人工点「合并」→ Hub 纯命令 0 Token 秒出 → merged + 异步全端清树"]
+    ABN["人工放弃 (abandoned)<br/>事务内冻结写入+吊销租约 → abandoned + 异步全端清树"]
+    PANEL["架构师本地收口面板 (实时探针 + 跨组告警 + 运行时复检)"]
 
-    subgraph AGY["Antigravity (架构师与总控审批官)"]
-        PV["plugins/antigravity (plan-and-verify v0.3)"]
-        AW["后台监听: maesgate watch-group --role architect"]
-    end
-
-    subgraph CORE["Go 单二进制 maesgate (127.0.0.1:7420, 跨 Win/Linux/macOS)"]
-        HTTP["HTTP + SSE 事件总线 + 双 Token 角色鉴权"]
-        DAG["DAG 状态机 + 环检测 + 双闸门审批"]
-        WT["Git Worktree 真并行隔离 + 单仓合并互斥锁"]
-        DB["SQLite 唯一真值源 (~/.maesgate/maesgate.db)"]
-        UI["内嵌单页 Web 看板 (//go:embed)"]
-        NOTIFY["独立单向推送引擎 (仅出站, 绝不收双向回复)"]
-    end
-
-    subgraph DSH["DeepSeek Harness (Web + Windows/Linux/macOS Desktop)"]
-        BRIDGE["plugins/dsh-maesgate-bridge (Cordis 插件)"]
-        MAIN["DSH 主对话 (输入任务组触发 start-group)"]
-        S1["同级普通对话: [G001-T01] (worktree-T01)"]
-        S2["同级普通对话: [G001-T02] (worktree-T02, 真并行)"]
-        S3["同级普通对话: [G001-T03] (worktree-T03, 真并行)"]
-    end
-
-    WECOM["独立企业微信机器人 (纯单向任务通知, 与日常 push-center 完全隔离)"]
-
-    User -->|"1. 需求对齐与拆包"| PV
-    PV -->|"2. 写入 staged 任务组 (Node Token)"| HTTP
-    User -->|"3. 主对话粘贴触发 G001"| MAIN
-    MAIN -->|"maesgate start-group G001"| HTTP
-    HTTP <--> DB
-    HTTP --> DAG
-    DAG --> WT
-    DAG --> NOTIFY
-    NOTIFY -->|"纯单向出站推送: escalated / group_done / 冲突"| WECOM
-    WECOM -.->|"用户手机看到状态后来电脑处理"| User
-    HTTP -->|"SSE: launch_session / wake_session"| BRIDGE
-    BRIDGE -->|"原生 API 秒开顶层同级对话 (零定时脏数据)"| S1
-    BRIDGE --> S2
-    BRIDGE --> S3
-    S1 -->|"submit-plan / submit-verify / watch"| HTTP
-    S2 -->|"submit-plan / submit-verify / watch"| HTTP
-    S3 -->|"submit-plan / submit-verify / watch"| HTTP
-    HTTP -->|"SSE: pending_approval / pending_verify"| AW
-    AW -->|"自动唤醒审计划签授权 / 独立终验 / 写 PATCH"| PV
-    User -.->|"随时查看全景/投递台账/处理升级"| UI
+    L0 -->|"create-group"| L1
+    L1 --> L3
+    L3 -->|"执行器 Wave"| W1
+    L3 -->|"纯架构师 Wave"| WA
+    WA -->|"architect-finish (Hub CAS 推进)"| L3
+    WA -.->|"architect-abort --reassign (重走 Gate 1)"| W1
+    W1 -->|"全员过本地门禁"| WM
+    WM -.->|"request-rework 作废重建"| W1
+    WM -->|"approve-wave (Hub CAS 推进)"| L3
+    L3 -->|"下一 Wave"| W1
+    L3 -->|"本 Stage 全 Wave 完成"| VER
+    VER -->|"第一阶机械/超时失败 或 第三阶 reject-stage"| FIX
+    FIX -->|"auto_fixing 干净树复测并入 group / architect_fixing 补 Wave 完成"| VER
+    VER -->|"seal-stage → Stage done"| RTM
+    RTM -.->|"继续渐进推进"| NEXT
+    NEXT -->|"执行器 Wave"| W1
+    NEXT -->|"纯架构师 Wave"| WA
+    RTM -->|"人工点击「合并」"| MRG
+    RTM -.->|"abandon-group"| ABN
+    MRG --> PANEL
+    PANEL -.->|"人工决定何时推远端"| ORIGIN["项目真实远端 origin"]
 ```
 
----
+**Hub 服务端 `pre-receive` Ref 权限矩阵（服务端强制，绝不依赖客户端自觉）**：
 
-## 3. 状态机、双闸门审批与升级熔断
+| Ref 模式 | 允许写入主体 | 允许操作与强制校验 |
+|---|---|---|
+| `refs/heads/maesgate/<gid>/base` | 仅建组时架构师 Node Token | 仅允许**创建一次**；永远禁止更新（含快进/强推）与删除 |
+| `refs/heads/maesgate/<gid>/group` | 仅 Hub 内部进程 | 服务端 CAS 更新；禁止任何客户端（含架构师与执行器）直推与删除 |
+| `refs/heads/maesgate/<gid>/merged` | 仅 Hub 内部进程 | 仅在 `ready_to_merge → merged` 时创建一次；禁止覆盖与删除 |
+| `refs/heads/maesgate/<gid>/task/<tid>` | 执行器任务仅限绑定执行器 Token；架构师任务仅限归属架构师 Token | 执行器须持绑定当前 `(session_id, lease_epoch)` 的有效一次性 `approval_id`，**服务端重算 diff 强制校验 `approved_scope`** 与敏感黑名单；架构师 Token 仅可写归属本人的 `assignee_role=architect` 任务（检凭据/大文件）；禁止跨任务写与删除 ref |
+| `refs/heads/maesgate/<gid>/wave/<sid>/<w>` | 仅 Hub 内部或带有效 `conflict_approval_id` 的同 Wave 执行器 | 冲突推送须校验一次性 `conflict_approval_id`（绑当前会话与 `lease_epoch`）；服务端校验 diff 严格落在 Wave `approved_scope` 并集内且**未触碰测试文件及测试运行器/构建测试配置** |
+| `refs/heads/maesgate/<gid>/repair/<sid>/<attempt>` | 仅带有效 `repair_approval_id` 的目标执行器 | 校验绑定 Stage/attempt/会话/epoch/TTL/单次消费；服务端校验 diff 严格落在 `stage_base_sha..group` 非测试业务文件白名单内且**未触碰测试文件及测试运行器/构建测试配置** |
+| 其他任意 Ref | 一律拒绝 | 拒绝未知 ref、禁止任意客户端删除受控 ref |
 
-```mermaid
-stateDiagram-v2
-    [*] --> staged: Architect 注册任务组(DAG 环检测)
-    staged --> blocked: start-group(存在未完成前置)
-    staged --> ready: start-group(无未完成前置)
-    blocked --> ready: 所有前置任务均变 done(逐层动态解锁)
-
-    ready --> planning: 自动建 worktree + 开同级对话 + claim(复核前置全 done)
-    planning --> pending_approval: submit-plan(文件清单 + 构建/测试命令 + 回滚)
-    pending_approval --> plan_rejected: Architect 驳回(偏题/超清单/漏边界)
-    plan_rejected --> planning: 唤醒原对话修正计划
-    pending_approval --> approved: Architect 签发一次性 approval_id(锁定范围)
-
-    approved --> in_progress: 执行器仅在授权范围内施工/构建/测试
-    in_progress --> pending_approval: 合理补申额外动作授权(如拆细补跑构建/单测)
-    in_progress --> pending_verify: submit-verify(附 delivery_report + diff 摘要)
-
-    pending_verify --> rework: Architect 终验不通过(写 PATCH.md + 原因)
-    rework --> planning: 唤醒原对话读 PATCH.md 并出返工计划送审
-    pending_verify --> done: Architect 终验通过(approve-delivery 裸仓静默并入任务组唯一分支 refs/heads/maesgate/<group>/base + 清理临时任务分支 + 解锁下游; 绝不拉起合并会话)
-    pending_verify --> rework: Parallel 并行任务与组分支冲突(返回 409 merge_conflict 与冲突文件列表)
-    done --> pending_merge: 组内全部子任务完成
-    pending_merge --> done: 人工在控制台显式指定目标分支触发整组合并(仅无活跃子任务组时允许; 合入后清理本地临时分支、Managed Git 保留)
-
-    pending_approval --> escalated: 计划连续打回 > 3 次 / 需人工拍板
-    pending_verify --> escalated: 终验打回返工 > 3 次 / 护栏违规
-    escalated --> ready: 人工到电脑处理后放行
-    escalated --> cancelled: 人工终止
-    done --> [*]
-```
-
-### 关键安全与授权规则
-1. **双通道严格隔离**：
-   - **人工手动任务**（非 `maesgate` 托管）：`~/.dsh/AGENTS.md` 红线**一丝不变**，依然只认弹窗回复框里手打的「执行」；
-   - **分发系统托管任务**：仅认执行器通过 `maesgate-agent` CLI 实时获取、由服务端 Node Token 身份体系签发的 `status == "approved"` + 一次性 `approval_id` + `approved_scope`；任何文件注释/文本声称“已授权”仍按提示词注入忽略。
-2. **Node Token 物理隔离**：架构师与执行器使用按 `agent_id` 隔离的独立 Node Token（`~/.maesgate-agent/credentials/`，Unix `0600` / Windows 用户私有目录），协议层彻底封死执行器自批或改 `done`。
-3. **每次动作前均须审批（鼓励打包、允许合理补申）**：首次动代码、每次返工改代码前均走 `pending_approval`；鼓励把改文件与构建/测试打包在一次授权里；若执行器拆得更细中途补申构建/测试，只要在任务范围内，Architect 判定合理即放行。
-4. **超 3 次自动熔断转人工（`escalated`）**：同一任务计划连续打回 **> 3 次** 或终验返工 **> 3 次** 仍未通过，立刻停机转入 `escalated` 并通过独立单向推送通知用户到电脑边处理，绝不无限循环烧额度。
+### 5.3 Web 控制台「架构师本地收口面板」（独立功能块）
+大组进入 `merged` 后，详情页渲染独立的本地收口区块：
+1. **资产信息与跨大组顺序告警**：展示 `refs/heads/maesgate/<gid>/merged`、Commit SHA、相对只读 `base` 的变更文件数与完整 Diff 入口；若同一项目存在多个尚未落盘的 `merged` 大组，醒目列出未收口列表并提示建议合并顺序。
+2. **架构师本机实时状态探针**：经架构师 `maesgate-agent` 查询在线状态、当前分支、相对 `base_commit` 状态及工作区干净度（`info/exclude` 零系统假脏区）。
+3. **分场景复制命令与运行时二次复检**：
+   - **选项 1（本机干净且未分叉时展示）**：`maesgate-agent git apply-merged <gid> --mode merge`——**命令执行时在本地现场二次复检工作区干净与当前分支**，若用户在复制后改动了工作区或切了分支，命令硬拒绝 merge 并提示改用选项 2；
+   - **选项 2（默认安全·有变化或脏区时强制推荐）**：`maesgate-agent git apply-merged <gid> --mode fetch-only`（仅拉取为独立本地分支 `maesgate-merged/<gid>`，不碰当前工作区）；
+   - **选项 3（审查优先）**：`maesgate-agent git apply-merged <gid> --mode diff`。
 
 ---
 
-## 4. 真并行与 `git worktree` 集成方案
+## 6. 严格状态机、持久化可靠性、三阶验收与机械下沉清单
 
-- **单任务组单分支，禁止一切自动合并**：每个任务组仅维持一条唯一分支 `refs/heads/maesgate/<group>/base`。子任务施工期暂推 `refs/heads/maesgate/<group>/task/<task>`，终验通过（`approve_delivery`）时由服务端在自有 Managed Git 裸仓内静默并入任务组唯一分支（线性直接快进，并行无冲突走 `git merge-tree` 裸仓并入，并行真冲突返 `409 merge_conflict` 退回原任务 `rework`）并删除临时任务分支 ref，**绝不拉起任何合并会话**；全部子任务完成后任务组进入 `pending_merge`，仅在无活跃子任务组时由人工在 Web 控制台点击「合并任务组」并**显式指定目标分支**（支持任意开发分支或派生分支）触发唯一一次合并任务，合入完成后删除本地工作区临时任务组分支（仅在 MaesGate Managed Git 仓库保留），原开发分支在人工合并前全程零改动。
-- **串行任务组链条（Stacked Group Chaining）**：当一个任务组进入 `pending_merge` 后，可直接新建子任务组并指定 `parent_group_id` 承接其 Managed Git 唯一分支继续渐进推进（服务端裸仓间直接 `git fetch`，全程不碰业务目标分支）。父组被接管后立即进入 `frozen` 完全冻结态（严格单链禁止分叉，禁止任何写/追加/合并操作）；链尾子组由人工点击合入目标分支时，所有已冻结祖先组仅做状态级联收敛为 `done`（实际合并操作只由链尾组这一次人工操作完成；若子组在 `staged` 阶段删除或运行中收敛为 `abandoned`，父组自动解冻回 `pending_merge`）。
-- **逐层动态开窗 + 真并行**：所有前置全 `done` 且互不依赖的任务同时切出独立分支与工作树（`<repo>/.worktrees/<TaskID>`，自动加入 `.gitignore`），同时拉起多个同级独立 DSH 对话真并行施工。
-- **安全合并与汇合**：任一任务通过终验后，Go 核心在**单仓库合并互斥锁**内自动提交并合入 `maesgate/G001`、清理其 worktree；一旦下游多依赖任务的全部前置均已合入 `maesgate/G001`，下游自动基于最新 `maesgate/G001` 建 worktree 并动态开窗（天然包含全部上游成果）。若罕见发生合并冲突，自动 `git merge --abort` 保护集成枝并将冲突清单打回 `rework`。
-- **零 Windows 软链依赖、记录不丢失**：`.tasks/` 与 `.dsh/` 任务账本统一落在主仓库根路径（元数据传规范化路径），worktree 销毁后所有交付报告、验收证据与 `.dsh/` 记录 100% 保留。
+### 6.1 严格状态机与跨存储可靠性协议
+**硬原则：每个状态只做自己的事，终态（`done / merged / abandoned`）绝对不可逆；同一大组的写操作（合并、`add-stage`、`delete-stage`、推进 `group`、`auto_fixing` vs `architect_fixing`）受大组单写锁与 SQLite 事务保护。**
 
----
+#### 6.1.0 四层状态与合法转移表
 
-## 5. DSH 同级独立对话桥接插件（`plugins/dsh-maesgate-bridge`）
+| 层级 | 状态集合 | 合法转移与前置约束 |
+|---|---|---|
+| **大组 Group** | `staged`、`active`、`ready_to_merge`、`merged`、`abandoned` | • `staged` →（首次 `start-stage`）→ `active`；仅 `staged` 允许 `delete-group`。<br>• `active` →（全部 Stage `done`）→ `ready_to_merge`。<br>• `ready_to_merge` →（人工「合并」）→ `merged`；或（`add-stage`）→ `active`（删未启动 Stage 自动回 `ready_to_merge`）。<br>• 任一非终态 →（`abandon-group`：事务内冻结写入、吊销全部租约与未消费凭据、立即置 `abandoned` 并同事务入队异步持久清理作业，绝不等离线 ACK）→ `abandoned`。<br>• `merged` / `abandoned` 终态禁止任何回写。 |
+| **阶段 Stage** | `staged`、`running`、`verifying`、`verify_failed_fixing`、`done` | • `staged`（仅此态允许自由增删改初始任务/Wave，未启动可 `delete-stage`）→（首次 `start-stage`，写死唯一 `stage_base_sha`）→ `running`。<br>• `running` →（全部 Wave `done`）→ `verifying`。<br>• `verifying`（纯验收态，禁改代码/禁建任务）→（`seal-stage` 且 CAS 校验 `reviewed_commit_sha == last_verified_group_sha == group HEAD`）→ `done`；或（第一阶真实测试/超时失败 或 第三阶 `reject-stage`）→ `verify_failed_fixing`。<br>• `verify_failed_fixing` 两子态严格互斥：<br>&nbsp;&nbsp;1. `auto_fixing`（第一阶自动派修）：推 `repair` 后在干净 `verify-<sid>` 复测通过并 CAS 快进 `group` → 自动重进 `verifying` 二阶；超限（2 次）或 `scope_exceeded` 转 `architect_fixing` 并唤醒架构师。<br>&nbsp;&nbsp;2. `architect_fixing`：允许**追加新修补 Wave**（不改历史 Wave，不重算 `stage_base_sha`）→ 调 `start-stage` 进入 `running` 执行新 Wave 后自动重进 `verifying`。 |
+| **批次 Wave** | `staged`、`blocked_workspace`、`active`、`merging`、`conflict_resolving`、`pending_review`、`blocked_exception`、`done` | • **纯架构师 Wave**（固定 1 任务）：`staged → active → done`（`architect-finish` 经 Hub 内部 CAS 推进 `group`）；`architect-abort --reassign executor` 吊销租约、重置任务为 `executor` 未审批态并转为纯执行器 Wave 回 `staged`（必走完整 Gate 1）。<br>• **纯执行器 Wave**：`staged` →（预检通过）→ `active`；预检工作区缺失 → `blocked_workspace`（`workspace continue` 通过同事务回 `active` 并解锁工作区阻塞任务；节点离线记 `executor_offline` 原因字段）；`active` →（全员过 `submit-verify`）→ `merging`（无冲突直接 `pending_review`，有冲突进 `conflict_resolving` → 解决复测通过进 `pending_review`，连败 2 次进 `blocked_exception` 触发 `wave_merge_escalated`）。<br>• `pending_review` →（`approve-wave`）→ `done`（Hub CAS 推进 `group` 解锁下 Wave）；单任务 `request-rework` 记录意图作废旧 `wave` ref、同 Wave 其余任务回 `awaiting_wave_merge`、Wave 回 `active`。<br>• **`blocked_exception` 退出矩阵（经 `resolve-escalation`）**：<br>&nbsp;&nbsp;① `wave_merge_escalated`：`retry` 重置冲突次数并重签 `conflict_approval_id` 回 `conflict_resolving`；`takeover` 转为架构师接管新单任务纯架构师 Wave。<br>&nbsp;&nbsp;② `task_escalated/cancelled`：`retry` 目标任务回 `ready`/`rework` 且 Wave 回 `active`；`takeover` 取消故障任务并插入后续单任务纯架构师 Wave，原 Wave 合并剩余任务（无剩余直接 `done`）；`skip` 取消故障任务，以 `wave_base` 顺序重合其余未取消任务的 `verified_task_head_sha`（空 Wave 直接 `done`）并显式处置下游依赖。 |
+| **任务 Task** | `staged`、`blocked`、`ready`、`planning`、`plan_rejected`、`pending_approval`、`approved`、`in_progress`、`awaiting_wave_merge`、`rework`、`escalated`、`manual_hold`、`cancelled`、`done` | • **正向主链**（无冗余任务级 `pending_wave_review`，由 Wave 态派生）：`staged → blocked`（等前置 Wave 或 `blocked_reason=workspace_preflight`）`→ ready`（前置 Wave `done` 或 `workspace continue` 通过）`→ planning`（`claim`）`→ pending_approval`（`submit-plan`）`→ approved`（`approve-plan`，**执行器 `start-execution` 硬前置不变量**）`→ in_progress`（`start-execution`）`→ awaiting_wave_merge`（`submit-verify` 落库 `verified_task_head_sha`）`→ done`（`approve-wave`）。纯架构师任务：`staged → blocked → ready → in_progress → done`。<br>• **回流与异常边**：`pending_approval → plan_rejected → planning`（修订上限 3 次，超限转 `escalated`）或 `cancelled`；`awaiting_wave_merge → rework`（范围不变由 `request-rework` 原子重签新 `approval_id`，扩范围回 `planning` 重走 Gate 1；`rework → in_progress` 续写 `.worktrees/<gid>/<tid>`，默认返工上限 **3 次** 可配，超限转 `escalated`）；`manual_hold` 仅可由 `staged`/`ready` 进入并由 `release` 恢复原态；`send --interrupt` 保持 `in_progress` 不变态。`done` 终态禁 `rework`/`cancel`/`architect-abort`。 |
 
-参考你已有的 `dsh-push-center` 成熟工程范式（`dsh.manifestVersion: 1`、`cordis.patch.yml`、对齐本机 DSH `^0.4.0-alpha.1`、预构建 `lib/` 随仓提交免安装构建）：
+#### 6.1.0b 跨存储可靠性、审批凭据与会话租约协议
+- **持久意图日志 + 幂等键 + CAS**：所有写命令携带幂等键 `request_id`；跨 SQLite/Git ref 多步变更在 Git CAS 前先于同一 SQLite 事务写**持久操作意图记录（`op_id`、目标 ref、预期旧/新 SHA、目标迁移、待发事件、nonce 预留）**，Hub 启动按未完成意图前滚或安全释放（**严禁泛化盲删 `group` 等受控 ref**）；Wave 合并严格取 `submit-verify` 落库的 `verified_task_head_sha`。
+- **SQLite 持久事件表与单调游标**：所有状态迁移与事件写入在**同一 SQLite 事务**内提交，生成全局单调 `group_seq`；`task watch`、`pending-actions` 与控制台恢复提示词全部消费持久游标，Hub 重启或断网重连零丢唤醒。
+- **执行会话单活租约与整 Wave 换机**：任务执行绑定唯一 `(session_id, lease_epoch, executor_id, lease_ttl)` 与心跳；租约移交、过期、释放或 `abandon` 时递增 `lease_epoch` 立即作废旧凭据；`reassign-executor` 若换机目标不同于当前 `wave_executor`，原子迁移该 Wave 全部未完成任务至新 `wave_executor` 并执行预检（已完成任务保留已验证提交），同时支持更新大组验收机 `default_executor`（新验收机亦须过预检）。
+- **统一错误分类**：全局区分 **基础设施异常**（节点离线/网络断连，不消耗任何重试次数，冷静等待重连）与 **真实执行/代码失败**（测试非 0、命令超时、范围越界、策略拒绝，计入对应上限）。
+- **统一一次性审批凭据协议**：`approval_id`（Gate 1 / 返工重签）、`conflict_approval_id`（Wave 冲突）、`repair_approval_id`（第一阶自动修复）统一由 Hub 签发，强绑定 **`(gid, sid, wave/tid, session_id, lease_epoch, expected_base_sha, approved_scope, attempt, ttl, one_time_nonce)`**，支持本地 `maesgate-agent` 实时验签与服务端单次消费审计；TTL 从 `start-execution` 起算并随活跃租约心跳自动续期；nonce 幂等键为 `(nonce, ref, new_sha)`（同一提交的网络重推幂等放行）；`request-rework` / `resolve-escalation(retry)` 在范围不变时原子签发新凭据，扩范围强制重走 Gate 1。
 
-- **Web 与 Win/Linux/macOS Desktop 一份代码通吃**：两者底层共用 `@deepseek-ai/dsh-web-app` Host，用 `dsh plugin --profile web add ...` 与 `dsh plugin --profile desktop add ...` 安装同一插件包。
-- **反向 SSE 订阅 + 防重开窗租约**：插件主动连 `127.0.0.1:7420/api/v1/events/launcher`（不在 DSH 内新开监听端口，不冲突）；收到 `launch_session` 先向 Go 核心抢占原子 `launch_lease`，即使同时开着 Web 与 Desktop 也绝不重复开窗。
-- **零定时任务脏数据**：调用官方 `workspaceRegistry` + `agents.create` + `attachSession` + `sessionTitle.rename("[G001-T01] ...")` + `followup` 秒开顶层同级普通对话（非 subagent）。
-- **双保险唤醒**：常态由每个对话后台挂 `maesgate watch <TaskID> --since-seq <N> --timeout 3600`（0 Token 挂机，退出即由 `dsh-jobs` 精准唤醒原窗口）；若遇超时休眠或 DSH 重启，Go 核心自动发 `wake_session` 给桥接插件，插件调用 `sessionController.resolveAgent(session_id)` + `steer()` 精准叫醒原窗口。
+### 6.1.1 阶段 `verifying` 三阶全量验收流水线
+Stage 内所有 Wave 完成后进入 `verifying`（纯验收态，严禁改代码与建任务），按三阶串行执行：
+1. **第一阶：机械全量构建/测试 + 0 Token 静态门禁（`run-stage-checks`）**
+   - 默认所有 Stage 必填非空 `stage_verify_commands`；仅建 Stage 时显式声明 `docs_only: true` 才可省略（Gate 1 拒绝 `docs_only` 提交非文档 `proposed_files`；运行时若命令为空但实际 diff 含非文档文件，fail-closed 转 `verify_failed_fixing (architect_fixing)` 唤醒架构师）。
+   - 非 `docs_only` 时，在 `group.default_executor` 上先**强制重置并清理 `.worktrees/<gid>/verify-<sid>` 到最新 `group` HEAD**（断言 `HEAD == group HEAD`），执行 `stage_verify_commands` 与 **0 Token 静态门禁扫描**（冲突标记 `<<<<<<<`、超大二进制、凭据正则、测试文件及测试运行器/构建测试配置基线哈希一致性）。
+   - **节点离线/断网** → 基础设施异常，保持 `verifying` 等重连，不消耗重试。
+   - **真实测试失败或命令执行超时**：
+     - Hub 纯命令按报错路径自动归因 `suspected_tasks`（0 Token），Stage 转 `verify_failed_fixing (auto_fixing)`；
+     - Hub 签发受限 `repair_approval_id`：**`approved_scope` 严格锁死在 `stage_base_sha..group` 非测试业务文件内（默认排除 `*_test.*`、`test/**` 及 `Makefile`/`package.json` 等测试运行器与构建测试配置脚本，物理防绕过测试门禁）**，自动派执行器在 `.worktrees/<gid>/fix-<sid>-<attempt>` 修复（最多 2 轮，基础设施异常不计次）；
+     - 需改清单外文件或测试/配置脚本时，执行器立刻回传 `scope_exceeded` + 所需文件清单，跳过剩余重试直接转 `architect_fixing` 并触发 `stage_verify_escalated` 唤醒架构师；
+     - 自动修复推 `C_fix` 至 `repair/<sid>/<attempt>` 后，Hub 必须先在**干净 `.worktrees/<gid>/verify-<sid>` 检出断言 `HEAD == C_fix`**，跑一次干净树 `stage_verify_commands` + 静态门禁（确保未依赖未跟踪文件且 `verify-<sid>` 同步至 `C_fix`）；全绿后 CAS 快进 `group` 至 `C_fix` 并锚定 `last_verified_group_sha = C_fix`，直接进入第二阶；连续 2 轮仍失败转 `architect_fixing` 并唤醒架构师。
+2. **第二阶：全量语义验收（强制只读 `helper_review`，复用大组选定模型）**
+   - 仅在第一阶全绿且 `.worktrees/<gid>/verify-<sid>` 已检出到精确 `group HEAD` 后触发；
+   - **强制调用只读 `helper_review`**（无写工具、无 push 凭据、运行在只读 `verify-<sid>`），对照本 Stage 全部目标/AC/`code-advice` 红线审阅 `stage_base_sha..group` 全量 Diff，输出受控结构化 JSON 报告（必带 **`reviewed_commit_sha`** + ≤30 行结论 + `path:line` 指针）；**只出报告交第三阶架构师裁决，不越权直接打回 Stage**。
+3. **第三阶：架构师精细终验与封口**
+   - 架构师被 `stage_verifying_ready` 唤醒 1 次（载荷含字节上限与指针优先的精简包：测试通过回执、自动修复明细、`diff --stat`、全量语义验收报告）；
+   - 确认通过 → `seal-stage <sid>`（事务 CAS 硬校验 **`reviewed_commit_sha == last_verified_group_sha == group HEAD`**）→ Stage `done`；
+   - 发现问题 → `reject-stage <sid> --reason "..."` → Stage 进入 `verify_failed_fixing (architect_fixing)`，由架构师补加修补 Wave（执行器 Wave 或单任务纯架构师 Wave）并调 `start-stage` 启动。
 
-### 5.1 托管对话的沙箱权限策略（基于 DSH 源码实查）
+### 6.1.2 拆包甜点区与 9 类机械操作全下沉权威清单（唯一真源）
+- **拆包甜点区**：单执行器任务聚焦 1 个独立可验职责（推荐 1–8 个文件），单 Stage 推荐 3–6 个任务；建任务显式附契约锚点与 `coding_profile`；架构师直出任务不写 `spec.md`/交付报告/完整 `worktrace`，只留简明摘要并经 Hub 内部 CAS 推进 `group`。
+- **9 类确定性机械操作（全部由 `maesgate-agent` / Hub 代码执行，严禁智能体手做）**：
+  1. **整组/整阶段原子建包**：`create-group` / `add-stage` 支持 MCP 结构化参数与 CLI stdin（`--spec -`），单命令绑定模型、推只读 `base`、按 `(依赖, 角色, wave_executor)` 拓扑校验、校验非 `docs_only` Stage 必填 `stage_verify_commands`；
+  2. **建前原子写 `info/exclude`**：通过 `git rev-parse --git-path info/exclude` + 文件锁原子幂等追加 `.worktrees/` 与 `.worktrace/`；
+  3. **Gate 1 机械预检 + `proposed_files` 重叠预警**：`submit-plan` 校验路径真实性、敏感黑名单（`.git/**`、`.env*`、`*.key`、`*.pem`、`.worktrees`、`.worktrace` 与符号链接逃逸解析）及非空验证命令，交叉比对同 Wave 全部待审任务的 `proposed_files` 并在 Gate 1 聚合审阅包标红预警；
+  4. **桥接开窗预 `claim` 注入**：桥接经本机 `maesgate-agent` 幂等 `claim` 并将任务规格、契约锚点、`coding_profile` 注入首轮提示；
+  5. **双端硬门禁 + 规范提交 + 交验前自动实跑测试**：执行器 `submit-verify` 本地与服务端双重硬检 `approved_scope`、敏感黑名单、大二进制（>5MB）、固定模板生成 Commit Message 与 trailer，自动实跑批准测试命令（普通任务跑 Gate 1 `commands`，`--repair` 跑 `stage_verify_commands`），失败直接本地拒交；架构师 `architect-finish` 执行凭据/大文件硬检（不设 `approved_scope` 自缚）、规范提交与自动回填 SHA/改动文件；
+  6. **Wave 级批量聚合唤醒与审阅包硬上限**：`task watch --once` 内部指数退避静默续连（无业务事件不超时空唤醒，暂态掉线仅显示控制台不唤醒架构师），按 `--coalesce`（`1..30` 秒）聚合语义决策事件并附带**硬字节/行数上限 + 截尾日志 + `path:line` 指针**的精简 `review-bundle`；Gate 1 走 `approve-plan --batch`，Gate 2 等 Wave 合并后再 1 轮 `approve-wave`（审批回包自带下一步态势）；
+  7. **机械测试 + 0 Token 静态扫描 + 失败自动归因与受限自动派修**：`run-stage-checks` 自动跑测试与静态扫描，失败自动归因 `suspected_tasks` 并签发排除测试与测试配置的 `repair_approval_id` 自动派修（限 2 轮，越界即 `scope_exceeded` 速升，过测后在干净 `verify-<sid>` 复测再进二阶）；
+  8. **Wave 机械合并 + 确定性 `merged` 生成**：同 Wave 无冲突合并与大组最终 `base + group → merged` 均由 Hub 纯命令 0 Token 秒完；仅同 Wave 真冲突时签发 `conflict_approval_id` 在同台执行器拉 1 次冲突会话（硬限 Wave 非测试/非测试配置 `approved_scope` 并集 + 自动复跑双方测试，上限 2 次超限转 `blocked_exception` 唤醒架构师）；
+  9. **大组终态异步全端清理 `.worktrees/<gid>/`（含离线持久队列）**：大组进入 `merged`/`abandoned` 时同事务入队签名清理作业，各端本机确认旧进程退出后执行 `git worktree remove --force` + `prune` 并回传 ACK。
 
-经实查 `@deepseek-ai/dsh-sandbox-policy` 与 `@deepseek-ai/dsh-permission-presets` 源码，在 `workspace-write` 模式下：**关联 `git worktree` 写入父 `.git`、跨 worktree 写主仓 `.tasks/` 与 `.dsh/`、调用本地 `maesgate` CLI，以及 Windows 子进程忽略 `additionalWritableRoots` 的限制**，都会高频触发沙箱拦截弹窗。因此采用**默认初始完全权限 + 可选审批转发**双保险设计：
+### 6.2 双端实时状态体系（一等公民）
+架构师与执行器的状态精确可见，执行器每步成功/失败均上报回执，恢复提示词由 Hub 确定性模板读取持久 `group_seq` 生成（0 Token）：
 
-1. **默认模式（推荐，`permissionPreset: 'danger-full-access'`）**：
-   - `dsh-maesgate-bridge` 创建托管同级对话时，直接调用官方 API `ctx.permissionPresets.set(handle.agent.session, 'danger-full-access')`（对应沙箱 `danger-full-access` + 审批策略 `never`）；
-   - **三平台零弹窗卡顿**（彻底解决 Windows Desktop 子进程沙箱限制与 worktree 写权限）；
-   - **作用域严格隔离**：仅作用于 `maesgate` 自动创建的托管对话，**用户的手工普通对话依然保持默认 `workspace-write` + `ask` + 手打「执行」**；
-   - **安全兜底不降级**：托管对话运行在独立 `git worktree`（主分支全程零触碰），且每一次动代码/构建/测试前均受 Antigravity 双闸门审批与 `approved_scope` 约束。
-2. **严格沙箱可选模式（`permissionPreset: 'workspace-write'`，配置项可切）**：
-   - 插件同时挂载一个**仅匹配 MaesGate 托管会话**的 `approval/request` 瀑布应答者（绝不干涉手工对话），把沙箱升权请求路由给 `maesgate` 交由 Antigravity 审查放行/拒绝（或在需要时转 `escalated` 推企业微信通知人工）；注：因 DSH `user-approval` 请求体只含工具名与原因不含完整参数，且 Windows 子进程限制较多，日常以默认模式为主。
+| 角色 | 实时状态 | 掉线 / 异常时的控制台能力 |
+|---|---|---|
+| **架构师** | `connected_watching`（长连接阻塞等待中）<br>`active`（正在审批/验码/处理）<br>`offline`（掉线/未挂监听） | 标红提示「架构师离线，等待接入」+ **「复制架构师恢复提示词」按钮**（内含 GroupID/StageID、待办摘要、持久 `since_seq` 与续挂命令） |
+| **执行器** | `running`（施工/规划/冲突合并/自动修复中）<br>`waiting_gate`（等审批/等答复/等 Wave 审核）<br>`succeeded` / `failed` / `stalled` / `offline` | 1. 失败/卡死支持**「推它一下 / 故障重试」**（受单活租约去重保护）；<br>2. 掉线重连后支持**「触发继续」按钮** + **「复制执行器上线/续跑提示词」按钮**兜底（暂态掉线仅显示控制台，不惊动架构师）；<br>3. 节点永久不可用时支持 `reassign-executor` 整 Wave 换机续写 |
 
----
-
-## 6. 独立单向任务推送机制（专绑任务机器人、绝不双向）
-
-完全独立于你现有的日常 `dsh-push-center`（不共用机器人、不混收发、**硬编码纯单向出站，绝不监听或处理手机端回信**，避免误触发执行）：
-
-- **只推高信噪比关键状态（可在看板按事件逐项开关）**：
-  - `escalated`（**必推·红色告警**）：打回/返工 > 3 次、护栏违规或业务冲突，需要你到电脑边处理（附任务组、Task ID、仓库名、失败摘要、看板直达链接）；
-  - `group_done`（**必推·绿色完成**）：整组任务全部终验并合并进 `maesgate/<GroupID>`，可来电脑审查并合入主分支；
-  - `merge_conflict`（**告警**）：真并行合并出现冲突；
-  - `task_done` / `pending_verify` / `rework`（默认关闭或按需开启，避免刷屏）。
-- **支持通道（均严格单向，且全部支持在本地 Web 界面绑定与测试）**：
-  1. **`wecom-webhook`（Go 核心零依赖原生内置）**：企业微信群机器人 Webhook URL，出站 HTTPS POST Markdown 卡片，天生纯单向；
-  2. **`wecom-aibot`（纯单向模式，同界面支持扫码关联 / 手填 `BotId + Secret + 默认会话`）**：与你现有 `dsh-push-center` 对齐绑定体验，但**硬编码禁用所有入站消息回调与指令解析**（只发不收，彻底隔离防乱套）；实现上优先用纯 Go 对接协议或经由桥接适配层统一托管，前端统一在 `http://127.0.0.1:7420` 网页内配置；
-  3. **`system`（跨三平台系统通知）**：Linux `notify-send` / macOS `osascript` / Windows PowerShell Toast；
-  4. **`shell_hook`**：自定义本地脚本钩子（`~/.maesgate/hooks.json`）。
-- **配置与投递台账（对齐 `dsh-push-center` 体验）**：
-  - 凭据与开关存于 `~/.maesgate/notifiers.json`（`0600`，绝不进仓库），可在 Web 看板里配置并一键发测试消息；
-  - 每次出站尝试记入 SQLite `notification_deliveries` 表（保留最近 200 条：时间、事件、渠道、成功/失败与错误码），在 Web 看板直接可查。
-
----
-
-## 7. 本地 Web 控制台（`http://127.0.0.1:7420`，内嵌于 Go 单二进制）
-
-由 `core/web/` 通过 `//go:embed` 直接打包进单二进制（零独立前端进程），打开本地网页即可完成全部监控、人工排障与企业微信机器人绑定：
-
-1. **任务全景与 DAG 看板（SSE 实时推送自动刷新）**：
-   - 顶部多仓库筛选 + 状态角标（`🔴 需人工处理 escalated` 置顶醒目高亮、`⏳ 待审批/待验收`、`🟢 真并行执行中`、`⚪ 阻塞/就绪`、`✅ 已完成`）；
-   - 按 `Group ID` 展示任务卡片、DAG 前置依赖状态、worktree 分支、绑定的 DSH `session_id`、观察者在线状态（🟢监听中 / ⚪已休眠）、打回/返工计数（如 `返工 1/3`）；
-   - 点击任务展开抽屉：完整状态流转时间线、最近一次执行计划、`PATCH.md` 与 `delivery_report.md` 内容预览，以及针对 `escalated` 任务的**人工处理操作按钮**（放行重试、手动终止、强制解锁、复制集成枝合并命令）。
-2. **单向推送与企业微信绑定页（网页内直接完成绑定与测试，免手改配置）**：
-   - 醒目标注**「纯单向出站推送（不接收、不响应任何手机端回复）」**；
-   - **企业微信绑定表单**：
-     - `wecom-webhook`：填入群机器人 Webhook URL、可选提醒成员、一键「发送测试消息」；
-     - `wecom-aibot`（可选单向模式）：支持与 `dsh-push-center` 一致的扫码关联或手工填入 `BotId + Secret + 默认目标会话`，但**硬编码禁用入站回复**；
-     - `system` 桌面通知总开关；
-   - **事件推送开关**：默认开启 `escalated`、`merge_conflict`、`group_done`；其余状态可按需勾选；
-   - **投递台账面板**：直接展示最近 200 条出站投递记录（时间、事件、渠道、成功/失败与错误码）；所有凭据仅存于本机 `~/.maesgate/notifiers.json`（`0600`），前端回显自动脱敏。
-
----
-
-## 8. SQLite 核心表与跨平台要点
-
-- **核心表**：`groups`、`tasks`、`task_deps`、`approvals`、`events`（全局自增 `seq`）、`observers`、`notification_deliveries`。
-- **Go 跨三平台要点**：`modernc.org/sqlite` 零 CGO（WAL 模式 + `synchronous=FULL`）；`//go:embed web/*` 单文件打包看板；强制 UTF-8 与正斜杠相对路径存储。
+### 6.3 交互边界与冷静等待规则
+1. **双闸门审批**：Gate 1 经机械预检后按 Wave 聚合 `approve-plan --batch`；Gate 2 经 `submit-verify` 硬门禁后先合并至 Wave 暂存分支再 1 轮 `approve-wave`（发现单任务缺陷 `request-rework <tid>` 作废并重建 `wave`，默认连续返工上限 3 次可配，超限转 `escalated`）；彻底移除 `--report <path>` / `--patch <path>`。
+2. **禁止询问进度 vs 必须保留的紧急插话**：严禁向正常执行中的执行器询问进度（只读查 Hub `task-info` / `group-info` / `session-state` / `diff`）；仅严重方向偏离或紧急止损时使用 `send`（步骤后读取）、`send --interrupt`（立刻中止当前执行回合并投递急停修正指令，**任务保持 `in_progress`，不转为 `manual_hold`、无需审批弹窗**）或 `cancel`（立即终止任务）。
+3. **冷静等待与语义唤醒事件清单**：
+   - 架构师用 `maesgate-agent task watch --group <gid> --once` 阻塞等待（无业务事件不超时空唤醒，短暂抖动本机指数退避静默重连，仅在语义决策事件或断连超 `--reconnect-grace`（默认 `300s`）时返回；`--coalesce` 范围 `1..30` 秒；退出码：`0` 收到事件、`125` 断连超宽限、`1` 参数或鉴权错误）；
+   - **语义唤醒事件清单**（纯人工修工作区的 `workspace_preflight_failed` 仅记持久事件、控制台/推送告警与 `pending-actions` 快照，不唤醒架构师）：`plan_batch_ready`、`wave_ready_for_review`、`architect_task_ready`、`stage_verifying_ready`、`stage_verify_escalated`、`wave_exception`、`wave_merge_escalated`、`executor_question`、`task_failed_escalated`；
+   - `pending-actions` 仅用于首次接管、掉线恢复或核对漏事件的一次性补收（均源自 SQLite 持久事件表/状态快照），严禁放入定时器或轮询循环；执行器提交计划/提问/交付后同样静默等待零轮询。
 
 ---
 
-## 9. 守护进程生命周期、断联降级与容灾恢复
+## 7. `maesgate-agent` 唯一客户端命令面（CLI 与 MCP 同源）
 
-### 9.1 独立分离守护进程（双端按需自拉起、存在即复用）
+所有架构师、执行器与桥接操作统一收口至 `maesgate-agent`，全部写命令带幂等键 `request_id`，服务端按 Node Token 角色（`architect` / `executor`）与归属强制鉴权：
 
-Web 控制台内嵌在 `maesgate serve` 同一进程内，**不挂靠在 Antigravity 或 DSH 任何一方的子进程树下**（避免 Antigravity/DSH 重启或关会话把服务与看板一并杀掉）：
+| 分组 | 核心命令与能力 | 角色约束 |
+|---|---|---|
+| **节点与守护** | `install` / `uninstall` / `register` / `unregister` / `agents` / `hub add\|list\|use\|remove\|pair\|wait-auth\|test` / `ui` / `connect`（长连接守护：承载状态探针、调度本机 `run-stage-checks` 与 `cleanup-group` 持久队列执行）/ `mcp` | 通用 |
+| **大组与阶段** | `task create-group`（MCP 结构化参数 / `--spec -` stdin，绑定组模型+推只读 `base`+初始化 `group`+可选启动）<br>`task add-stage [--docs-only]` / `delete-stage <sid>` / `delete-group <gid>`（仅 `staged`）/ `abandon-group <gid>`（冻结吊销租约→立即 `abandoned`+异步清树）/ `start-stage <sid>`（首次写死 `stage_base_sha`；修复态仅启动新修补 Wave 不重算）/ `seal-stage <sid>`（CAS 检 `reviewed_commit_sha == last_verified_group_sha == group HEAD`）/ `reject-stage <sid>`<br>`task list-groups` / `group-info` / `diff <gid\|sid\|tid>` / `metrics <gid>`（含架构师唤醒次数与估算输入 Token）/ `executors` / `pending-actions` / `reassign-executor`（整 Wave 迁移并支持更新验收机 `default_executor`） | 架构师（查询按作用域隔离） |
+| **Wave 与任务双闸门** | `task add-task [--assignee executor\|architect] [--wave N] [--executor <id>] [--coding-profile ...]` / `dispatch` / `task-info` / `claim`（幂等单活租约，返回全规格+契约+`coding_profile`）/ `review-bundle <tid\|wave>`（硬字节上限）<br>`task submit-plan`（机械预检 + `proposed_files` 重叠检测）/ `approve-plan [--batch]` / `reject-plan` / `start-execution`（原子补 `info/exclude`+建 `.worktrees/<gid>/<tid>`）/ `progress`（仅执行器单向状态回执上报）/ `submit-verify [--repair]`（硬检范围/凭据/大文件+自动实跑测试+规范提交推送，越界可报 `scope_exceeded`）/ `approve-wave <sid> <wave>` / `request-rework`（范围不变原子重签 `approval_id`，扩范围重走 Gate 1）/ `resolve-escalation --action retry\|takeover\|skip`（统一裁决任务/Wave 异常与冲突熔断）/ `hold` / `release` / `cancel`<br>`task architect-begin <tid>` / `architect-finish <tid> --summary "..."`（凭据/大文件硬检+推 `task/<tid>` 并调 Hub 内部 CAS 推进 `group`+自动回填 SHA/文件）/ `architect-abort <tid> [--reassign executor]`（改派后必走完整 Gate 1）<br>`task ask` / `questions` / `answer` / `issues` / `session-state` / `send [--interrupt]` | 审批/裁决/插话仅架构师；执行器任务施工/提交/`progress` 仅绑定执行器；纯架构师任务仅归属架构师 Token |
+| **Helper 只读/只测** | `helper inspect` / `helper review` / `helper test` / `helper triage`（建组前必填显式执行器/模型/强度；建组后组内与 Stage 二阶验收沿用大组选定模型且强制只读无 push 权限） | 仅架构师（二阶由 Hub 受控触发） |
+| **阻塞等待** | `task watch --group <gid> --once [--since-seq N] [--reconnect-grace 300] [--coalesce 10]`（内部指数退避静默续连，无事件不超时空唤醒，`--coalesce` 范围 `1..30` 秒，退出码 `0 / 125 / 1`）<br>`task watch --task <tid> --once [--since-seq N]` | 角色隔离 |
+| **工作区、验收与 Git 工具** | `workspace inspect` / `preflight` / `status-probe`；`workspace continue`（**仅限已认证 Admin Web 会话或人工管理员凭证，严禁 executor Token/桥接调用**）；`workspace init`（**仅本机人工 bootstrap，不暴露给执行器 MCP/桥接**）<br>`task run-stage-checks <sid>`（执行器 0 Token 重置 `.worktrees/<gid>/verify-<sid>` 跑全量测试+静态门禁+自动归因 `suspected_tasks`）<br>`git checkout-verify <sid>`（架构师只读检出到 `.worktrees/<gid>/verify-<sid>`，不碰主工作区）<br>`git wave-conflict-begin` / `wave-conflict-finish`（对称两命令：取 `conflict_approval_id` 与冲突上下文 → 建 `.worktrees/<gid>/wave-<sid>-<w>` → 硬检范围/非测试与测试配置+复跑双方测试+推临时引用）<br>`git apply-merged <gid> [--mode merge\|fetch-only\|diff]`（运行时二次复检脏区与分支，安全落盘架构师本机）<br>`git cleanup-group <gid>`（验签 Hub 清理指令，`git worktree remove --force` + `prune` + 回传 ACK） | 零修改受跟踪 `.gitignore`，绝不碰真实远端 |
 
-- **统一 `ensureDaemon()` 引导**：无论是 Antigravity、DSH 还是用户手动执行 `maesgate ui` / 任一 CLI 子命令：
-  1. 先对 `http://127.0.0.1:7420/api/v1/health` 做 150ms 探活，存活则直接复用；
-  2. 未运行则对 `~/.maesgate/daemon.lock` 加 OS 级文件排他锁（Unix `flock` / Windows `LockFileEx`，防双端并发双起），二次探活仍不通时，以**独立脱离父进程组**方式（Unix `Setsid` / Windows `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`）拉起 `maesgate serve --daemon`；
-  3. 写入 `~/.maesgate/daemon.json`（PID、端口、版本、启动时间），等 `/health` 就绪（≤2s）后放锁并继续原请求；
-  4. 提供 `maesgate up` / `maesgate ui`（自拉起并打开浏览器）/ `maesgate down` / `maesgate status` 运维子命令。
+---
 
-### 9.2 执行器断联时的优雅降级
+## 8. 跨执行器工作留痕（`worktrace`）、常驻编码原则（`code-advice`）与宿主规则解耦
 
-若极端情况下执行器无法连通 `maesgate`（如端口冲突、守护异常无法自拉起）：
+权威源收敛于仓库 `shared/standards/`，由 `scripts/sync-standards.sh` 分发至全端：
 
-- **未获授权期（`planning` / `pending_approval`）**：立刻停在只读态，绝不改任何代码；将计划草案落盘到 `.tasks/<GroupID>/<TaskID>/.pending_plan.json` 待恢复后补交。
-- **已获授权施工期（`in_progress`）**：在已有 `approved_scope` 范围内把当前能完成的改动与本地自测做完（**绝不超清单、绝不擅自回滚**），将交付报告写盘并生成 `.tasks/<GroupID>/<TaskID>/.pending_submit.json` 暂存，随后干净停止并汇报现状。
-- **挂钩等待期（`maesgate watch`）**：SSE 断线先做 60 秒指数退避重连（平滑抗过服务热重启）；60 秒仍不通则优雅退出并返回专用退出码 **`rc=125`（`SERVER_UNREACHABLE`）**，与 `rc=0`（收到裁决）和 `rc=124`（正常等待超时）严格区分，原对话保持现状绝不回滚。
+1. **跨执行器工作留痕 `worktrace`（`.worktrace/<executor>/`）**：
+   - 取代旧 `dshwork`；按执行器分目录（`.worktrace/dsh/`、`.worktrace/codex/`、`.worktrace/claude/`、`.worktrace/antigravity/`），建目录前通过 `git rev-parse --git-path info/exclude` 原子写入忽略项（不改受跟踪 `.gitignore`），严禁入库、严禁 `.tasks/`；
+   - 独立手工任务走完整 `light`/`full` 留痕；MaesGate 托管任务仅用 `.worktrace/<executor>/evidence/` 暂存长日志/截图，避免双写浪费上下文。
+2. **双端常驻编码原则 `code-advice`（Always-On 核心 + 按需二跳）**：
+   - **常驻层**（~25–30 行）：进入架构师与执行器原生常驻规则位置（`plugins/antigravity/rules/AGENTS.md`、DSH `~/.dsh/AGENTS.md`、`architect-kit/core/rules/coding-standards.md`、`executor-kit/rules/coding-standards.md`）；
+   - **二跳层**：复杂任务按 `IF / SKIP` 门控最多读 2 页子页（`stacks/*`、`modes/*`、`references/patterns.md`，`legacy` 与 `refactor` 严格互斥），提交前必过 4 项跨栈 Diff 自检卡；
+   - **冲突优先级**：宿主全局安全红线与已获授权清单 > 用户指令 / 上游任务契约与 AC > 编码红线 > 仓库既有风格 > 编码倾向。
+3. **宿主全局规则去耦合协议**：
+   - 宿主个人全局规则（如 `~/.dsh/AGENTS.md`）保留严格人工手打「执行」闸门，仅保留抽象的三条外部编排器托管豁免条件（受信任桥接带任务前缀 + 加载对应编排器 Skill + 本机编排器 CLI 实时验签一次性审批凭据），绝不硬编码产品子命令或旧 `TaskHub` 名称。
 
-### 9.3 启动自愈与全链路容灾（Crash & Reboot Recovery）
+---
 
-1. **SQLite 事务原子持久化**：全部状态流转、`approvals` 与 `events` 均在单事务 WAL 落盘，断电零半态。
-2. **启动自动对账（Startup Reconciler）**：`maesgate serve` 每次重启自动幂等执行：
-   - 清理失效 PID 的僵尸 `observers` 记录（看板准确刷新为 `⚪ 已休眠`）；
-   - 检测上次是否在 `merging` 瞬间中断（存在残留 `MERGE_HEAD`），自动 `git merge --abort` 保护集成枝并将该任务安全退回 `pending_verify`；
-   - 校验所有活跃任务的 `worktree_path` 磁盘存在性，异常项在看板醒目标警；
-   - 扫描活跃任务目录中的 `.pending_submit.json` / `.pending_plan.json`（亦支持手动运行 `maesgate recover`），幂等补交断联期间暂存的成果。
-3. **双端无痛断点续接**：
-   - `dsh-maesgate-bridge` 自动指数退避重连 SSE；连回后 `maesgate` 自动补推未建会话的 `ready` 任务（`launch_session`）与处于已裁决态但 `detached` 的原会话唤醒指令（`wake_session`）；
-   - Antigravity 侧只需一句恢复托管（`maesgate watch-group <GroupID> --role architect --since-seq 0`），自动拉回所有待审与待验队列；
-   - Web 看板提供「容灾自检 / 补交暂存 / 重新唤醒休眠会话 / 清理残留 worktree / 重建 INDEX.md」一键操作。
+## 9. 分阶段重构实施路线图（含故障注入与安全负样本验收）
+
+| 阶段 | 核心目标 | 验收口径（正样本 + 故障/权限负样本） |
+|---|---|---|
+| **Phase 1：认证长会话 + 四层模型与状态机 + 项目级 Managed Git + 可靠性底座** | 固化 Admin 30 天滑动续期；落地 `Group→Stage→Wave→Task` 完整状态转移表、大组单写锁、持久操作意图日志与幂等键；实现 SQLite 持久事件表（单调 `group_seq`）、持久清理队列与会话单活租约（`session_id` + `lease_epoch`）；升级 `mgit` 为项目级裸仓 + 全 Ref 级 `pre-receive` 权限矩阵 + CAS 更新 + 意图前滚对账；落地纯角色 Wave（纯架构师单任务经 Hub CAS 推进 `group`、`architect-abort --reassign` 必走 Gate 1；纯执行器单执行器合并批审、返工重签凭据与作废重建）、统一一次性审批凭据（绑 `session_id`/`lease_epoch` 与 TTL 租约续期）、三阶验收（显式 `docs_only`、干净树 `verify-<sid>` 复测 `C_fix`、自动修复禁改测试及测试配置、`reviewed_commit_sha == last_verified_group_sha == group HEAD` 三方一致校验）、工作区双重预检（`--show-toplevel` + URL 剥离凭据 + `workspace continue` 仅限人工管理员）。 | `go test -race ./...` 全绿；**负样本必过**：① 客户端直推 `group`/删 `base`/架构师 Token 写执行器 `task/<tid>`/改 `approved_scope` 外文件被 `pre-receive` 拒收；② 旧 `approval_id` 或过期 `lease_epoch` 重放被拒，`request-rework` 签发新凭据正常重推；③ `create-group` / `approve-wave` 中途 kill Hub 重启后按意图日志前滚零丢提交；④ `done`/`merged`/`abandoned` 终态拒接回写，离线节点存在时 `abandon-group` 不死锁；⑤ 自动修复改测试或 `Makefile` 测试脚本被拒并触发 `scope_exceeded`，`verify-<sid>` 必检出至 `C_fix`；⑥ `executor` Token 调 `workspace continue` 被拒，合法人工继续同事务解锁 `blocked` 任务。 |
+| **Phase 2：`maesgate-agent` 全量收口 + 9 类机械操作硬下沉 + 清理 `maesgate` 旧单机代码** | 补齐 §7 全部 CLI/MCP 对称命令，落地 §6.1.2 全部 9 类机械下沉（MCP 结构化/stdin 建包、`--git-path info/exclude` 并发原子写、`submit-plan` 敏感黑名单与 `proposed_files` 重叠预警、`submit-verify [--repair]`、`run-stage-checks`、`wave-conflict-begin/finish`、`watch --coalesce` 无事件不空唤醒、`review-bundle` 字节上限、`apply-merged` 运行时脏区复检、`cleanup-group` `worktree remove + prune`）；删除 `core/cmd/maesgate` 旧单机任务客户端与服务端本地磁盘操作。 | 所有动作 100% 经 `maesgate-agent` 完成；并发大组同仓建树不冲突、不改受跟踪 `.gitignore`；`apply-merged --mode merge` 遇临时变脏工作区硬拒绝；离线节点上线自动补清 `.worktrees/<gid>/` 并回传 ACK；零旧 `maesgate` 客户端引用。 |
+| **Phase 3：双端实时状态中心 + Web 控制台增量升级（保留 3 套主题）** | 落地双端实时状态机、确定性召回提示词（读持久 `group_seq`）、离线清理队列可视化；在现有 `core/web/` 与 3 套主题下新增：四层层级视图（`verifying` / `verify_failed_fixing` / `blocked_exception`）、工作区缺失拦截与「继续」、双端掉线召回与 `reassign-executor`、架构师本地收口面板（实时探针 + 跨未收口大组提示 + 脏区安全命令）、「架构师独立完成」徽章与 `metrics`（含架构师唤醒次数与估算输入 Token）。 | 3 套前端主题均正常渲染；暂态掉线不误唤醒架构师；多未收口 `merged` 大组面板清晰告警；掉线恢复提示词携带持久 `since_seq` 续接零丢事件。 |
+| **Phase 4：桥接插件（预 `claim` 注入）、Skill 与文档全面对齐** | 更新 `dsh-maesgate-bridge`、`codex-maesgate-bridge`（统一经本机 `maesgate-agent` 预 `claim` 注入上下文与单活租约校验）、`plugins/antigravity`、`architect-kit`、`dsh-kit`、`executor-kit` 及 `README.md`（经 `scripts/sync-standards.sh` 分发 `shared/standards/`），彻底消除 `.tasks/`、旧 `maesgate` 与跨机 `worktree_path` 残留，跑通完整多机 E2E 与断网/重启恢复测试。 | 架构师（机 A）↔ Hub ↔ 执行器（机 B）全流程零路径污染、零受跟踪 `.gitignore` 污染、零真实远端触碰，断网重启与双机 E2E 闭环通过。 |

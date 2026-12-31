@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -54,6 +55,7 @@ const usage = `maesgate-agent — MaesGate 节点客户端（每台架构师/执
 宿主 MCP 与任务客户端:
   mcp --hub <alias> --agent <agent-id>
   task <subcommand> --hub <alias> --agent <agent-id> [选项]
+  task watch --group <group-id> --once --hub <alias> --agent <architect-id> [--since-seq <n>] [--timeout <sec>]
 
 身份注册（同机多角色，令牌严格隔离）:
   register --host <antigravity|dsh|codex> --role <architect|executor> [--host-config <dir>]
@@ -171,10 +173,34 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if err != nil {
+		var exitErr *exitError
+		if errors.As(err, &exitErr) {
+			if !exitErr.printed && exitErr.err != nil {
+				printError(e.stderr, exitErr.err)
+			}
+			return exitErr.code
+		}
 		printError(e.stderr, err)
 		return 1
 	}
 	return 0
+}
+
+type exitError struct {
+	code    int
+	err     error
+	printed bool
+}
+
+func (e *exitError) Error() string {
+	if e.err != nil {
+		return e.err.Error()
+	}
+	return fmt.Sprintf("exit status %d", e.code)
+}
+
+func (e *exitError) Unwrap() error {
+	return e.err
 }
 
 func printJSON(w io.Writer, value any) error {
