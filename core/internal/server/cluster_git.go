@@ -28,12 +28,21 @@ const (
 	// EnvMergeGrant / EnvMergeTaskID 把一次性合并授权透传给 Go hook。
 	EnvMergeGrant  = "MAESGATE_GIT_MERGE_GRANT"
 	EnvMergeTaskID = "MAESGATE_GIT_MERGE_TASK_ID"
+	// v3 审批凭据、会话租约与 v3 模式透传给 pre-receive hook 的环境变量。
+	EnvGitCredentialID = "MAESGATE_GIT_CREDENTIAL_ID"
+	EnvGitSessionID    = "MAESGATE_GIT_SESSION_ID"
+	EnvGitLeaseEpoch   = "MAESGATE_GIT_LEASE_EPOCH"
+	EnvGitV3Mode       = "MAESGATE_GIT_V3_MODE"
 
 	// mergeGrantHeader / mergeTaskHeader 是执行器推送 base 时携带的授权头。
 	mergeGrantHeader = "X-Maesgate-Merge-Grant"
 	mergeTaskHeader  = "X-Maesgate-Merge-Task-Id"
 	groupIDHeader    = "X-Maesgate-Group-Id"
 	taskIDHeader     = "X-Maesgate-Task-Id"
+	credentialHeader = "X-Maesgate-Credential-Id"
+	gitSessionHeader = "X-Maesgate-Session-Id"
+	leaseEpochHeader = "X-Maesgate-Lease-Epoch"
+	v3ModeHeader     = "X-Maesgate-V3-Mode"
 )
 
 // mergeTaskActiveStatuses 是同一任务组内不允许再次创建合并任务的活跃状态。
@@ -135,7 +144,16 @@ func (s *Server) authenticateGitRequest(r *http.Request, repoID string) (*mgit.A
 	groupID, taskID := s.resolveGitTaskBinding(r.Context(), node)
 	claimedGroup := strings.TrimSpace(r.Header.Get(groupIDHeader))
 	claimedTask := strings.TrimSpace(r.Header.Get(taskIDHeader))
-	if claimedGroup != "" || claimedTask != "" {
+	if node.Role == "architect" {
+		// 架构师 Node Token 走 v3 全 Ref 权限矩阵：请求头声明仅作透传参考，
+		// 具体可写 ref 由服务端 pre-receive 权限矩阵强制裁决。
+		if claimedGroup != "" {
+			groupID = claimedGroup
+		}
+		if claimedTask != "" {
+			taskID = claimedTask
+		}
+	} else if claimedGroup != "" || claimedTask != "" {
 		resolvedGroup, resolvedTask, claimErr := s.validateGitTaskClaim(r.Context(), node, claimedGroup, claimedTask)
 		if claimErr != nil {
 			return nil, claimErr
@@ -159,6 +177,21 @@ func (s *Server) authenticateGitRequest(r *http.Request, repoID string) (*mgit.A
 		env[EnvMergeGrant] = grant
 		env[EnvMergeTaskID] = mergeTaskID
 	}
+	if node.Role == "architect" {
+		env[EnvGitV3Mode] = "1"
+	}
+	if credID := gitRequestParam(r, []string{credentialHeader, "X-Maesgate-Git-Credential-Id", "X-Maesgate-Approval-Credential-Id"}, "credential_id"); credID != "" {
+		env[EnvGitCredentialID] = credID
+	}
+	if sid := gitRequestParam(r, []string{gitSessionHeader, "X-Maesgate-Git-Session-Id"}, "session_id"); sid != "" {
+		env[EnvGitSessionID] = sid
+	}
+	if epoch := gitRequestParam(r, []string{leaseEpochHeader, "X-Maesgate-Git-Lease-Epoch"}, "lease_epoch"); epoch != "" {
+		env[EnvGitLeaseEpoch] = epoch
+	}
+	if v3m := gitRequestParam(r, []string{v3ModeHeader, "X-Maesgate-Git-V3-Mode"}, "v3_mode"); v3m != "" && node.Role != "architect" {
+		env[EnvGitV3Mode] = v3m
+	}
 	return &mgit.AuthIdentity{
 		NodeID:  node.NodeID,
 		Role:    node.Role,
@@ -166,6 +199,25 @@ func (s *Server) authenticateGitRequest(r *http.Request, repoID string) (*mgit.A
 		TaskID:  taskID,
 		Env:     env,
 	}, nil
+}
+
+// gitRequestParam 依次从 HTTP 请求头与 URL 查询参数读取非空值。
+func gitRequestParam(r *http.Request, headerKeys []string, queryKeys ...string) string {
+	if r == nil {
+		return ""
+	}
+	for _, k := range headerKeys {
+		if v := strings.TrimSpace(r.Header.Get(k)); v != "" {
+			return v
+		}
+	}
+	q := r.URL.Query()
+	for _, k := range queryKeys {
+		if v := strings.TrimSpace(q.Get(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // resolveGitTaskBinding 按节点身份推断当前活跃任务绑定（任务分支推送归属校验用）。
