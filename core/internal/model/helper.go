@@ -152,16 +152,17 @@ type HelperRunResponse struct {
 
 // HelperCallbackPayload 是执行器 POST /runs/{run_id}/result 的回传体。
 type HelperCallbackPayload struct {
-	Status        string                  `json:"status"`
-	Answer        string                  `json:"answer,omitempty"`
-	Thinking      string                  `json:"thinking,omitempty"`
-	Transcript    []HelperTranscriptEvent `json:"transcript"`
-	AccessedFiles []HelperAccessedFile    `json:"accessed_files"`
-	Commands      []HelperCommandRecord   `json:"commands"`
-	RawArtifacts  []HelperRawArtifact     `json:"raw_artifacts"`
-	Usage         *HelperUsage            `json:"usage,omitempty"`
-	ErrorCode     string                  `json:"error_code,omitempty"`
-	ErrorMessage  string                  `json:"error_message,omitempty"`
+	Status           string                  `json:"status"`
+	Answer           string                  `json:"answer,omitempty"`
+	Thinking         string                  `json:"thinking,omitempty"`
+	Transcript       []HelperTranscriptEvent `json:"transcript"`
+	AccessedFiles    []HelperAccessedFile    `json:"accessed_files"`
+	Commands         []HelperCommandRecord   `json:"commands"`
+	RawArtifacts     []HelperRawArtifact     `json:"raw_artifacts"`
+	Usage            *HelperUsage            `json:"usage,omitempty"`
+	WorkspaceMutated bool                    `json:"workspace_mutated,omitempty"`
+	ErrorCode        string                  `json:"error_code,omitempty"`
+	ErrorMessage     string                  `json:"error_message,omitempty"`
 }
 
 // HelperAccessedFile 描述执行器读取过的文件证据。

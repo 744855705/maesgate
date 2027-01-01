@@ -155,9 +155,24 @@ func TestV3PresenceStatesWatchRecoveryPrompts(t *testing.T) {
 	wid := snap.Waves[0].WaveID
 
 	// 递交计划并批准 → 任务 approved（等待开工），可继续但健康租约尚未建立。
-	v3tSubmitPlanAndApproveWave(t, h, cookie, csrf, []string{"PRES-T1", "PRES-T2"}, wid)
+	execPresTok := makeTestNodeToken(t, h, "node-pres-exec", RoleExecutor, execID)
+	for i, tid := range []string{"PRES-T1", "PRES-T2"} {
+		code, body, _ := v3tDo(t, h, http.MethodPost, "/api/v1/v3/tasks/"+tid+"/plan", map[string]any{
+			"files":    []string{fmt.Sprintf("src_%s.go", tid)},
+			"commands": []string{"go test ./..."},
+			"summary":  fmt.Sprintf("plan %d", i+1),
+		}, map[string]string{"Authorization": "Bearer " + execPresTok})
+		v3tRequireCode(t, code, http.StatusOK, body)
+	}
+	code, body, _ := v3tDo(t, h, http.MethodPost, "/api/v1/v3/waves/"+wid+"/approve-plans", map[string]any{
+		"request_id": "req-approve-plans-" + wid,
+	}, v3tAdminHdr(cookie, csrf))
+	v3tRequireCode(t, code, http.StatusOK, body)
+	// 非绑定执行器调 start-execution 必须被 403 拦截。
+	code, _, _ = v3tDo(t, h, http.MethodPost, "/api/v1/v3/tasks/PRES-T1/start-execution", map[string]any{"session_id": "sess-bad"}, map[string]string{"Authorization": "Bearer " + h.execToken})
+	v3tRequireCode(t, code, http.StatusForbidden, map[string]any{})
 	// 仅对 T1 开工建立健康单活租约，T2 保持 approved。
-	code, startResp, _ := v3tDo(t, h, http.MethodPost, "/api/v1/v3/tasks/PRES-T1/start-execution", map[string]any{"session_id": "sess-pres-t1"}, map[string]string{"Authorization": "Bearer " + h.execToken})
+	code, startResp, _ := v3tDo(t, h, http.MethodPost, "/api/v1/v3/tasks/PRES-T1/start-execution", map[string]any{"session_id": "sess-pres-t1"}, map[string]string{"Authorization": "Bearer " + execPresTok})
 	v3tRequireCode(t, code, http.StatusOK, startResp)
 
 	p1 := v3pGetPresence(t, h, cookie, csrf, gid)
@@ -307,8 +322,16 @@ func TestV3NudgeLeaseDedupAndTriggerContinue(t *testing.T) {
 	v3tRequireCode(t, code, http.StatusOK, map[string]any{})
 	snap := v3tGetSnapshot(t, h, cookie, csrf, gid)
 	wid := snap.Waves[0].WaveID
-	v3tSubmitPlanAndApproveWave(t, h, cookie, csrf, []string{"NUDGE-T1"}, wid)
-	code, startResp, _ := v3tDo(t, h, http.MethodPost, "/api/v1/v3/tasks/NUDGE-T1/start-execution", map[string]any{"session_id": "sess-nudge-t1"}, map[string]string{"Authorization": "Bearer " + h.execToken})
+	execNudgeTok := makeTestNodeToken(t, h, "node-nudge-exec", RoleExecutor, execID)
+	code, planResp, _ := v3tDo(t, h, http.MethodPost, "/api/v1/v3/tasks/NUDGE-T1/plan", map[string]any{
+		"files": []string{"src_NUDGE-T1.go"}, "commands": []string{"go test ./..."}, "summary": "plan 1",
+	}, map[string]string{"Authorization": "Bearer " + execNudgeTok})
+	v3tRequireCode(t, code, http.StatusOK, planResp)
+	code, appResp, _ := v3tDo(t, h, http.MethodPost, "/api/v1/v3/waves/"+wid+"/approve-plans", map[string]any{
+		"request_id": "req-approve-plans-" + wid,
+	}, v3tAdminHdr(cookie, csrf))
+	v3tRequireCode(t, code, http.StatusOK, appResp)
+	code, startResp, _ := v3tDo(t, h, http.MethodPost, "/api/v1/v3/tasks/NUDGE-T1/start-execution", map[string]any{"session_id": "sess-nudge-t1"}, map[string]string{"Authorization": "Bearer " + execNudgeTok})
 	v3tRequireCode(t, code, http.StatusOK, startResp)
 
 	// 执行器 Token 调 nudge → 403。

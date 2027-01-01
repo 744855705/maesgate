@@ -18,11 +18,11 @@ import (
 	"syscall"
 
 	"github.com/744855705/maesgate/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/daemon"
 )
 
 const (
 	binaryName      = "maesgate-agent"
-	clientVersion   = "2.0.1"
 	protocolVersion = "v1"
 )
 
@@ -55,7 +55,8 @@ const usage = `maesgate-agent — MaesGate 节点客户端（每台架构师/执
 宿主 MCP 与任务客户端:
   mcp --hub <alias> --agent <agent-id>
   task <subcommand> --hub <alias> --agent <agent-id> [选项]
-  task watch --group <group-id> --once --hub <alias> --agent <architect-id> [--since-seq <n>] [--timeout <sec>]
+  task watch --group <group-id> --once --hub <alias> --agent <architect-id> [--since-seq <n>] [--coalesce <sec>] [--reconnect-grace <sec>]
+  helper <inspect|review|test|triage> --hub <alias> --agent <architect-id> [选项]
 
 身份注册（同机多角色，令牌严格隔离）:
   register --host <antigravity|dsh|codex> --role <architect|executor> [--host-config <dir>]
@@ -75,15 +76,17 @@ const usage = `maesgate-agent — MaesGate 节点客户端（每台架构师/执
   workspace init [--remote <git-url> | --use-maesgate-git] [--dir <path>]
   workspace sync --hub <alias> --group <gid> [--dir <path>]
   workspace inspect [--dir <path>]
+  workspace status-probe [--dir <path>]
   workspace preflight --hub <alias> --group <gid> [--task <tid>] [--dir <path>]
+  workspace continue <wave-id> --hub <alias> --agent <architect-id> --admin-key <key> [--dir <path>]
 
-任务 Git、Worktree 与合并闭环:
-  git worktree create --task <tid> --base-branch <branch> --base-commit <sha> [--dir <path>]
-  git worktree clean --task <tid> [--dir <path>]
-  git push --hub <alias> --task <tid> [--dir <path>]
-  git merge-context --hub <alias> --merge-task <mid>
-  git merge-report --hub <alias> --merge-task <mid> --status <merged|conflict|failed> [--commit <sha>]
-  git branch delete --task <tid> [--local]
+任务 Git、校验与合并收口:
+  git push --hub <alias> --group <gid> [--task <tid>] [--ref <remote-ref>] [--dir <path>]
+  git checkout-verify --hub <alias> --agent <agent-id> --group <gid> --stage <sid> [--dir <path>]
+  git wave-conflict-begin --hub <alias> --agent <agent-id> --wave <wid> [--dir <path>]
+  git wave-conflict-finish --hub <alias> --agent <agent-id> --wave <wid> [--dir <path>]
+  git apply-merged --hub <alias> --agent <architect-id> --group <gid> [--merge] [--dir <path>]
+  git cleanup-group --hub <alias> --agent <agent-id> --group <gid> [--dir <path>]
 
 环境变量:
   MAESGATE_AGENT_STATE_DIR  覆盖本机状态目录（默认 ~/.maesgate-agent）
@@ -104,7 +107,7 @@ func newEnv(stdout, stderr io.Writer) *env {
 		stdout:   stdout,
 		stderr:   stderr,
 		client:   &http.Client{},
-		version:  clientVersion,
+		version:  daemon.Version,
 		protocol: protocolVersion,
 	}
 }

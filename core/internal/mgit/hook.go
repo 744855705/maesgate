@@ -16,22 +16,15 @@ var (
 	// ErrTaskBindingMismatch is returned when a push to a task branch does not
 	// come from the executor bound to that task.
 	ErrTaskBindingMismatch = errors.New("mgit: task binding mismatch")
-	// ErrBaseRefProtected is returned when a base ref is pushed without a valid
-	// one-time merge grant.
+	// ErrBaseRefProtected is returned when an existing base ref is mutated.
 	ErrBaseRefProtected = errors.New("mgit: base ref is protected")
-	// ErrMergeGrantInvalid is returned when a merge grant does not authorize
-	// the exact ref/group being updated.
-	ErrMergeGrantInvalid = errors.New("mgit: merge grant does not authorize this update")
 	// ErrForcePushRejected is returned for non-fast-forward history rewrites.
 	ErrForcePushRejected = errors.New("mgit: non-fast-forward update rejected")
 	// ErrRefDeletionRejected is returned when a push tries to delete a managed
-	// ref. Branch archival deletion goes through Store.DeleteBranchRef instead.
+	// ref.
 	ErrRefDeletionRejected = errors.New("mgit: ref deletion via push is not allowed")
-	// ErrRoleNotAllowed is returned when a non-executor identity pushes.
+	// ErrRoleNotAllowed is returned when a caller's role may not write the ref.
 	ErrRoleNotAllowed = errors.New("mgit: role is not allowed to update refs")
-	// ErrMergeLineageInvalid is returned when a granted base/target push does
-	// not descend from the merge task's expected base tip or head commit.
-	ErrMergeLineageInvalid = errors.New("mgit: merge lineage mismatch")
 )
 
 // v3 Ref 权限矩阵哨兵错误（errors.Is 判定）。Hub 内部进程直接调用 Store 内部方法
@@ -61,42 +54,6 @@ const (
 	V3CredentialKindWaveConflict = "wave_conflict"
 	V3CredentialKindStageRepair  = "stage_repair"
 )
-
-// RefUpdateInput is one pre-receive ref update together with the identity and
-// authorization facts the Go hook collected for it.
-type RefUpdateInput struct {
-	// Ref is the full ref name, e.g. refs/heads/maesgate/<group>/task/<task>.
-	Ref string
-	// OldSHA is the current tip (all zeros for a new ref).
-	OldSHA string
-	// NewSHA is the proposed tip (all zeros for a delete). An empty NewSHA
-	// means "not specified" and is not treated as a deletion.
-	NewSHA string
-
-	// Identity of the pushing executor propagated from the Node Token.
-	GroupID string
-	TaskID  string
-	// Role is optional; when set it must be "executor".
-	Role string
-
-	// MergeGrantValid must be true to update refs/heads/maesgate/<g>/base.
-	MergeGrantValid bool
-	// MergeGrantGroup and MergeGrantRef, when non-empty, further scope the
-	// grant and must match the ref being updated.
-	MergeGrantGroup string
-	MergeGrantRef   string
-
-	// ExpectedBaseTip and HeadCommit are the merge task lineage anchors. When
-	// non-empty on a granted base/target update, both must be ancestors of
-	// NewSHA so a one-time grant cannot fast-forward unreviewed commits.
-	ExpectedBaseTip string
-	HeadCommit      string
-
-	// NonFastForward is true when OldSHA is not an ancestor of NewSHA. The
-	// hook computes it with Store.EvaluateRefUpdate; base updates must stay
-	// fast-forward.
-	NonFastForward bool
-}
 
 // GroupBaseRef returns the group integration base ref name.
 func GroupBaseRef(groupID string) string {
@@ -169,111 +126,6 @@ func IsZeroSHA(sha string) bool {
 		}
 	}
 	return true
-}
-
-// ValidateRefUpdate enforces the Managed Git ref ACL:
-//   - executors may only update refs/heads/maesgate/<g>/task/<t> for the task
-//     they are bound to;
-//   - refs/heads/maesgate/<g>/base may only be updated (fast-forward) with a
-//     valid one-time merge grant;
-//   - other namespaces, ref deletions and non-executor roles are rejected.
-//
-// Deletions are only recognized when NewSHA is an explicit all-zero object id.
-func ValidateRefUpdate(in RefUpdateInput) error {
-	if err := validateRefName(in.Ref); err != nil {
-		return err
-	}
-	if in.Role != "" && in.Role != "executor" {
-		return fmt.Errorf("%w: %q", ErrRoleNotAllowed, in.Role)
-	}
-	if IsZeroSHA(in.NewSHA) {
-		return fmt.Errorf("%w: %s", ErrRefDeletionRejected, in.Ref)
-	}
-
-	if groupID, ok := ParseBaseRef(in.Ref); ok {
-		if !in.MergeGrantValid {
-			return fmt.Errorf("%w: %s requires a valid one-time merge grant", ErrBaseRefProtected, in.Ref)
-		}
-		if in.MergeGrantRef != "" && in.MergeGrantRef != in.Ref {
-			return fmt.Errorf("%w: grant for %q cannot update %q", ErrMergeGrantInvalid, in.MergeGrantRef, in.Ref)
-		}
-		if in.MergeGrantGroup != "" && in.MergeGrantGroup != groupID {
-			return fmt.Errorf("%w: grant for group %q cannot update group %q", ErrMergeGrantInvalid, in.MergeGrantGroup, groupID)
-		}
-		if in.NonFastForward {
-			return fmt.Errorf("%w: %s", ErrForcePushRejected, in.Ref)
-		}
-		return nil
-	}
-
-	if groupID, taskID, ok := ParseTaskRef(in.Ref); ok {
-		if in.GroupID != groupID || in.TaskID != taskID {
-			return fmt.Errorf("%w: executor bound to %s/%s cannot write %s", ErrTaskBindingMismatch, in.GroupID, in.TaskID, in.Ref)
-		}
-		// A task's own branch may be rewritten during rework; ownership was
-		// already enforced above, so NonFastForward is intentionally allowed.
-		return nil
-	}
-
-	// Stage 2 组级最终合入：携带有效一次性 merge_grant 且推送 ref 严格等于授权目标分支（如 refs/heads/main）时放行，
-	// 仍强制 fast-forward、禁止强推与删分支。
-	if in.MergeGrantValid && in.MergeGrantRef != "" && in.Ref == in.MergeGrantRef && strings.HasPrefix(in.Ref, "refs/heads/") {
-		if in.NonFastForward {
-			return fmt.Errorf("%w: %s", ErrForcePushRejected, in.Ref)
-		}
-		return nil
-	}
-
-	return fmt.Errorf("%w: only refs/heads/maesgate/<group>/task/<task> (or target base branch with a merge grant) may be written: %q", ErrRefNotAllowed, in.Ref)
-}
-
-// EvaluateRefUpdate validates one ref update and, for protected base/target refs with both tips
-// present, verifies fast-forward ancestry against the bare repository before
-// running ValidateRefUpdate. Use it from the pre-receive hook so force-pushes
-// to base/target branches are rejected even with a merge grant.
-func (s *Store) EvaluateRefUpdate(ctx context.Context, repoID string, in RefUpdateInput) error {
-	if err := ValidateRefUpdate(in); err != nil {
-		return err
-	}
-	_, isBase := ParseBaseRef(in.Ref)
-	isGrantedTarget := in.MergeGrantValid && in.MergeGrantRef != "" && in.Ref == in.MergeGrantRef
-	if !isBase && !isGrantedTarget {
-		return nil
-	}
-	// 血缘校验：受保护 base/target 的新 tip 必须同时包含合并任务的期望基线与待合入头提交，
-	// 防止执行器持一次性 grant 将未审核提交快进写入目标分支。
-	if in.NewSHA != "" && !IsZeroSHA(in.NewSHA) {
-		for _, anchor := range []struct {
-			name string
-			sha  string
-		}{
-			{name: "expected base tip", sha: strings.TrimSpace(in.ExpectedBaseTip)},
-			{name: "task head", sha: strings.TrimSpace(in.HeadCommit)},
-		} {
-			if anchor.sha == "" {
-				continue
-			}
-			ok, err := s.IsAncestor(ctx, repoID, anchor.sha, in.NewSHA)
-			if err != nil {
-				return fmt.Errorf("%w: check %s ancestry for %s: %v", ErrMergeLineageInvalid, anchor.name, in.Ref, err)
-			}
-			if !ok {
-				return fmt.Errorf("%w: %s %s is not an ancestor of %s in %s", ErrMergeLineageInvalid, anchor.name, anchor.sha, in.NewSHA, in.Ref)
-			}
-		}
-	}
-	if in.OldSHA == "" || IsZeroSHA(in.OldSHA) || in.NewSHA == "" || IsZeroSHA(in.NewSHA) {
-		return nil
-	}
-	ancestor, err := s.IsAncestor(ctx, repoID, in.OldSHA, in.NewSHA)
-	if err != nil {
-		return err
-	}
-	if !ancestor {
-		in.NonFastForward = true
-		return ValidateRefUpdate(in)
-	}
-	return nil
 }
 
 func validateRefName(ref string) error {

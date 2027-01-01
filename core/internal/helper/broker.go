@@ -758,7 +758,7 @@ func (b *Broker) completeRun(ctx context.Context, record *model.HelperRunRecord,
 	if snapErr != nil || afterSnap == nil {
 		afterSnap = &model.HelperSnapshot{Files: []string{}}
 	}
-	mutated := b.snapshots.DiffStatus(beforeSnap, afterSnap)
+	mutated := b.snapshots.DiffStatus(beforeSnap, afterSnap) || payload.WorkspaceMutated
 	afterSnap.WorkspaceMutated = mutated
 	elapsedMs := time.Since(started).Milliseconds()
 	inputTokens := 0
@@ -1061,32 +1061,50 @@ func validateModelSelection(rec *model.ExecutorRecord, modelID, provider, effort
 	return fmt.Errorf("reasoning_effort %q is not supported by model %q", effort, modelID)
 }
 
-// validateScopePaths 校验 repo_path / worktree_path 为存在的绝对目录。
+// validateScopePaths 按纯多机语义对 repo_path / worktree_path 做词法与本地类型校验。
+//
+// 纯多机模式下工作区路径位于远端执行器，Hub 本机不要求该目录存在；但若本机恰好存在同名
+// 路径且为普通文件（非目录），则直接拒绝。同时支持 POSIX 绝对路径与 Windows 盘符/UNC 路径。
 func validateScopePaths(repoPath, worktreePath string) (string, string, error) {
-	repoPath = strings.TrimSpace(repoPath)
-	if repoPath == "" {
-		return "", "", NewError(model.HelperErrInvalidPath, "repo_path is required")
+	cleanedRepo, err := validateRemoteScopePath(repoPath, "repo_path")
+	if err != nil {
+		return "", "", err
 	}
-	if !filepath.IsAbs(repoPath) {
-		return "", "", NewError(model.HelperErrInvalidPath, fmt.Sprintf("repo_path %q must be absolute", repoPath))
-	}
-	repoPath = filepath.Clean(repoPath)
-	info, err := os.Stat(repoPath)
-	if err != nil || !info.IsDir() {
-		return "", "", NewError(model.HelperErrInvalidPath, fmt.Sprintf("repo_path %q is not an existing directory", repoPath))
-	}
-	worktreePath = strings.TrimSpace(worktreePath)
-	if worktreePath != "" {
-		if !filepath.IsAbs(worktreePath) {
-			return "", "", NewError(model.HelperErrInvalidPath, fmt.Sprintf("worktree_path %q must be absolute", worktreePath))
-		}
-		worktreePath = filepath.Clean(worktreePath)
-		info, err := os.Stat(worktreePath)
-		if err != nil || !info.IsDir() {
-			return "", "", NewError(model.HelperErrInvalidPath, fmt.Sprintf("worktree_path %q is not an existing directory", worktreePath))
+	cleanedWorktree := ""
+	if strings.TrimSpace(worktreePath) != "" {
+		cleanedWorktree, err = validateRemoteScopePath(worktreePath, "worktree_path")
+		if err != nil {
+			return "", "", err
 		}
 	}
-	return repoPath, worktreePath, nil
+	return cleanedRepo, cleanedWorktree, nil
+}
+
+func validateRemoteScopePath(raw, field string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", NewError(model.HelperErrInvalidPath, field+" is required")
+	}
+	if strings.ContainsRune(p, '\x00') {
+		return "", NewError(model.HelperErrInvalidPath, fmt.Sprintf("%s %q contains NUL byte", field, p))
+	}
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return "", NewError(model.HelperErrInvalidPath, fmt.Sprintf("%s %q must not contain parent traversal", field, p))
+		}
+	}
+	isWinAbs := (len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')) ||
+		strings.HasPrefix(p, `\\`)
+	if !filepath.IsAbs(p) && !isWinAbs {
+		return "", NewError(model.HelperErrInvalidPath, fmt.Sprintf("%s %q must be absolute", field, p))
+	}
+	if filepath.IsAbs(p) {
+		p = filepath.Clean(p)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return "", NewError(model.HelperErrInvalidPath, fmt.Sprintf("%s %q points to a non-directory file", field, p))
+		}
+	}
+	return p, nil
 }
 
 // buildHelperPrompt 把 kind 专属参数结构化并入最终 prompt 发给执行器。

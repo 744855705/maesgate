@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/mgit"
 )
 
 const v3DefaultRequestTimeout = 60 * time.Second
@@ -187,8 +188,8 @@ func isTaskV3Subcommand(sub string) bool {
 	case "create-group", "add-stage", "delete-stage", "delete-group", "abandon-group",
 		"start-stage", "seal-stage", "reject-stage", "diff", "metrics", "executors",
 		"pending-actions", "reassign-executor", "add-task", "approve-plan", "approve-wave",
-		"resolve-escalation", "hold", "release", "cancel", "ask", "answer", "issues",
-		"session-state":
+		"resolve-escalation", "hold", "release", "cancel", "ask", "answer", "send",
+		"issues", "session-state":
 		return true
 	default:
 		return false
@@ -253,15 +254,19 @@ func cmdTaskV3(ctx context.Context, e *env, sub string, args []string) error {
 	}
 }
 
-// cmdTaskV3CreateGroup supports --spec - stdin and --file, auto-detecting v3
-// payloads (a top-level "stages" field) while keeping legacy v2 compatibility.
+// cmdTaskV3CreateGroup always creates a pure v3 group via POST /api/v1/v3/groups.
+// When --dir points to a local git repo containing base_commit (and --no-push-base
+// is not set), it pushes base_commit to refs/heads/maesgate/<gid>/base on Managed
+// Git first so remote executors immediately have the exact base commit.
 func cmdTaskV3CreateGroup(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("task create-group")
 	hub := fs.String("hub", "", "Hub 别名")
 	agent := fs.String("agent", "", "身份 ID")
 	file := fs.String("file", "", "任务组 JSON 文件")
 	spec := fs.String("spec", "", "任务组 JSON（- 表示 stdin）")
-	v3Flag := fs.Bool("v3", false, "强制走 /api/v1/v3/groups")
+	dir := fs.String("dir", "", "可选：本地仓库目录（若存在 base_commit 自动推送 base ref 到 Managed Git）")
+	noPushBase := fs.Bool("no-push-base", false, "跳过建组前自动推送 base ref 到 Managed Git")
+	_ = fs.Bool("v3", true, "始终使用 /api/v1/v3/groups")
 	requestID := fs.String("request-id", "", "幂等请求 ID（为空自动生成）")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -281,19 +286,61 @@ func cmdTaskV3CreateGroup(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	useV3 := *v3Flag
-	if _, hasStages := payload["stages"]; hasStages {
-		useV3 = true
+	if !*noPushBase {
+		if pushErr := e.maybePushV3GroupBase(ctx, target, payload, strings.TrimSpace(*dir)); pushErr != nil {
+			return pushErr
+		}
 	}
-	path := "/api/v1/groups"
-	if useV3 {
-		path = "/api/v1/v3/groups"
-	}
-	result, err := e.v3Request(ctx, target, http.MethodPost, path, payload, *requestID, nil, v3DefaultRequestTimeout)
+	result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/groups", payload, *requestID, nil, v3DefaultRequestTimeout)
 	if err != nil {
 		return err
 	}
 	return printJSON(e.stdout, result)
+}
+
+func (e *env) maybePushV3GroupBase(ctx context.Context, target *hubTarget, payload map[string]any, dir string) error {
+	gid := strings.TrimSpace(stringField(payload, "group_id"))
+	baseCommit := strings.TrimSpace(stringField(payload, "base_commit"))
+	if gid == "" || baseCommit == "" {
+		return nil
+	}
+	if dir == "" {
+		dir = strings.TrimSpace(stringField(payload, "repo_path"))
+	}
+	if dir == "" {
+		return nil
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil
+	}
+	// Only push when base_commit actually resolves to a commit in dir.
+	check := exec.CommandContext(ctx, "git", "cat-file", "-e", baseCommit+"^{commit}")
+	check.Dir = dir
+	check.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if err := check.Run(); err != nil {
+		return nil
+	}
+	repoID := strings.TrimSpace(stringField(payload, "repo_id"))
+	if repoID == "" {
+		repoID = strings.TrimSpace(stringField(payload, "project_id"))
+	}
+	if repoID == "" {
+		repoID = gid
+	}
+	if err := mgit.ValidateRepoID(repoID); err != nil {
+		return err
+	}
+	managedURL := strings.TrimRight(target.Hub.URL, "/") + "/git/" + url.PathEscape(repoID) + ".git"
+	remoteRef := "refs/heads/maesgate/" + gid + "/base"
+	headers := agentcli.PushHeaders{
+		V3Mode:       "base",
+		GroupID:      gid,
+		CredentialID: target.Credential.NodeID,
+	}
+	if err := agentcli.PushExplicitRefWithHeaders(ctx, dir, managedURL, target.Credential.Token, baseCommit, remoteRef, headers); err != nil {
+		return fmt.Errorf("push base commit %s to %s: %w", baseCommit, remoteRef, err)
+	}
+	return nil
 }
 
 // cmdTaskV3AddStage appends a stage to a v3 group.
@@ -602,7 +649,7 @@ func cmdTaskV3PendingActions(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	path := "/api/v1/architect/pending-actions"
+	path := "/api/v1/v3/pending-actions"
 	if gid := strings.TrimSpace(*group); gid != "" {
 		path = "/api/v1/v3/groups/" + url.PathEscape(gid) + "/pending-actions"
 	}
@@ -758,16 +805,12 @@ func cmdTaskV3AddTask(ctx context.Context, e *env, args []string) error {
 			stageID = strings.TrimSpace(snap.Stages[len(snap.Stages)-1].StageID)
 		}
 	}
-	if stageID != "" {
-		payload["stage_id"] = stageID
-		body := map[string]any{"tasks": []any{payload}}
-		result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/stages/"+url.PathEscape(stageID)+"/waves", body, *requestID, nil, v3DefaultRequestTimeout)
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
+	if stageID == "" {
+		return fmt.Errorf("add-task requires a stage id (pass --stage or ensure group %s has at least one stage)", gid)
 	}
-	result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/groups/"+url.PathEscape(gid)+"/tasks", payload, *requestID, nil, v3DefaultRequestTimeout)
+	payload["stage_id"] = stageID
+	body := map[string]any{"tasks": []any{payload}}
+	result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/stages/"+url.PathEscape(stageID)+"/waves", body, *requestID, nil, v3DefaultRequestTimeout)
 	if err != nil {
 		return err
 	}
@@ -778,7 +821,7 @@ func cmdTaskV3ApprovePlan(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("task approve-plan")
 	hub := fs.String("hub", "", "Hub 别名")
 	agent := fs.String("agent", "", "身份 ID")
-	batch := fs.Bool("batch", false, "按 Wave 批量审批")
+	_ = fs.Bool("batch", false, "按 Wave 批量审批")
 	reason := fs.String("reason", "", "批准理由")
 	taskIDs := fs.String("task-ids", "", "批量审批指定任务 CSV")
 	sessionID := fs.String("session", "", "批量审批使用的会话 ID")
@@ -795,13 +838,6 @@ func cmdTaskV3ApprovePlan(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !*batch {
-		result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(id)+"/approve-plan", map[string]any{"reason": strings.TrimSpace(*reason)}, *requestID, nil, v3DefaultRequestTimeout)
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
-	}
 	ids := splitCSV(*taskIDs)
 	waveID := id
 	if !mechanicalWaveSuffixPattern.MatchString(waveID) {
@@ -817,6 +853,9 @@ func cmdTaskV3ApprovePlan(ctx context.Context, e *env, args []string) error {
 	payload := map[string]any{}
 	if len(ids) > 0 {
 		payload["task_ids"] = ids
+	}
+	if strings.TrimSpace(*reason) != "" {
+		payload["reason"] = strings.TrimSpace(*reason)
 	}
 	if strings.TrimSpace(*sessionID) != "" {
 		payload["session_id"] = strings.TrimSpace(*sessionID)

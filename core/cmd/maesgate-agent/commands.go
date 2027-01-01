@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -576,6 +577,18 @@ func (e *env) connectLoop(ctx context.Context, target *hubTarget, credential *ag
 		cleanupState.recordSuccess()
 	}
 	sweepCleanup()
+	sweepProbes := func() {
+		if target.Agent.Role != agentcli.RoleArchitect || len(repoDirs) == 0 {
+			return
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		e.sweepArchitectProbes(probeCtx, target, credential.Token, repoDirs)
+	}
+	sweepProbes()
+	if target.Agent.Role == agentcli.RoleExecutor && len(repoDirs) > 0 {
+		go e.runLauncherCheckListener(ctx, target, credential.Token, repoDirs, emit)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -583,8 +596,169 @@ func (e *env) connectLoop(ctx context.Context, target *hubTarget, credential *ag
 		case <-ticker.C:
 			heartbeat()
 			sweepCleanup()
+			sweepProbes()
 		}
 	}
+}
+
+// sweepArchitectProbes refreshes architect-probe snapshots on merged groups
+// matching local workspaces so the Web landing panel has live branch/dirty data.
+func (e *env) sweepArchitectProbes(ctx context.Context, target *hubTarget, token string, repoDirs []string) {
+	raw, err := e.apiJSONWithContext(ctx, http.MethodGet, target.Hub.URL, token, "/api/v1/groups?status=merged", nil)
+	if err != nil {
+		return
+	}
+	doc, _ := raw.(map[string]any)
+	groups, _ := doc["groups"].([]any)
+	if len(groups) == 0 {
+		return
+	}
+	probes := make(map[string]*v3WorkspaceProbe, len(repoDirs))
+	for _, dir := range repoDirs {
+		if p, pErr := collectWorkspaceProbe(ctx, dir); pErr == nil && p != nil && p.IsGitRepo {
+			probes[strings.ToLower(strings.TrimSpace(p.FolderName))] = p
+		}
+	}
+	for _, item := range groups {
+		g, _ := item.(map[string]any)
+		gid := strings.TrimSpace(stringField(g, "group_id"))
+		if gid == "" {
+			continue
+		}
+		folder := strings.ToLower(strings.TrimSpace(stringField(g, "expected_folder_name")))
+		if folder == "" {
+			if rp := strings.TrimSpace(stringField(g, "repo_path")); rp != "" {
+				folder = strings.ToLower(filepath.Base(rp))
+			}
+		}
+		probe := probes[folder]
+		if probe == nil {
+			continue
+		}
+		baseSHA := strings.TrimSpace(stringField(g, "base_commit"))
+		diverged := baseSHA != "" && probe.HeadCommit != "" && !strings.EqualFold(baseSHA, probe.HeadCommit)
+		_, _ = e.apiJSONWithContext(ctx, http.MethodPost, target.Hub.URL, token,
+			"/api/v1/v3/groups/"+url.PathEscape(gid)+"/architect-probe",
+			map[string]any{
+				"branch":             probe.CurrentBranch,
+				"head_sha":           probe.HeadCommit,
+				"dirty":              probe.IsDirty,
+				"diverged_from_base": diverged,
+			})
+	}
+}
+
+// runLauncherCheckListener subscribes to /api/v1/events/launcher for executor
+// nodes and handles deterministic run_stage_checks frames without involving LLM.
+func (e *env) runLauncherCheckListener(ctx context.Context, target *hubTarget, token string, repoDirs []string, emit func(map[string]any) error) {
+	backoff := time.Second
+	for ctx.Err() == nil {
+		err := e.consumeLauncherCheckStream(ctx, target, token, repoDirs, emit)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			_ = emit(map[string]any{"event": "launcher_stream_retry", "hub": target.Hub.Alias, "agent_id": target.Agent.AgentID, "error": err.Error()})
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff *= 2
+		if backoff > 30*time.Second {
+			backoff = 30 * time.Second
+		}
+	}
+}
+
+func (e *env) consumeLauncherCheckStream(ctx context.Context, target *hubTarget, token string, repoDirs []string, emit func(map[string]any) error) error {
+	endpoint := strings.TrimRight(target.Hub.URL, "/") + "/api/v1/events/launcher?executor_id=" + url.QueryEscape(target.Agent.AgentID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("launcher stream HTTP %d", resp.StatusCode)
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	eventName := ""
+	var dataLines []string
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+		if line == "" {
+			if eventName == "run_stage_checks" && len(dataLines) > 0 {
+				e.handleRunStageChecksFrame(ctx, target, token, repoDirs, strings.Join(dataLines, "\n"), emit)
+			}
+			eventName = ""
+			dataLines = dataLines[:0]
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		} else if strings.HasPrefix(line, "data:") {
+			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		}
+	}
+	return scanner.Err()
+}
+
+func (e *env) handleRunStageChecksFrame(ctx context.Context, target *hubTarget, token string, repoDirs []string, raw string, emit func(map[string]any) error) {
+	var frame struct {
+		GroupID             string   `json:"group_id"`
+		StageID             string   `json:"stage_id"`
+		TargetSHA           string   `json:"target_sha"`
+		GroupHeadSHA        string   `json:"group_head_sha"`
+		BaseCommit          string   `json:"base_commit"`
+		StageVerifyCommands []string `json:"stage_verify_commands"`
+		ExpectedFolderName  string   `json:"expected_folder_name"`
+	}
+	if err := json.Unmarshal([]byte(raw), &frame); err != nil || strings.TrimSpace(frame.StageID) == "" {
+		return
+	}
+	repoDir := ""
+	for _, dir := range repoDirs {
+		if frame.ExpectedFolderName == "" || strings.EqualFold(filepath.Base(dir), frame.ExpectedFolderName) {
+			repoDir = dir
+			break
+		}
+	}
+	if repoDir == "" {
+		return
+	}
+	headSHA := firstNonEmptyString(frame.TargetSHA, frame.GroupHeadSHA)
+	report, runErr := agentcli.RunStageChecksLocal(ctx, agentcli.StageChecksOptions{
+		RepoDir:             repoDir,
+		GroupID:             frame.GroupID,
+		StageID:             frame.StageID,
+		StageBaseSHA:        frame.BaseCommit,
+		GroupHeadSHA:        headSHA,
+		StageVerifyCommands: frame.StageVerifyCommands,
+	})
+	status := "passed"
+	if runErr != nil || !report.Passed {
+		status = "failed"
+	}
+	payload := map[string]any{
+		"status":         status,
+		"group_head_sha": headSHA,
+		"report":         report,
+	}
+	if runErr != nil {
+		payload["error"] = runErr.Error()
+	}
+	_, _ = e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/stages/"+url.PathEscape(frame.StageID)+"/checks/result", payload, "", nil, 60*time.Second)
+	_ = emit(map[string]any{"event": "stage_checks_reported", "stage_id": frame.StageID, "status": status})
 }
 
 // ---- mcp ----
@@ -1511,140 +1685,36 @@ func cmdTask(ctx context.Context, e *env, args []string) error {
 		return printJSON(e.stdout, result)
 	case "submit-plan":
 		return cmdTaskSubmitPlan(ctx, e, rest)
-	case "approve-plan", "reject-plan":
-		if sub == "approve-plan" {
-			return cmdTaskV3ApprovePlan(ctx, e, rest)
-		}
-		fs := newCommand("task " + sub)
+	case "approve-plan":
+		return cmdTaskV3ApprovePlan(ctx, e, rest)
+	case "reject-plan":
+		fs := newCommand("task reject-plan")
 		hub := fs.String("hub", "", "Hub 别名")
 		agent := fs.String("agent", "", "身份 ID")
 		reason := fs.String("reason", "", "理由")
+		requestID := fs.String("request-id", "", "幂等请求 ID（为空自动生成）")
 		pos, err := parseArgs(fs, rest)
 		if err != nil {
 			return err
 		}
-		if err := requirePositional(pos, 1, "maesgate-agent task "+sub+" <task-id> --hub <alias> --agent <agent-id> --reason <text>"); err != nil {
+		if err := requirePositional(pos, 1, "maesgate-agent task reject-plan <task-id> --hub <alias> --agent <agent-id> --reason <text>"); err != nil {
 			return err
 		}
 		target, err := resolve(hub, agent, pos)
 		if err != nil {
 			return err
 		}
-		result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/"+sub, map[string]any{"reason": *reason})
+		result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/tasks/"+url.PathEscape(pos[0])+"/reject-plan", map[string]any{"reason": strings.TrimSpace(*reason)}, *requestID, nil, v3DefaultRequestTimeout)
 		if err != nil {
 			return err
 		}
 		return printJSON(e.stdout, result)
 	case "start-execution":
-		fs := newCommand("task start-execution")
-		hub := fs.String("hub", "", "Hub 别名")
-		agent := fs.String("agent", "", "身份 ID")
-		approvalID := fs.String("approval-id", "", "一次性授权号")
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return err
-		}
-		if err := requirePositional(pos, 1, "maesgate-agent task start-execution <task-id> --hub <alias> --agent <agent-id> --approval-id <id>"); err != nil {
-			return err
-		}
-		if err := requireString("approval-id", *approvalID); err != nil {
-			return err
-		}
-		target, err := resolve(hub, agent, pos)
-		if err != nil {
-			return err
-		}
-		result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/start-execution", map[string]any{"approval_id": strings.TrimSpace(*approvalID)})
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
+		return cmdTaskStartExecution(ctx, e, rest)
 	case "submit-verify":
-		fs := newCommand("task submit-verify")
-		hub := fs.String("hub", "", "Hub 别名")
-		agent := fs.String("agent", "", "身份 ID")
-		report := fs.String("report", "", "交付报告路径")
-		summary := fs.String("summary", "", "验证与改动摘要")
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return err
-		}
-		if err := requirePositional(pos, 1, "maesgate-agent task submit-verify <task-id> --hub <alias> --agent <agent-id> --report <path> --summary <text>"); err != nil {
-			return err
-		}
-		if err := requireString("report", *report); err != nil {
-			return err
-		}
-		target, err := resolve(hub, agent, pos)
-		if err != nil {
-			return err
-		}
-		result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/submit-verify", map[string]any{
-			"delivery_report_path": strings.TrimSpace(*report),
-			"summary":              *summary,
-		})
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
+		return cmdTaskSubmitVerify(ctx, e, rest)
 	case "request-rework":
-		fs := newCommand("task request-rework")
-		hub := fs.String("hub", "", "Hub 别名")
-		agent := fs.String("agent", "", "身份 ID")
-		patch := fs.String("patch", "", "补丁文件路径")
-		reason := fs.String("reason", "", "返工原因")
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return err
-		}
-		if err := requirePositional(pos, 1, "maesgate-agent task request-rework <task-id> --hub <alias> --agent <agent-id> --patch <path> --reason <text>"); err != nil {
-			return err
-		}
-		if err := requireString("patch", *patch); err != nil {
-			return err
-		}
-		target, err := resolve(hub, agent, pos)
-		if err != nil {
-			return err
-		}
-		result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/request-rework", map[string]any{
-			"patch_path": strings.TrimSpace(*patch),
-			"reason":     *reason,
-		})
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
-	case "approve-delivery":
-		fs := newCommand("task approve-delivery")
-		hub := fs.String("hub", "", "Hub 别名")
-		agent := fs.String("agent", "", "身份 ID")
-		summary := fs.String("summary", "", "终验摘要")
-		gitUserName := fs.String("git-user-name", "", "Git 提交用户名")
-		gitUserEmail := fs.String("git-user-email", "", "Git 提交邮箱")
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return err
-		}
-		if err := requirePositional(pos, 1, "maesgate-agent task approve-delivery <task-id> --hub <alias> --agent <agent-id> --summary <text>"); err != nil {
-			return err
-		}
-		target, err := resolve(hub, agent, pos)
-		if err != nil {
-			return err
-		}
-		payload := map[string]any{"summary": *summary}
-		if trimmed := strings.TrimSpace(*gitUserName); trimmed != "" {
-			payload["git_user_name"] = trimmed
-		}
-		if trimmed := strings.TrimSpace(*gitUserEmail); trimmed != "" {
-			payload["git_user_email"] = trimmed
-		}
-		result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/approve-delivery", payload)
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
+		return cmdTaskRequestRework(ctx, e, rest)
 	case "task-info":
 		fs := newCommand("task task-info")
 		hub := fs.String("hub", "", "Hub 别名")
@@ -1661,74 +1731,6 @@ func cmdTask(ctx context.Context, e *env, args []string) error {
 			return err
 		}
 		result, err := e.targetJSON(ctx, target, http.MethodGet, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/detail", nil)
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
-	case "dispatch":
-		fs := newCommand("task dispatch")
-		hub := fs.String("hub", "", "Hub 别名")
-		agent := fs.String("agent", "", "身份 ID")
-		task := fs.String("task", "", "仅派发指定任务")
-		model := fs.String("model", "", "执行模型")
-		modelProvider := fs.String("model-provider", "", "模型提供方")
-		effort := fs.String("reasoning-effort", "", "推理强度")
-		gitUserName := fs.String("git-user-name", "", "Git 提交用户名")
-		gitUserEmail := fs.String("git-user-email", "", "Git 提交邮箱")
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return err
-		}
-		target, err := resolve(hub, agent, pos)
-		if err != nil {
-			return err
-		}
-		payload := map[string]any{}
-		if trimmed := strings.TrimSpace(*model); trimmed != "" {
-			payload["model"] = trimmed
-		}
-		if trimmed := strings.TrimSpace(*modelProvider); trimmed != "" {
-			payload["model_provider"] = trimmed
-		}
-		if trimmed := strings.TrimSpace(*effort); trimmed != "" {
-			payload["reasoning_effort"] = trimmed
-		}
-		if trimmed := strings.TrimSpace(*gitUserName); trimmed != "" {
-			payload["git_user_name"] = trimmed
-		}
-		if trimmed := strings.TrimSpace(*gitUserEmail); trimmed != "" {
-			payload["git_user_email"] = trimmed
-		}
-		path := ""
-		if trimmed := strings.TrimSpace(*task); trimmed != "" {
-			path = "/api/v1/tasks/" + url.PathEscape(trimmed) + "/dispatch"
-		} else {
-			if err := requirePositional(pos, 1, "maesgate-agent task dispatch <group-id> --hub <alias> --agent <agent-id> [--task <tid>]"); err != nil {
-				return err
-			}
-			path = "/api/v1/groups/" + url.PathEscape(pos[0]) + "/dispatch"
-		}
-		result, err := e.targetJSON(ctx, target, http.MethodPost, path, payload)
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
-	case "report":
-		fs := newCommand("task report")
-		hub := fs.String("hub", "", "Hub 别名")
-		agent := fs.String("agent", "", "身份 ID")
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return err
-		}
-		if err := requirePositional(pos, 1, "maesgate-agent task report <task-id> --hub <alias> --agent <agent-id>"); err != nil {
-			return err
-		}
-		target, err := resolve(hub, agent, pos)
-		if err != nil {
-			return err
-		}
-		result, err := e.targetJSON(ctx, target, http.MethodGet, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/report", nil)
 		if err != nil {
 			return err
 		}
@@ -1855,6 +1857,9 @@ func cmdTaskSubmitPlan(ctx context.Context, e *env, args []string) error {
 	commandsFlag := fs.String("commands", "", "验证命令 CSV")
 	summary := fs.String("summary", "", "计划摘要")
 	rollback := fs.String("rollback", "", "回滚方式")
+	dir := fs.String("dir", "", "可选：本地工作区目录（执行 Gate 1 机械预检）")
+	docsOnly := fs.Bool("docs-only", false, "纯文档阶段计划")
+	requestID := fs.String("request-id", "", "幂等请求 ID（为空自动生成）")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -1868,7 +1873,8 @@ func cmdTaskSubmitPlan(ctx context.Context, e *env, args []string) error {
 	if err := requireString("agent", *agent); err != nil {
 		return err
 	}
-	payload := map[string]any{}
+	var files, commands []string
+	var planSummary, planRollback string
 	if trimmed := strings.TrimSpace(*file); trimmed != "" {
 		raw, err := os.ReadFile(trimmed)
 		if err != nil {
@@ -1889,10 +1895,10 @@ func cmdTaskSubmitPlan(ctx context.Context, e *env, args []string) error {
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			return fmt.Errorf("parse plan file: %w", err)
 		}
-		files := doc.Files
-		commands := doc.Commands
-		planSummary := doc.Summary
-		planRollback := doc.Rollback
+		files = doc.Files
+		commands = doc.Commands
+		planSummary = doc.Summary
+		planRollback = doc.Rollback
 		if len(files) == 0 {
 			files = doc.Plan.Files
 		}
@@ -1905,36 +1911,291 @@ func cmdTaskSubmitPlan(ctx context.Context, e *env, args []string) error {
 		if planRollback == "" {
 			planRollback = doc.Plan.Rollback
 		}
-		if len(files) > 0 {
-			payload["files"] = files
-		}
-		if len(commands) > 0 {
-			payload["commands"] = commands
-		}
-		if planSummary != "" {
-			payload["summary"] = planSummary
-		}
-		if planRollback != "" {
-			payload["rollback"] = planRollback
-		}
 	}
 	if csv := splitCSV(*filesFlag); len(csv) > 0 {
-		payload["files"] = csv
+		files = csv
 	}
 	if csv := splitCSV(*commandsFlag); len(csv) > 0 {
-		payload["commands"] = csv
+		commands = csv
 	}
 	if trimmed := strings.TrimSpace(*summary); trimmed != "" {
-		payload["summary"] = trimmed
+		planSummary = trimmed
 	}
 	if trimmed := strings.TrimSpace(*rollback); trimmed != "" {
-		payload["rollback"] = trimmed
+		planRollback = trimmed
+	}
+	if repoDir := strings.TrimSpace(*dir); repoDir != "" {
+		if err := agentcli.ValidatePlanSubmissionLocal(repoDir, files, commands, *docsOnly); err != nil {
+			return err
+		}
+	}
+	payload := map[string]any{}
+	if len(files) > 0 {
+		payload["files"] = files
+	}
+	if len(commands) > 0 {
+		payload["commands"] = commands
+	}
+	if planSummary != "" {
+		payload["summary"] = planSummary
+	}
+	if planRollback != "" {
+		payload["rollback"] = planRollback
 	}
 	target, err := e.resolveTarget(strings.TrimSpace(*hub), strings.TrimSpace(*agent), true)
 	if err != nil {
 		return err
 	}
-	result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/submit-plan", payload)
+	result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/tasks/"+url.PathEscape(pos[0])+"/plan", payload, *requestID, nil, v3DefaultRequestTimeout)
+	if err != nil {
+		return err
+	}
+	return printJSON(e.stdout, result)
+}
+
+func cmdTaskStartExecution(ctx context.Context, e *env, args []string) error {
+	fs := newCommand("task start-execution")
+	hub := fs.String("hub", "", "Hub 别名")
+	agent := fs.String("agent", "", "身份 ID")
+	approvalID := fs.String("approval-id", "", "一次性授权号")
+	session := fs.String("session", "", "执行会话 ID")
+	dir := fs.String("dir", "", "可选：本地仓库目录（自动初始化 .worktrees/<gid>/<tid> 与 info/exclude）")
+	group := fs.String("group", "", "任务组 ID（默认从任务 ID 推导）")
+	baseCommit := fs.String("base-commit", "", "任务基线 SHA（配合 --dir 自动创建 worktree）")
+	requestID := fs.String("request-id", "", "幂等请求 ID（为空自动生成）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := requirePositional(pos, 1, "maesgate-agent task start-execution <task-id> --hub <alias> --agent <agent-id> [--approval-id <id>] [--dir <repo>]"); err != nil {
+		return err
+	}
+	target, err := e.resolveV3Target(*hub, *agent)
+	if err != nil {
+		return err
+	}
+	tid := strings.TrimSpace(pos[0])
+	payload := map[string]any{}
+	if trimmed := strings.TrimSpace(*approvalID); trimmed != "" {
+		payload["approval_id"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*session); trimmed != "" {
+		payload["session_id"] = trimmed
+	}
+	result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/tasks/"+url.PathEscape(tid)+"/start-execution", payload, *requestID, nil, v3DefaultRequestTimeout)
+	if err != nil {
+		return err
+	}
+	if repoDir := strings.TrimSpace(*dir); repoDir != "" {
+		if err := agentcli.EnsureLocalInfoExclude(ctx, repoDir); err != nil {
+			return err
+		}
+		gid := strings.TrimSpace(*group)
+		if gid == "" {
+			gid = groupFromTaskID(tid)
+		}
+		base := strings.TrimSpace(*baseCommit)
+		if respMap, ok := result.(map[string]any); ok {
+			if gid == "" {
+				gid = strings.TrimSpace(stringField(respMap, "group_id"))
+			}
+			if base == "" {
+				base = strings.TrimSpace(stringField(respMap, "base_commit"))
+			}
+		}
+		if gid != "" && base != "" {
+			wtPath, err := agentcli.GroupTaskWorktreePath(repoDir, gid, tid)
+			if err != nil {
+				return err
+			}
+			branch := "maesgate/" + gid + "/task/" + tid
+			if err := agentcli.CreateGroupWorktree(ctx, repoDir, branch, wtPath, base); err != nil {
+				return err
+			}
+			if respMap, ok := result.(map[string]any); ok {
+				respMap["worktree_path"] = wtPath
+				respMap["branch"] = branch
+			}
+		}
+	}
+	return printJSON(e.stdout, result)
+}
+
+func cmdTaskSubmitVerify(ctx context.Context, e *env, args []string) error {
+	fs := newCommand("task submit-verify")
+	hub := fs.String("hub", "", "Hub 别名")
+	agent := fs.String("agent", "", "身份 ID")
+	summary := fs.String("summary", "", "验证与改动摘要")
+	commitSHA := fs.String("commit-sha", "", "已验证任务提交 SHA（未传 --dir 时使用）")
+	repair := fs.Bool("repair", false, "阶段验收自动修复模式（禁改测试/配置，执行 stage_verify_commands）")
+	dir := fs.String("dir", "", "本地工作树目录（执行硬闸门校验、本地测试、规范提交与推送）")
+	group := fs.String("group", "", "任务组 ID")
+	stage := fs.String("stage", "", "阶段 ID（--repair 必填）")
+	attempt := fs.Int("attempt", 1, "修复轮次（--repair 使用）")
+	baseSHA := fs.String("base-sha", "", "对比基线 SHA（配合 --dir）")
+	approvalID := fs.String("approval-id", "", "审批号（写入 commit trailer）")
+	session := fs.String("session", "", "执行会话 ID")
+	leaseEpoch := fs.Int64("lease-epoch", 0, "租约纪元")
+	scope := fs.String("scope", "", "已批白名单文件 CSV（配合 --dir）")
+	commands := fs.String("commands", "", "已批验证命令 CSV（配合 --dir）")
+	stageCommands := fs.String("stage-commands", "", "阶段验收命令 CSV（--repair 配合 --dir）")
+	repoID := fs.String("repo-id", "", "Managed Git 仓库 ID（默认 group）")
+	noPush := fs.Bool("no-push", false, "本地硬闸门提交后不推送到 Managed Git")
+	requestID := fs.String("request-id", "", "幂等请求 ID（为空自动生成）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := requirePositional(pos, 1, "maesgate-agent task submit-verify <task-id|stage-id> --hub <alias> --agent <agent-id> [--dir <wt> --base-sha <sha> ...] [--summary <text>]"); err != nil {
+		return err
+	}
+	target, err := e.resolveV3Target(*hub, *agent)
+	if err != nil {
+		return err
+	}
+	id := strings.TrimSpace(pos[0])
+	gid := strings.TrimSpace(*group)
+	sid := strings.TrimSpace(*stage)
+	if *repair && sid == "" {
+		sid = id
+	}
+	if gid == "" {
+		gid = groupFromTaskID(id)
+	}
+	verifiedSHA := strings.TrimSpace(*commitSHA)
+	var gateResult *agentcli.VerifyGateResult
+
+	if wtDir := strings.TrimSpace(*dir); wtDir != "" {
+		hubGitURL := ""
+		if !*noPush {
+			rid := strings.TrimSpace(*repoID)
+			if rid == "" {
+				rid = gid
+			}
+			if rid != "" {
+				hubGitURL = strings.TrimRight(target.Hub.URL, "/") + "/git/" + url.PathEscape(rid) + ".git"
+			}
+		}
+		gateOpts := agentcli.VerifyGateOptions{
+			RepoDir:             wtDir,
+			BaseSHA:             strings.TrimSpace(*baseSHA),
+			ApprovedScope:       splitCSV(*scope),
+			Commands:            splitCSV(*commands),
+			StageVerifyCommands: splitCSV(*stageCommands),
+			RepairMode:          *repair,
+			GroupID:             gid,
+			TaskID:              id,
+			StageID:             sid,
+			Attempt:             *attempt,
+			ApprovalID:          strings.TrimSpace(*approvalID),
+			HubGitURL:           hubGitURL,
+			Token:               target.Credential.Token,
+			CredentialID:        target.Credential.NodeID,
+			SessionID:           strings.TrimSpace(*session),
+			LeaseEpoch:          *leaseEpoch,
+		}
+		res, gateErr := agentcli.RunLocalVerifyGate(ctx, gateOpts)
+		gateResult = &res
+		if gateErr != nil {
+			if *repair && sid != "" && errors.Is(gateErr, agentcli.ErrV3GateScopeExceeded) {
+				_, _ = e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/stages/"+url.PathEscape(sid)+"/autofix/scope-exceeded", map[string]any{
+					"out_of_scope_files": res.OutOfScopeFiles,
+					"attempt":            *attempt,
+					"reason":             gateErr.Error(),
+				}, "", nil, v3DefaultRequestTimeout)
+			}
+			_ = printJSON(e.stdout, map[string]any{"ok": false, "gate": res, "error": gateErr.Error()})
+			return gateErr
+		}
+		verifiedSHA = res.CommitSHA
+	}
+
+	if *repair {
+		if sid == "" {
+			return fmt.Errorf("--repair requires a stage id")
+		}
+		payload := map[string]any{
+			"repair_head_sha": verifiedSHA,
+			"attempt":         *attempt,
+			"summary":         strings.TrimSpace(*summary),
+		}
+		if strings.TrimSpace(*session) != "" {
+			payload["session_id"] = strings.TrimSpace(*session)
+		}
+		result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/stages/"+url.PathEscape(sid)+"/autofix/complete", payload, *requestID, nil, v3DefaultRequestTimeout)
+		if err != nil {
+			return err
+		}
+		if gateResult != nil {
+			if respMap, ok := result.(map[string]any); ok {
+				respMap["gate"] = gateResult
+			}
+		}
+		return printJSON(e.stdout, result)
+	}
+
+	payload := map[string]any{
+		"verified_task_head_sha": verifiedSHA,
+		"commit_sha":             verifiedSHA,
+		"summary":                strings.TrimSpace(*summary),
+	}
+	if strings.TrimSpace(*session) != "" {
+		payload["session_id"] = strings.TrimSpace(*session)
+	}
+	if gateResult != nil && len(gateResult.ChangedFiles) > 0 {
+		payload["changed_files"] = gateResult.ChangedFiles
+	}
+	result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/tasks/"+url.PathEscape(id)+"/verify", payload, *requestID, nil, v3DefaultRequestTimeout)
+	if err != nil {
+		return err
+	}
+	if gateResult != nil {
+		if respMap, ok := result.(map[string]any); ok {
+			respMap["gate"] = gateResult
+		}
+	}
+	return printJSON(e.stdout, result)
+}
+
+func cmdTaskRequestRework(ctx context.Context, e *env, args []string) error {
+	fs := newCommand("task request-rework")
+	hub := fs.String("hub", "", "Hub 别名")
+	agent := fs.String("agent", "", "身份 ID")
+	reason := fs.String("reason", "", "返工原因")
+	filesFlag := fs.String("files", "", "扩权/变更文件 CSV")
+	commandsFlag := fs.String("commands", "", "补充验证命令 CSV")
+	expandScope := fs.Bool("expand-scope", false, "是否申请扩大白名单")
+	session := fs.String("session", "", "执行会话 ID")
+	requestID := fs.String("request-id", "", "幂等请求 ID（为空自动生成）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := requirePositional(pos, 1, "maesgate-agent task request-rework <task-id> --hub <alias> --agent <agent-id> --reason <text>"); err != nil {
+		return err
+	}
+	if err := requireString("reason", *reason); err != nil {
+		return err
+	}
+	target, err := e.resolveV3Target(*hub, *agent)
+	if err != nil {
+		return err
+	}
+	payload := map[string]any{
+		"reason":       strings.TrimSpace(*reason),
+		"expand_scope": *expandScope,
+	}
+	if files := splitCSV(*filesFlag); len(files) > 0 {
+		payload["proposed_files"] = files
+		payload["files"] = files
+	}
+	if cmds := splitCSV(*commandsFlag); len(cmds) > 0 {
+		payload["commands"] = cmds
+	}
+	if strings.TrimSpace(*session) != "" {
+		payload["session_id"] = strings.TrimSpace(*session)
+	}
+	result, err := e.v3Request(ctx, target, http.MethodPost, "/api/v1/v3/tasks/"+url.PathEscape(pos[0])+"/rework", payload, *requestID, nil, v3DefaultRequestTimeout)
 	if err != nil {
 		return err
 	}
@@ -2164,37 +2425,13 @@ func cmdWorkspacePreflight(ctx context.Context, e *env, args []string) error {
 
 func cmdGit(ctx context.Context, e *env, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: maesgate-agent git worktree|push|merge-context|merge-report|branch ...")
+		return fmt.Errorf("usage: maesgate-agent git push|checkout-verify|wave-conflict-begin|wave-conflict-finish|apply-merged|cleanup-group ...")
 	}
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
-	case "worktree":
-		if len(rest) == 0 {
-			return fmt.Errorf("usage: maesgate-agent git worktree create|clean ...")
-		}
-		switch rest[0] {
-		case "create":
-			return cmdGitWorktreeCreate(ctx, e, rest[1:])
-		case "clean":
-			return cmdGitWorktreeClean(ctx, e, rest[1:])
-		default:
-			return fmt.Errorf("unknown git worktree subcommand %q", rest[0])
-		}
 	case "push":
 		return cmdGitPush(ctx, e, rest)
-	case "merge-context":
-		return cmdGitMergeContext(ctx, e, rest)
-	case "merge-report":
-		return cmdGitMergeReport(ctx, e, rest)
-	case "branch":
-		if len(rest) == 0 {
-			return fmt.Errorf("usage: maesgate-agent git branch delete --task <tid> [--local]")
-		}
-		if rest[0] != "delete" {
-			return fmt.Errorf("unknown git branch subcommand %q", rest[0])
-		}
-		return cmdGitBranchDelete(ctx, e, rest[1:])
 	case "checkout-verify":
 		return cmdGitCheckoutVerify(ctx, e, rest)
 	case "wave-conflict-begin":
@@ -2210,62 +2447,18 @@ func cmdGit(ctx context.Context, e *env, args []string) error {
 	}
 }
 
-func cmdGitWorktreeCreate(ctx context.Context, e *env, args []string) error {
-	fs := newCommand("git worktree create")
-	task := fs.String("task", "", "任务 ID")
-	baseBranch := fs.String("base-branch", "", "基线分支")
-	baseCommit := fs.String("base-commit", "", "基线 commit")
-	dir := fs.String("dir", ".", "工作区目录")
-	if _, err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	if err := requireString("task", *task); err != nil {
-		return err
-	}
-	if err := requireString("base-branch", *baseBranch); err != nil {
-		return err
-	}
-	if err := requireString("base-commit", *baseCommit); err != nil {
-		return err
-	}
-	path, err := agentcli.CreateTaskWorktree(ctx, strings.TrimSpace(*dir), strings.TrimSpace(*task), strings.TrimSpace(*baseBranch), strings.TrimSpace(*baseCommit))
-	if err != nil {
-		return err
-	}
-	branch, err := agentcli.TaskBranchName(strings.TrimSpace(*baseBranch), strings.TrimSpace(*task))
-	if err != nil {
-		return err
-	}
-	return printJSON(e.stdout, map[string]any{"ok": true, "task": strings.TrimSpace(*task), "path": path, "branch": branch})
-}
-
-func cmdGitWorktreeClean(ctx context.Context, e *env, args []string) error {
-	fs := newCommand("git worktree clean")
-	task := fs.String("task", "", "任务 ID")
-	dir := fs.String("dir", ".", "工作区目录")
-	if _, err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	if err := requireString("task", *task); err != nil {
-		return err
-	}
-	if err := agentcli.CleanWorktree(ctx, strings.TrimSpace(*dir), strings.TrimSpace(*task)); err != nil {
-		return err
-	}
-	return printJSON(e.stdout, map[string]any{"ok": true, "task": strings.TrimSpace(*task), "cleaned": true})
-}
-
 func cmdGitPush(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("git push")
 	hubAlias := fs.String("hub", "", "Hub 别名")
-	task := fs.String("task", "", "任务 ID（合并推送可省略）")
+	task := fs.String("task", "", "任务 ID")
 	agentID := fs.String("agent", "", "身份 ID")
 	dir := fs.String("dir", ".", "工作区目录")
 	group := fs.String("group", "", "任务组 ID（默认从任务 ID 推导）")
-	baseBranch := fs.String("base-branch", "", "基线分支（默认 maesgate/<group>/base；合并推送时为目标分支）")
+	refFlag := fs.String("ref", "", "目标远端 ref（默认 refs/heads/maesgate/<group>/task/<task>）")
+	v3Mode := fs.String("v3-mode", "task", "v3 推送模式（task|base|architect|wave-conflict|repair）")
+	session := fs.String("session", "", "执行会话 ID")
+	leaseEpoch := fs.Int64("lease-epoch", 0, "租约纪元")
 	repoID := fs.String("repo-id", "", "Managed Git 仓库 ID（默认任务组 ID）")
-	mergeTask := fs.String("merge-task", "", "合并任务 ID（与 --merge-grant 成对，推送当前 HEAD）")
-	mergeGrant := fs.String("merge-grant", "", "一次性合并授权（与 --merge-task 成对）")
 	if _, err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -2273,36 +2466,12 @@ func cmdGitPush(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	taskID := strings.TrimSpace(*task)
-	mergeTaskID := strings.TrimSpace(*mergeTask)
-	mergeGrantValue := strings.TrimSpace(*mergeGrant)
-	mergeMode := mergeTaskID != "" || mergeGrantValue != ""
-	if (mergeTaskID == "") != (mergeGrantValue == "") {
-		return fmt.Errorf("--merge-task and --merge-grant must be provided together")
-	}
-	if !mergeMode && taskID == "" {
-		return requireString("task", *task)
-	}
-	explicitGroup := strings.TrimSpace(*group)
-	resolvedGroup := explicitGroup
-	if resolvedGroup == "" {
-		if taskID != "" {
-			resolvedGroup = groupFromTaskID(taskID)
-		}
-	}
-	resolvedBase := strings.TrimSpace(*baseBranch)
-	if resolvedBase == "" {
-		if resolvedGroup != "" {
-			resolvedBase = "maesgate/" + resolvedGroup + "/base"
-		}
-	}
-	if resolvedGroup == "" && strings.HasPrefix(resolvedBase, "maesgate/") && strings.HasSuffix(resolvedBase, "/base") {
-		resolvedGroup = strings.TrimSuffix(strings.TrimPrefix(resolvedBase, "maesgate/"), "/base")
+	resolvedGroup := strings.TrimSpace(*group)
+	if resolvedGroup == "" && taskID != "" {
+		resolvedGroup = groupFromTaskID(taskID)
 	}
 	if resolvedGroup == "" && strings.TrimSpace(*repoID) == "" {
 		return fmt.Errorf("unable to derive group; pass --group or --repo-id")
-	}
-	if mergeMode && resolvedBase == "" {
-		return fmt.Errorf("unable to derive target branch; pass --base-branch")
 	}
 	id := strings.TrimSpace(*repoID)
 	if id == "" {
@@ -2320,209 +2489,28 @@ func cmdGitPush(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	managedURL := strings.TrimRight(target.Hub.URL, "/") + "/git/" + url.PathEscape(id) + ".git"
-	headers := agentcli.PushHeaders{
-		GroupID:     resolvedGroup,
-		TaskID:      taskID,
-		MergeTaskID: mergeTaskID,
-		MergeGrant:  mergeGrantValue,
+	remoteRef := strings.TrimSpace(*refFlag)
+	localRef := "HEAD"
+	if remoteRef == "" {
+		if taskID == "" {
+			return fmt.Errorf("--task or --ref is required")
+		}
+		remoteRef = "refs/heads/maesgate/" + resolvedGroup + "/task/" + taskID
+	} else if !strings.HasPrefix(remoteRef, "refs/") {
+		remoteRef = "refs/heads/" + remoteRef
 	}
-	localRef := ""
-	remoteRef := ""
-	branch := ""
-	if mergeMode {
-		// Merge pushes send the current worktree HEAD to the target branch and
-		// authorize solely through the one-time merge-grant headers. Group/task
-		// claim headers are only declared when explicitly requested by flags.
-		localRef = "HEAD"
-		remoteRef = resolvedBase
-		if !strings.HasPrefix(remoteRef, "refs/") {
-			remoteRef = "refs/heads/" + remoteRef
-		}
-		headers.GroupID = explicitGroup
-		headers.TaskID = taskID
-	} else {
-		var err error
-		branch, err = agentcli.TaskBranchName(resolvedBase, taskID)
-		if err != nil {
-			return err
-		}
-		localRef = "refs/heads/" + branch
-		remoteRef = localRef
+	headers := agentcli.PushHeaders{
+		V3Mode:       strings.TrimSpace(*v3Mode),
+		GroupID:      resolvedGroup,
+		TaskID:       taskID,
+		CredentialID: target.Credential.NodeID,
+		SessionID:    strings.TrimSpace(*session),
+		LeaseEpoch:   *leaseEpoch,
 	}
 	if err := agentcli.PushExplicitRefWithHeaders(ctx, strings.TrimSpace(*dir), managedURL, target.Credential.Token, localRef, remoteRef, headers); err != nil {
 		return err
 	}
-	if mergeMode {
-		return printJSON(e.stdout, map[string]any{"ok": true, "hub": target.Hub.Alias, "merge_task": mergeTaskID, "ref": remoteRef, "remote_url": managedURL})
-	}
-	return printJSON(e.stdout, map[string]any{"ok": true, "hub": target.Hub.Alias, "task": taskID, "branch": branch, "remote_url": managedURL})
-}
-
-func cmdGitMergeContext(ctx context.Context, e *env, args []string) error {
-	fs := newCommand("git merge-context")
-	hubAlias := fs.String("hub", "", "Hub 别名")
-	mergeTask := fs.String("merge-task", "", "合并任务 ID")
-	agentID := fs.String("agent", "", "身份 ID")
-	if _, err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	if err := requireString("hub", *hubAlias); err != nil {
-		return err
-	}
-	if err := requireString("merge-task", *mergeTask); err != nil {
-		return err
-	}
-	resolvedAgent, err := e.defaultAgentID(*agentID)
-	if err != nil {
-		return err
-	}
-	target, err := e.resolveTarget(strings.TrimSpace(*hubAlias), resolvedAgent, true)
-	if err != nil {
-		return err
-	}
-	result, err := e.targetJSON(ctx, target, http.MethodGet, "/api/v1/merge-tasks/"+url.PathEscape(strings.TrimSpace(*mergeTask))+"/context", nil)
-	if err != nil {
-		return err
-	}
-	return printJSON(e.stdout, result)
-}
-
-func cmdGitMergeReport(ctx context.Context, e *env, args []string) error {
-	fs := newCommand("git merge-report")
-	hubAlias := fs.String("hub", "", "Hub 别名")
-	mergeTask := fs.String("merge-task", "", "合并任务 ID")
-	status := fs.String("status", "", "merged|conflict|failed")
-	commit := fs.String("commit", "", "合并提交 SHA")
-	conflictFiles := fs.String("conflict-files", "", "冲突文件 CSV")
-	errMsg := fs.String("error", "", "失败说明")
-	task := fs.String("task", "", "源任务 ID（默认取合并上下文）")
-	dir := fs.String("dir", ".", "工作区目录")
-	agentID := fs.String("agent", "", "身份 ID")
-	grant := fs.String("grant", "", "一次性 merge_grant（默认从合并上下文自动获取）")
-	if _, err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	if err := requireString("hub", *hubAlias); err != nil {
-		return err
-	}
-	if err := requireString("merge-task", *mergeTask); err != nil {
-		return err
-	}
-	statusValue := strings.ToLower(strings.TrimSpace(*status))
-	switch statusValue {
-	case "merged", "conflict", "failed":
-	default:
-		return fmt.Errorf("--status must be merged, conflict or failed")
-	}
-	resolvedAgent, err := e.defaultAgentID(*agentID)
-	if err != nil {
-		return err
-	}
-	target, err := e.resolveTarget(strings.TrimSpace(*hubAlias), resolvedAgent, true)
-	if err != nil {
-		return err
-	}
-	mergeTaskID := strings.TrimSpace(*mergeTask)
-	contextPayload := map[string]any(nil)
-	mergeGrant := strings.TrimSpace(*grant)
-	sourceTask := strings.TrimSpace(*task)
-	if mergeGrant == "" || (statusValue == "merged" && sourceTask == "") {
-		raw, err := e.targetJSON(ctx, target, http.MethodGet, "/api/v1/merge-tasks/"+url.PathEscape(mergeTaskID)+"/context", nil)
-		if err != nil {
-			return err
-		}
-		contextPayload, _ = raw.(map[string]any)
-		if mergeGrant == "" {
-			mergeGrant = stringField(contextPayload, "merge_grant")
-		}
-		if sourceTask == "" {
-			sourceTask = stringField(contextPayload, "source_task_id")
-		}
-	}
-	payload := map[string]any{
-		"status":         statusValue,
-		"merge_commit":   strings.TrimSpace(*commit),
-		"commit":         strings.TrimSpace(*commit),
-		"conflict_files": splitCSV(*conflictFiles),
-		"error":          strings.TrimSpace(*errMsg),
-	}
-	if mergeGrant != "" {
-		payload["merge_grant"] = mergeGrant
-	}
-	result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/merge-tasks/"+url.PathEscape(mergeTaskID)+"/report", payload)
-	if err != nil {
-		return err
-	}
-	output := map[string]any{"ok": true, "merge_task": mergeTaskID, "status": statusValue, "hub_response": result}
-	if statusValue == "merged" && sourceTask != "" {
-		if err := agentcli.CleanWorktreesAfterMerge(ctx, strings.TrimSpace(*dir), sourceTask, mergeTaskID); err != nil {
-			output["cleanup_error"] = err.Error()
-		} else {
-			output["worktrees_cleaned"] = true
-		}
-	}
-	return printJSON(e.stdout, output)
-}
-
-func cmdGitBranchDelete(ctx context.Context, e *env, args []string) error {
-	fs := newCommand("git branch delete")
-	hubAlias := fs.String("hub", "", "Hub 别名")
-	task := fs.String("task", "", "任务 ID")
-	local := fs.Bool("local", false, "仅删除本地分支 ref")
-	group := fs.String("group", "", "任务组 ID（默认从任务 ID 推导）")
-	baseBranch := fs.String("base-branch", "", "基线分支（默认 maesgate/<group>/base）")
-	dir := fs.String("dir", ".", "工作区目录")
-	agentID := fs.String("agent", "", "身份 ID")
-	if _, err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	if err := requireString("task", *task); err != nil {
-		return err
-	}
-	taskID := strings.TrimSpace(*task)
-	resolvedGroup := strings.TrimSpace(*group)
-	if resolvedGroup == "" {
-		resolvedGroup = groupFromTaskID(taskID)
-	}
-	resolvedBase := strings.TrimSpace(*baseBranch)
-	if resolvedBase == "" && resolvedGroup != "" {
-		resolvedBase = "maesgate/" + resolvedGroup + "/base"
-	}
-	if *local {
-		if resolvedBase == "" {
-			return fmt.Errorf("--base-branch is required to derive the branch name")
-		}
-		branch, err := agentcli.TaskBranchName(resolvedBase, taskID)
-		if err != nil {
-			return err
-		}
-		command := exec.CommandContext(ctx, "git", "branch", "-D", branch)
-		command.Dir = strings.TrimSpace(*dir)
-		output, err := command.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("git branch -D %s: %w: %s", branch, err, strings.TrimSpace(string(output)))
-		}
-		return printJSON(e.stdout, map[string]any{"ok": true, "task": taskID, "branch": branch, "deleted": true, "local": true})
-	}
-	if err := requireString("hub", *hubAlias); err != nil {
-		return err
-	}
-	if resolvedGroup == "" {
-		return fmt.Errorf("unable to derive group from task %q; pass --group", taskID)
-	}
-	resolvedAgent, err := e.defaultAgentID(*agentID)
-	if err != nil {
-		return err
-	}
-	target, err := e.resolveTarget(strings.TrimSpace(*hubAlias), resolvedAgent, true)
-	if err != nil {
-		return err
-	}
-	result, err := e.targetJSON(ctx, target, http.MethodDelete, "/api/v1/groups/"+url.PathEscape(resolvedGroup)+"/git/branches/"+url.PathEscape(taskID), nil)
-	if err != nil {
-		return err
-	}
-	return printJSON(e.stdout, result)
+	return printJSON(e.stdout, map[string]any{"ok": true, "hub": target.Hub.Alias, "group": resolvedGroup, "task": taskID, "ref": remoteRef, "remote_url": managedURL})
 }
 
 func groupFromTaskID(taskID string) string {

@@ -149,43 +149,7 @@ func (s *Server) collectGroupSessions(ctx context.Context, group *model.Group) (
 		})
 	}
 
-	// 2. Stage 1 / Stage 2 合并任务会话（优先 merge_tasks.session_id，历史数据回退 merge_task_dispatched 事件）
-	if s.store != nil {
-		if mergeTasks, mtErr := s.store.ListMergeTasksByGroup(ctx, group.GroupID); mtErr == nil {
-			for _, mt := range mergeTasks {
-				sid := strings.TrimSpace(mt.SessionID)
-				if sid == "" {
-					sid = mergeSessionFromEvents[mt.MergeTaskID]
-				}
-				if sid == "" || seen[sid] {
-					continue
-				}
-				seen[sid] = true
-				execID := firstNonEmpty(strings.TrimSpace(mt.ExecutorID), strings.TrimSpace(group.DefaultExecutor))
-				meta, isArchived := archivedBySession[sid]
-				title := "合并任务 " + mt.MergeTaskID
-				if src, ok := taskByID[mt.SourceTaskID]; ok && strings.TrimSpace(src.Title) != "" {
-					title = "合并 " + mt.SourceTaskID + "（" + src.Title + "）"
-				}
-				items = append(items, groupSessionItem{
-					SessionID:      sid,
-					ExecutorID:     execID,
-					Kind:           "merge",
-					TaskID:         mt.SourceTaskID,
-					MergeTaskID:    mt.MergeTaskID,
-					Title:          title,
-					Status:         mt.Status,
-					Active:         isActiveMergeStatus(mt.Status),
-					ExecutorOnline: onlineExecutors[execID],
-					Archived:       isArchived,
-					ArchivedAt:     meta.at,
-					ArchiveReason:  meta.reason,
-				})
-			}
-		}
-	}
-
-	// 3. 曾因重置/改派废弃的历史会话（保留 session_id 以便按 ID 溯源）
+	// 2. 曾因重置/改派废弃的历史会话（保留 session_id 以便按 ID 溯源）
 	for _, d := range discarded {
 		if seen[d.sessionID] {
 			continue

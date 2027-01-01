@@ -166,24 +166,48 @@ func (h *harness) mustDo(method, path, token string, body any, want int) map[str
 
 func (h *harness) createGroup(groupID string) string {
 	h.t.Helper()
+	ctx := context.Background()
+	// 将测试夹具基线提交推入 Managed Git 项目裸仓，满足纯 v3 建组契约。
+	bareDir, err := h.server.mgitStore.EnsureRepo(ctx, groupID)
+	if err != nil {
+		h.t.Fatalf("EnsureRepo %s: %v", groupID, err)
+	}
+	fullBase := strings.TrimSpace(runGit(h.t, h.repo, "rev-parse", "HEAD"))
+	runGit(h.t, bareDir, "fetch", h.repo, "HEAD:refs/heads/maesgate/"+groupID+"/base")
+	h.base = fullBase
+
 	taskID := groupID + "-T01"
+	stageID := groupID + "-S01"
 	payload := map[string]any{
 		"group_id":                 groupID,
 		"repo_path":                h.repo,
-		"base_commit":              h.base,
+		"folder_name":              filepath.Base(h.repo),
+		"base_commit":              fullBase,
 		"title":                    "Test Group",
 		"default_executor":         "dsh",
 		"default_model":            "test-model",
 		"default_reasoning_effort": "medium",
-		"tasks": []map[string]any{{
-			"task_id":    taskID,
-			"title":      "One",
-			"task_dir":   ".tasks/" + groupID + "/" + taskID,
-			"depends_on": []string{},
+		"stages": []map[string]any{{
+			"stage_id":              stageID,
+			"seq":                   1,
+			"title":                 "Stage 1",
+			"stage_verify_commands": []string{"true"},
+			"tasks": []map[string]any{{
+				"task_id":       taskID,
+				"title":         "One",
+				"assignee_role": "executor",
+				"wave":          1,
+				"wave_executor": "dsh",
+			}},
 		}},
 	}
-	h.mustDo(http.MethodPost, "/api/v1/groups", h.archToken, payload, http.StatusCreated)
+	h.mustDo(http.MethodPost, "/api/v1/v3/groups", h.archToken, payload, http.StatusOK)
 	return taskID
+}
+
+func (h *harness) startGroup(groupID string) {
+	h.t.Helper()
+	h.mustDo(http.MethodPost, "/api/v1/v3/stages/"+groupID+"-S01/start", h.archToken, map[string]any{}, http.StatusOK)
 }
 
 func (h *harness) taskStatus(taskID string) model.TaskStatus {
@@ -193,28 +217,34 @@ func (h *harness) taskStatus(taskID string) model.TaskStatus {
 	return model.TaskStatus(status)
 }
 
-func (h *harness) finishTask(_ string, taskID, sessionID string) {
+func (h *harness) finishTask(groupID, taskID, sessionID string) {
 	h.t.Helper()
 	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/claim", h.execToken, map[string]any{
 		"executor":   "dsh",
 		"session_id": sessionID,
 	}, http.StatusOK)
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/submit-plan", h.execToken, map[string]any{
+	h.mustDo(http.MethodPost, "/api/v1/v3/tasks/"+taskID+"/plan", h.execToken, map[string]any{
 		"files":    []string{"README.md"},
 		"commands": []string{"true"},
 		"summary":  "update readme",
 		"rollback": "git restore README.md",
 	}, http.StatusOK)
-	appr := h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/approve-plan", h.archToken, map[string]any{
-		"reason": "ok",
+	snap := h.mustDo(http.MethodGet, "/api/v1/v3/groups/"+groupID, h.archToken, nil, http.StatusOK)
+	waves, _ := snap["waves"].([]any)
+	wid := ""
+	if len(waves) > 0 {
+		if w0, ok := waves[0].(map[string]any); ok {
+			wid, _ = w0["wave_id"].(string)
+		}
+	}
+	h.mustDo(http.MethodPost, "/api/v1/v3/waves/"+wid+"/approve-plans", h.archToken, map[string]any{
+		"session_id": sessionID,
 	}, http.StatusOK)
-	approvalID, _ := appr["approval_id"].(string)
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/start-execution", h.execToken, map[string]any{
-		"approval_id": approvalID,
+	h.mustDo(http.MethodPost, "/api/v1/v3/tasks/"+taskID+"/start-execution", h.execToken, map[string]any{
+		"session_id": sessionID,
 	}, http.StatusOK)
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/submit-verify", h.execToken, map[string]any{
-		"report_path": "delivery_report.md",
-		"summary":     "verified",
+	h.mustDo(http.MethodPost, "/api/v1/v3/tasks/"+taskID+"/verify", h.execToken, map[string]any{
+		"verified_task_head_sha": h.base,
 	}, http.StatusOK)
 }
 

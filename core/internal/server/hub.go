@@ -47,6 +47,8 @@ type hub struct {
 	groupWatchers map[string]int
 	// architectSeen 记录架构师最近一次 API/watch 交互时间（presence active，90 秒窗口）。
 	architectSeen map[string]time.Time
+	// v3Subs 维护每个大组 v3 SSE 流的事件推送通知通道（写事务后即时唤醒，消除 200ms SQLite 轮询）。
+	v3Subs map[string]map[chan struct{}]struct{}
 }
 
 func newHub() *hub {
@@ -55,6 +57,58 @@ func newHub() *hub {
 		watchers:      make(map[string]int),
 		groupWatchers: make(map[string]int),
 		architectSeen: make(map[string]time.Time),
+		v3Subs:        make(map[string]map[chan struct{}]struct{}),
+	}
+}
+
+// subscribeV3Group 订阅指定大组的 v3 持久事件实时通知，返回带 1 缓冲的通知通道与注销函数。
+func (h *hub) subscribeV3Group(groupID string) (<-chan struct{}, func()) {
+	groupID = strings.TrimSpace(groupID)
+	ch := make(chan struct{}, 1)
+	if groupID == "" {
+		return ch, func() {}
+	}
+	h.mu.Lock()
+	if h.v3Subs == nil {
+		h.v3Subs = make(map[string]map[chan struct{}]struct{})
+	}
+	set, ok := h.v3Subs[groupID]
+	if !ok {
+		set = make(map[chan struct{}]struct{})
+		h.v3Subs[groupID] = set
+	}
+	set[ch] = struct{}{}
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		if set, ok := h.v3Subs[groupID]; ok {
+			delete(set, ch)
+			if len(set) == 0 {
+				delete(h.v3Subs, groupID)
+			}
+		}
+		h.mu.Unlock()
+	}
+}
+
+// notifyV3Group 在大组写入新的 group_events 后非阻塞唤醒所有该组的 SSE 订阅者。
+func (h *hub) notifyV3Group(groupID string) {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return
+	}
+	h.mu.Lock()
+	set := h.v3Subs[groupID]
+	targets := make([]chan struct{}, 0, len(set))
+	for ch := range set {
+		targets = append(targets, ch)
+	}
+	h.mu.Unlock()
+	for _, ch := range targets {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
 	}
 }
 

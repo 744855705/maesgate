@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/daemon"
 )
 
 type cliResult struct {
@@ -77,7 +78,7 @@ func TestVersionCommandReportsCapabilities(t *testing.T) {
 			t.Fatalf("%v stdout must name maesgate-agent: %s", args, result.stdout)
 		}
 		payload := decodeJSONOutput(t, result.stdout)
-		if payload["version"] != clientVersion || payload["protocol_version"] != protocolVersion {
+		if payload["version"] != daemon.Version || payload["protocol_version"] != protocolVersion {
 			t.Fatalf("unexpected version payload: %v", payload)
 		}
 		caps, ok := payload["capabilities"].([]any)
@@ -286,7 +287,7 @@ func setupPushRepo(t *testing.T, branch string) string {
 	return repo
 }
 
-func TestGitPushInjectsBindingAndMergeHeaders(t *testing.T) {
+func TestGitPushInjectsV3Headers(t *testing.T) {
 	setupIsolatedState(t)
 	executor := registerAgent(t, "codex", "executor", "")
 	executorID, _ := executor["agent_id"].(string)
@@ -302,7 +303,7 @@ func TestGitPushInjectsBindingAndMergeHeaders(t *testing.T) {
 
 	repo := setupPushRepo(t, "maesgate/G1/task/G1-T01")
 	result := runCLI(t, "git", "push", "--hub", "local", "--agent", executorID,
-		"--task", "G1-T01", "--group", "G1", "--dir", repo)
+		"--task", "G1-T01", "--group", "G1", "--session", "sess-1", "--dir", repo)
 	if result.code == 0 {
 		t.Fatal("push against a rejecting hub must fail")
 	}
@@ -310,53 +311,20 @@ func TestGitPushInjectsBindingAndMergeHeaders(t *testing.T) {
 	if request.path != "/git/G1.git/info/refs" {
 		t.Fatalf("task push path = %q", request.path)
 	}
+	if got := request.headers.Get("X-Maesgate-V3-Mode"); got != "task" {
+		t.Fatalf("task push v3 mode header = %q", got)
+	}
 	if got := request.headers.Get("X-Maesgate-Group-Id"); got != "G1" {
 		t.Fatalf("task push group header = %q", got)
 	}
 	if got := request.headers.Get("X-Maesgate-Task-Id"); got != "G1-T01" {
 		t.Fatalf("task push task header = %q", got)
 	}
+	if got := request.headers.Get("X-Maesgate-Session-Id"); got != "sess-1" {
+		t.Fatalf("task push session header = %q", got)
+	}
 	if request.headers.Get("X-Maesgate-Merge-Task-Id") != "" || request.headers.Get("X-Maesgate-Merge-Grant") != "" {
-		t.Fatal("task push must not send merge headers")
-	}
-
-	// Merge mode: push current HEAD to the target branch with the paired
-	// one-time merge headers, without requiring --task and without leaking the
-	// grant in CLI output. Only explicitly passed group/task flags declare
-	// claim headers.
-	mergeGrant := "mg_cli-secret-grant"
-	result = runCLI(t, "git", "push", "--hub", "local", "--agent", executorID,
-		"--dir", repo, "--repo-id", "G1", "--base-branch", "maesgate/G1/base",
-		"--merge-task", "mt_1", "--merge-grant", mergeGrant)
-	if result.code == 0 {
-		t.Fatal("merge push against a rejecting hub must fail")
-	}
-	if strings.Contains(result.stdout+result.stderr, mergeGrant) {
-		t.Fatalf("merge grant leaked in CLI output: %s%s", result.stdout, result.stderr)
-	}
-	request = lastGitPushRequest(t, hub)
-	if request.path != "/git/G1.git/info/refs" {
-		t.Fatalf("merge push path = %q", request.path)
-	}
-	if got := request.headers.Get("X-Maesgate-Merge-Task-Id"); got != "mt_1" {
-		t.Fatalf("merge task header = %q", got)
-	}
-	if got := request.headers.Get("X-Maesgate-Merge-Grant"); got != mergeGrant {
-		t.Fatalf("merge grant header = %q", got)
-	}
-	if request.headers.Get("X-Maesgate-Group-Id") != "" || request.headers.Get("X-Maesgate-Task-Id") != "" {
-		t.Fatal("merge push without explicit --group/--task must not declare claim headers")
-	}
-
-	// Bad sample: half of the merge pair is rejected before contacting the hub.
-	before := gitPushRequestCount(hub)
-	result = runCLI(t, "git", "push", "--hub", "local", "--agent", executorID,
-		"--dir", repo, "--repo-id", "G1", "--merge-task", "mt_1")
-	if result.code == 0 || !strings.Contains(result.stderr+result.stdout, "must be provided together") {
-		t.Fatalf("unpaired merge flag should fail clearly: code=%d out=%s%s", result.code, result.stdout, result.stderr)
-	}
-	if after := gitPushRequestCount(hub); after != before {
-		t.Fatalf("unpaired merge flag contacted hub: %d -> %d", before, after)
+		t.Fatal("v3 push must never send legacy merge headers")
 	}
 }
 

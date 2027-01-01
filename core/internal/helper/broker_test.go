@@ -188,7 +188,7 @@ func initHelperTestRepo(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatalf("write main.go: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".tasks/\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".worktrace/\n.worktrees/\n"), 0o644); err != nil {
 		t.Fatalf("write .gitignore: %v", err)
 	}
 	run("add", ".")
@@ -349,13 +349,13 @@ func TestBrokerRunRoundTripWritesAllArtifacts(t *testing.T) {
 	if err != nil || !strings.Contains(string(resultBody), "main.go:2") {
 		t.Fatalf("result.md must contain full answer: %q err=%v", resultBody, err)
 	}
-	// git status 不得被 .tasks/ 污染。
+	// git status 不得被 .worktrace/ 或运行留痕污染。
 	statusOut, err := exec.Command("git", "-C", fx.repo, "status", "--porcelain").CombinedOutput()
 	if err != nil {
 		t.Fatalf("git status: %v\n%s", err, statusOut)
 	}
 	if strings.TrimSpace(string(statusOut)) != "" {
-		t.Fatalf(".tasks leaked into git status: %q", statusOut)
+		t.Fatalf("helper artifacts leaked into git status: %q", statusOut)
 	}
 	// 校验 SSE 载荷与最终 prompt。
 	var sse model.HelperRequestPayload
@@ -448,12 +448,14 @@ func TestBrokerRouteAndScopeValidation(t *testing.T) {
 	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{ExecutorID: "dsh", ModelID: "flash", ReasoningEffort: "high", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo})
 	requireHelperError(t, err, model.HelperErrModelUnavailable)
 
-	// 路径校验坏样本。
+	// 路径校验坏样本（纯多机允许远端路径在 Hub 本地不存在，但拒绝相对路径、.. 越权、NUL 字节以及本地非目录文件）。
+	localFile := filepath.Join(fx.repo, "main.go")
 	for _, req := range []model.HelperRunRequest{
 		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: "relative/path"},
-		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: filepath.Join(fx.repo, "does-not-exist")},
+		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo + "/../escape"},
+		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: localFile},
 		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo, WorktreePath: "relative-worktree"},
-		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo, WorktreePath: filepath.Join(fx.repo, "missing-worktree")},
+		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo, WorktreePath: localFile},
 	} {
 		_, err = fx.broker.Run(ctx, "arch", req)
 		requireHelperError(t, err, model.HelperErrInvalidPath)
@@ -691,11 +693,13 @@ func TestBrokerWorkspaceMutatedDetection(t *testing.T) {
 			t.Fatalf("workspace_mutated should be true: %+v", resp.Snapshot)
 		}
 	})
-	t.Run(".tasks changes are ignored", func(t *testing.T) {
+	t.Run(".worktrace and .worktrees changes are ignored", func(t *testing.T) {
 		fx := newBrokerFixture(t, nil)
 		done := installAutoResponder(fx, func(string, *model.HelperCallbackPayload) {
-			_ = os.MkdirAll(filepath.Join(fx.repo, ".tasks"), 0o755)
-			_ = os.WriteFile(filepath.Join(fx.repo, ".tasks", "note.txt"), []byte("ignored\n"), 0o644)
+			_ = os.MkdirAll(filepath.Join(fx.repo, ".worktrace", "dsh"), 0o755)
+			_ = os.WriteFile(filepath.Join(fx.repo, ".worktrace", "dsh", "note.txt"), []byte("ignored\n"), 0o644)
+			_ = os.MkdirAll(filepath.Join(fx.repo, ".worktrees", "G1"), 0o755)
+			_ = os.WriteFile(filepath.Join(fx.repo, ".worktrees", "G1", "wt.txt"), []byte("ignored\n"), 0o644)
 		})
 		resp, err := fx.broker.Run(context.Background(), "arch", model.HelperRunRequest{
 			ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
@@ -708,7 +712,28 @@ func TestBrokerWorkspaceMutatedDetection(t *testing.T) {
 			t.Fatalf("executor side failed: %v", err)
 		}
 		if resp.Snapshot == nil || resp.Snapshot.WorkspaceMutated {
-			t.Fatalf("changes under .tasks must be ignored: %+v", resp.Snapshot)
+			t.Fatalf("changes under .worktrace/.worktrees must be ignored: %+v", resp.Snapshot)
+		}
+	})
+	t.Run("remote non-local repo_path accepted and trusts executor mutation flag", func(t *testing.T) {
+		fx := newBrokerFixture(t, func(o *Options) {
+			o.Artifacts = NewArtifactWriterAt(t.TempDir())
+		})
+		done := installAutoResponder(fx, func(_ string, payload *model.HelperCallbackPayload) {
+			payload.WorkspaceMutated = true
+		})
+		resp, err := fx.broker.Run(context.Background(), "arch", model.HelperRunRequest{
+			ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
+			Kind: model.HelperKindInspect, Prompt: "inspect remote", RepoPath: "/remote-executor-only/workspace/demo",
+		})
+		if err != nil {
+			t.Fatalf("remote non-local path must be accepted in multi-node mode: %v", err)
+		}
+		if err := waitErr(t, done, "callback"); err != nil {
+			t.Fatalf("executor side failed: %v", err)
+		}
+		if resp.Snapshot == nil || !resp.Snapshot.WorkspaceMutated {
+			t.Fatalf("expected workspace_mutated=true from remote executor callback: %+v", resp.Snapshot)
 		}
 	})
 }

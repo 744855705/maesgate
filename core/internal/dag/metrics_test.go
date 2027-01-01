@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"github.com/744855705/maesgate/core/internal/dag"
+	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/model"
 )
 
-func completeSingleTask(t *testing.T, eng *dag.Engine, taskID, sessionID, commit string) {
+func completeSingleTask(t *testing.T, store *db.Store, eng *dag.Engine, taskID, sessionID, commit string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, _, err := eng.ClaimTask(ctx, taskID, "exec", sessionID); err != nil {
@@ -27,11 +28,20 @@ func completeSingleTask(t *testing.T, eng *dag.Engine, taskID, sessionID, commit
 	if _, _, err := eng.StartExecution(ctx, taskID, ap.ApprovalID); err != nil {
 		t.Fatalf("StartExecution %s: %v", taskID, err)
 	}
-	if _, _, err := eng.SubmitVerify(ctx, taskID, "delivery_report.md", "done"); err != nil {
+	if _, _, err := eng.SubmitVerify(ctx, taskID, "verified", "done"); err != nil {
 		t.Fatalf("SubmitVerify %s: %v", taskID, err)
 	}
-	if _, _, _, _, err := eng.CompleteTask(ctx, taskID, commit); err != nil {
-		t.Fatalf("CompleteTask %s: %v", taskID, err)
+	taskRow, err := eng.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatalf("GetTask %s: %v", taskID, err)
+	}
+	if _, err := store.DB().ExecContext(ctx,
+		`INSERT INTO events(group_id, task_id, event_type, payload_json, actor_role, created_at) VALUES(?, ?, 'task_done', '{}', 'architect', ?)`,
+		taskRow.GroupID, taskID, model.Now()); err != nil {
+		t.Fatalf("insert task_done event %s: %v", taskID, err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `UPDATE tasks SET status = ?, merge_commit = ? WHERE task_id = ?`, string(model.StatusDone), commit, taskID); err != nil {
+		t.Fatalf("mark task done %s: %v", taskID, err)
 	}
 }
 
@@ -151,7 +161,7 @@ func TestComputeGroupMetricsStagesUsageBudgetAndNudges(t *testing.T) {
 	if _, err := eng.StartGroup(ctx, "G023"); err != nil {
 		t.Fatalf("StartGroup: %v", err)
 	}
-	completeSingleTask(t, eng, "G023-T01", "sess-1", "c0ffee1")
+	completeSingleTask(t, store, eng, "G023-T01", "sess-1", "c0ffee1")
 	if _, err := eng.RecordTaskUsage(ctx, "G023-T01", model.TaskUsage{InputTokens: 10, OutputTokens: 6, CachedInputTokens: 2}, "add"); err != nil {
 		t.Fatalf("RecordTaskUsage: %v", err)
 	}

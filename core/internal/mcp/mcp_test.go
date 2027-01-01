@@ -70,39 +70,52 @@ func toolsOf(t *testing.T, responses []map[string]any) map[string]bool {
 	return nil
 }
 
-// TestExecutorRoleNeverExposesPrivilegedTools 是反作弊红线：执行器不得看到任何审批工具。
+// TestExecutorRoleNeverExposesPrivilegedTools 是反作弊红线：执行器不得看到任何审批工具或旧版 v2 工具。
 func TestExecutorRoleNeverExposesPrivilegedTools(t *testing.T) {
 	responses := execute(t, RoleExecutor,
 		map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}},
 		map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}},
 	)
 	names := toolsOf(t, responses)
-	for _, forbidden := range []string{"approve_plan", "reject_plan", "approve_delivery", "request_rework", "resolve_escalation", "create_group", "recover"} {
+	for _, forbidden := range []string{
+		"approve_plan", "reject_plan", "approve_delivery", "request_rework", "resolve_escalation",
+		"create_group", "start_group", "recover",
+		"v3_approve_plan", "v3_reject_plan", "v3_request_rework", "v3_approve_wave",
+		"v3_create_group", "v3_workspace_continue",
+	} {
 		if names[forbidden] {
-			t.Fatalf("executor role leaked privileged tool %q: %v", forbidden, names)
+			t.Fatalf("executor role leaked privileged/legacy tool %q: %v", forbidden, names)
 		}
 	}
-	for _, expected := range []string{"start_group", "list_tasks", "get_task", "claim_task", "submit_plan", "start_execution", "submit_verify"} {
+	for _, expected := range []string{
+		"list_tasks", "get_task", "v3_claim_task", "v3_submit_plan",
+		"v3_start_execution", "v3_submit_verify", "v3_ask",
+	} {
 		if !names[expected] {
 			t.Fatalf("executor role missing tool %q: %v", expected, names)
 		}
 	}
 }
 
-// TestArchitectRoleExposesApprovalTools 保证 Architect 侧工具齐全。
+// TestArchitectRoleExposesApprovalTools 保证 Architect 侧纯 v3 工具齐全且零旧版 v2 残留。
 func TestArchitectRoleExposesApprovalTools(t *testing.T) {
 	responses := execute(t, RoleArchitect,
 		map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": map[string]any{}},
 	)
 	names := toolsOf(t, responses)
 	expected := []string{
-		"create_group", "start_group", "list_groups", "list_tasks", "get_task",
-		"approve_plan", "reject_plan", "request_rework", "approve_delivery",
-		"resolve_escalation", "recover",
+		"v3_create_group", "v3_start_stage", "list_groups", "list_tasks", "get_task",
+		"v3_approve_plan", "v3_reject_plan", "v3_request_rework", "v3_approve_wave",
+		"v3_resolve_escalation", "recover",
 	}
 	for _, name := range expected {
 		if !names[name] {
 			t.Fatalf("architect role missing tool %q: %v", name, names)
+		}
+	}
+	for _, removed := range []string{"create_group", "start_group", "approve_delivery", "dispatch_tasks", "get_task_report"} {
+		if names[removed] {
+			t.Fatalf("legacy v2 tool %q must be removed from MCP surface", removed)
 		}
 	}
 }

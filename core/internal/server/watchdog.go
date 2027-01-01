@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/config"
-	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/model"
 	"github.com/744855705/maesgate/core/internal/notify"
 )
@@ -149,10 +148,9 @@ func (s *Server) restartWatchdog() {
 	s.startWatchdogLocked()
 }
 
-// runWatchdogSweep 巡检一轮活跃任务运行态与待派发合并任务。
+// runWatchdogSweep 巡检一轮活跃任务运行态。
 func (s *Server) runWatchdogSweep(ctx context.Context) {
 	now := time.Now().UTC()
-	s.reconcileQueuedMergeTasks(ctx, now)
 	states, err := s.store.ListActiveRuntimeStates(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -166,145 +164,6 @@ func (s *Server) runWatchdogSweep(ctx context.Context) {
 		}
 		s.checkWatchdogState(ctx, &states[i], now)
 	}
-}
-
-const (
-	mergeQueuedRedispatchAfter = 10 * time.Second
-	mergeQueuedTimeout         = 2 * time.Minute
-	mergeActiveTimeout         = 15 * time.Minute
-)
-
-// parseMergeTaskTime 解析合并任务时间戳（兼容 TimeFormat 与 RFC3339）。
-func parseMergeTaskTime(stamp string) (time.Time, bool) {
-	trimmed := strings.TrimSpace(stamp)
-	if trimmed == "" {
-		return time.Time{}, false
-	}
-	if t, err := time.Parse(model.TimeFormat, trimmed); err == nil {
-		return t, true
-	}
-	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
-}
-
-// reconcileQueuedMergeTasks 巡检合并任务中间态：
-//   - queued 超过 10s 按 UpdatedAt 节流重投（不每 5s tick 盲清租约），超过 2m 置 failed 并回退源任务；
-//   - dispatched/pushing 超过 15m 卡死则置 failed 并回退源任务。
-func (s *Server) reconcileQueuedMergeTasks(ctx context.Context, now time.Time) {
-	if s.store == nil || s.engine == nil {
-		return
-	}
-	groups, err := s.engine.ListGroups(ctx, "")
-	if err != nil {
-		return
-	}
-	for i := range groups {
-		if ctx.Err() != nil {
-			return
-		}
-		group := groups[i]
-		mergeTasks, err := s.store.ListMergeTasksByGroup(ctx, group.GroupID)
-		if err != nil {
-			continue
-		}
-		for _, mt := range mergeTasks {
-			switch mt.Status {
-			case "queued":
-				s.reconcileQueuedMergeTask(ctx, &group, mt, now)
-			case "dispatched", "pushing":
-				s.reconcileActiveMergeTaskTimeout(ctx, mt, now)
-			}
-		}
-	}
-}
-
-// reconcileQueuedMergeTask 处理单个 queued 合并任务的节流重投与 2m 超时。
-func (s *Server) reconcileQueuedMergeTask(ctx context.Context, group *model.Group, mt db.MergeTask, now time.Time) {
-	createdAt, ok := parseMergeTaskTime(mt.CreatedAt)
-	if !ok {
-		return
-	}
-	age := now.Sub(createdAt)
-	if age < mergeQueuedRedispatchAfter {
-		return
-	}
-	if age >= mergeQueuedTimeout {
-		reason := fmt.Sprintf("合并任务 %s 超过 %s 未被执行器 %s 认领，已自动退出等待（可重新点击合并）",
-			mt.MergeTaskID, mergeQueuedTimeout, firstNonEmpty(mt.ExecutorID, "(未指定)"))
-		if s.failStaleMergeTask(ctx, mt, "queued", reason, now) {
-			s.revertMergingTask(ctx, mt.SourceTaskID, reason)
-		}
-		return
-	}
-	// 仅对处于 pending_merge 等待人工合入的任务组重投；已完成/冻结/放弃/进行中的组不再重投合并会话。
-	if group == nil || group.Status != model.GroupPendingMerge {
-		return
-	}
-	lastAction, ok := parseMergeTaskTime(mt.UpdatedAt)
-	if !ok {
-		lastAction = createdAt
-	}
-	if now.Sub(lastAction) < mergeQueuedRedispatchAfter {
-		return
-	}
-	// 10s 节流：仅在实际重投时刷新 updated_at 与租约，避免每个 tick 盲清租约重复开窗。
-	res, err := s.store.DB().ExecContext(ctx,
-		`UPDATE merge_tasks SET updated_at = ? WHERE merge_task_id = ? AND status = 'queued'`,
-		model.FormatTime(now), mt.MergeTaskID)
-	if err != nil {
-		return
-	}
-	if rows, _ := res.RowsAffected(); rows == 0 {
-		return
-	}
-	if s.leases != nil {
-		s.leases.release(mt.MergeTaskID)
-	}
-	repoID := managedRepoID(mt.ProjectID, mt.GroupID)
-	branches := s.collectGroupMergeBranches(ctx, group.GroupID, repoID, nil)
-	s.launchMergeTask(ctx, group, nil, mt, branches)
-}
-
-// reconcileActiveMergeTaskTimeout 处理 dispatched/pushing 卡死超限的合并任务并回退源任务。
-func (s *Server) reconcileActiveMergeTaskTimeout(ctx context.Context, mt db.MergeTask, now time.Time) {
-	updatedAt, ok := parseMergeTaskTime(mt.UpdatedAt)
-	if !ok {
-		updatedAt, ok = parseMergeTaskTime(mt.CreatedAt)
-	}
-	if !ok || now.Sub(updatedAt) < mergeActiveTimeout {
-		return
-	}
-	reason := fmt.Sprintf("合并任务 %s 停留在 %s 超过 %s 未完成，已自动失败并回退源任务", mt.MergeTaskID, mt.Status, mergeActiveTimeout)
-	if s.failStaleMergeTask(ctx, mt, mt.Status, reason, now) {
-		s.revertMergingTask(ctx, mt.SourceTaskID, reason)
-	}
-}
-
-// failStaleMergeTask 以状态条件更新原子收口过期合并任务，避免覆盖并发完成的回报。
-func (s *Server) failStaleMergeTask(ctx context.Context, mt db.MergeTask, expectedStatus, reason string, now time.Time) bool {
-	res, err := s.store.DB().ExecContext(ctx,
-		`UPDATE merge_tasks SET status = 'failed', merge_commit = '', conflict_files_json = '[]', error = ?, merge_grant_hash = '', updated_at = ?
-		 WHERE merge_task_id = ? AND status = ?`,
-		reason, model.FormatTime(now), mt.MergeTaskID, expectedStatus)
-	if err != nil {
-		return false
-	}
-	if rows, _ := res.RowsAffected(); rows != 1 {
-		return false
-	}
-	if s.leases != nil {
-		s.leases.release(mt.MergeTaskID)
-	}
-	_ = s.appendClusterEvent(ctx, mt.GroupID, mt.SourceTaskID, "merge_task_failed", map[string]any{
-		"merge_task_id": mt.MergeTaskID,
-		"executor_id":   mt.ExecutorID,
-		"status":        expectedStatus,
-		"error":         reason,
-	}, "system")
-	s.publishNewEvents(ctx)
-	return true
 }
 
 // watchdogTaskStatusEligible 判断任务是否处于执行端负责推进的状态。
@@ -468,22 +327,22 @@ func laterTime(a, b time.Time) time.Time {
 	return a
 }
 
-// autoNudgeMessage 按任务当前状态生成精准催动语（手动 nudge 留空时复用同一模板）。
+// autoNudgeMessage 按任务当前状态生成精准催动语（全部统一收口至 maesgate-agent CLI）。
 func autoNudgeMessage(task *model.Task) string {
 	if task == nil {
 		return ""
 	}
 	switch task.Status {
 	case model.StatusReady:
-		return fmt.Sprintf("检测到会话已停止但尚未认领任务。请立即执行 `maesgate claim %s`，完成只读规划后调用 `maesgate submit-plan` 送审。", task.TaskID)
+		return fmt.Sprintf("检测到会话已停止但尚未认领任务。请执行 `maesgate-agent task claim %s`，完成只读规划后调用 `maesgate-agent task submit-plan %s` 送审。", task.TaskID, task.TaskID)
 	case model.StatusPlanning, model.StatusPlanRejected:
-		return fmt.Sprintf("检测到会话已停止且尚未提交施工计划。常规范围内决策请按稳妥默认写入方案，立即调用 `maesgate submit-plan %s ...` 并后台挂 `maesgate watch`。", task.TaskID)
+		return fmt.Sprintf("检测到会话已停止且尚未提交施工计划。请将常规范围内决策写入方案并调用 `maesgate-agent task submit-plan %s ...` 送审，提交后静默等待审批。", task.TaskID)
 	case model.StatusApproved:
-		return fmt.Sprintf("已获一次性授权 `approval_id=%s` 但会话未继续。请立即执行 `maesgate start-execution %s --approval-id %s` 开始施工。", task.ApprovalID, task.TaskID, task.ApprovalID)
+		return fmt.Sprintf("已获一次性审批凭据 `approval_id=%s` 但会话未继续。请执行 `maesgate-agent task start-execution %s --approval-id %s` 在隔离 worktree 施工。", task.ApprovalID, task.TaskID, task.ApprovalID)
 	case model.StatusInProgress, model.StatusRework:
-		return fmt.Sprintf("检测到会话已停止但尚未交验。若在授权范围内已完成，请更新主仓 `delivery_report.md` 并调用 `maesgate submit-verify %s`；若遇到真实规格阻塞，请调用 `maesgate ask` 向架构师提问。", task.TaskID)
+		return fmt.Sprintf("检测到会话已停止但尚未交验。若在授权范围内已完成，请执行 `maesgate-agent task submit-verify %s` 通过本地门禁并推送；若遇真实规格阻塞，请调用 `maesgate-agent task ask %s` 向架构师提问。", task.TaskID, task.TaskID)
 	}
-	return fmt.Sprintf("检测到任务 %s（状态 %s）会话已停止，请执行 `maesgate watch %s` 查看裁决并继续推进。", task.TaskID, task.Status, task.TaskID)
+	return fmt.Sprintf("检测到任务 %s（状态 %s）会话已停止，请通过 `maesgate-agent task task-info %s` 查看最新状态并继续推进。", task.TaskID, task.Status, task.TaskID)
 }
 
 // firstNonEmptyText 返回第一个非空字符串（本文件内部辅助）。

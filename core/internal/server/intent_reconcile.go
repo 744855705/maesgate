@@ -134,8 +134,9 @@ type GitIntentParams struct {
 	ExpectedNewSHA string `json:"expected_new_sha"` // 预期新 SHA；删除语义可传空或全零
 	TargetState    string `json:"target_state"`     // 大组状态字符串或结构化 JSON（group_status/stage_status/wave_status/task_status）
 	EventType      string `json:"event_type"`       // 持久 group_events 事件类型
-	PayloadJSON    string `json:"payload_json"`     // 事件负载 JSON（自动附带 repo_id 与 op_id）
-	Nonce          string `json:"nonce"`            // 预留 nonce
+	PayloadJSON    string   `json:"payload_json"`     // 事件负载 JSON（自动附带 repo_id 与 op_id）
+	Nonce          string   `json:"nonce"`            // 预留 nonce
+	CleanupNodeIDs []string `json:"cleanup_node_ids"` // 若意图将大组推进到 merged，在同 SQLite 事务内原子入队签名清理作业
 
 	// CAS 自定义 Git CAS 闭包；非 nil 时优先于内置 Kind 分支执行。若返回错误，意图安全标记 aborted。
 	CAS func(ctx context.Context) error `json:"-"`
@@ -383,6 +384,15 @@ func (s *Server) ExecuteGitIntent(ctx context.Context, params GitIntentParams) (
 		if err != nil {
 			return nil, err
 		}
+		if len(params.CleanupNodeIDs) > 0 {
+			var pm map[string]any
+			if json.Unmarshal([]byte(payload), &pm) == nil && pm != nil {
+				pm["cleanup_node_ids"] = params.CleanupNodeIDs
+				if b, merr := json.Marshal(pm); merr == nil {
+					payload = string(b)
+				}
+			}
+		}
 		eventType := strings.TrimSpace(params.EventType)
 		if eventType == "" {
 			eventType = defaultIntentEventType
@@ -553,6 +563,35 @@ func (s *Server) commitOpIntentTx(ctx context.Context, tx *sql.Tx, opID string) 
 		return err
 	}
 
+	// 若本次意图将大组推进至 merged 且携带 cleanup_node_ids，在同一 SQLite 事务内原子入队签名清理作业
+	// （正常提交与崩溃重启前滚共享此路径，绝不因双事务崩溃漏清树）。
+	if it.Kind == IntentKindCreateMergedRef {
+		if nodeIDs := intentCleanupNodeIDs(it.PayloadJSON); len(nodeIDs) > 0 {
+			key, kerr := s.CleanupSigningKey()
+			if kerr != nil {
+				return fmt.Errorf("server: cleanup signing key for %s: %w", it.GroupID, kerr)
+			}
+			jobs := make([]model.CleanupJob, 0, len(nodeIDs))
+			for _, id := range nodeIDs {
+				id = strings.TrimSpace(id)
+				if id == "" {
+					continue
+				}
+				jobs = append(jobs, model.CleanupJob{
+					GroupID:   it.GroupID,
+					NodeID:    id,
+					Signature: SignCleanupJobSignature(key, it.GroupID, id),
+					Status:    model.CleanupJobPending,
+				})
+			}
+			if len(jobs) > 0 {
+				if err := s.store.EnqueueCleanupJobsTx(ctx, tx, jobs); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
 	eventType := strings.TrimSpace(it.EventType)
 	if eventType == "" {
 		eventType = defaultIntentEventType
@@ -593,6 +632,31 @@ func (s *Server) commitOpIntentTx(ctx context.Context, tx *sql.Tx, opID string) 
 		return fmt.Errorf("server: op_intent %s status changed concurrently during commit", opID)
 	}
 	return nil
+}
+
+func intentCleanupNodeIDs(payloadJSON string) []string {
+	if strings.TrimSpace(payloadJSON) == "" {
+		return nil
+	}
+	var pm map[string]any
+	if err := json.Unmarshal([]byte(payloadJSON), &pm); err != nil || pm == nil {
+		return nil
+	}
+	raw, ok := pm["cleanup_node_ids"]
+	if !ok || raw == nil {
+		return nil
+	}
+	arr, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------

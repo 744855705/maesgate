@@ -241,9 +241,9 @@ func TestResolveEscalationRetryClearsFailureFingerprint(t *testing.T) {
 	if escalated.Status != model.StatusEscalated {
 		t.Fatalf("same fingerprint must escalate on second hit, got %s", escalated.Status)
 	}
-	retried, _, err := eng.ResolveEscalation(ctx, "G001-T01", model.EscalationRetry, "retry")
+	retried, _, err := eng.ResetTaskForRerun(ctx, "G001-T01", "retry", false)
 	if err != nil {
-		t.Fatalf("ResolveEscalation retry: %v", err)
+		t.Fatalf("ResetTaskForRerun: %v", err)
 	}
 	if retried.SameFailureStreak != 0 || retried.LastFailureFingerprint != "" {
 		t.Fatalf("retry must clear fingerprint state, got streak=%d fp=%q", retried.SameFailureStreak, retried.LastFailureFingerprint)

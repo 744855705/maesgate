@@ -181,7 +181,7 @@ func v3pArchitectRecoveryPrompt(gid, stageID, pendingSummary string, sinceSeq in
 	if strings.TrimSpace(stageID) == "" {
 		stageID = "-"
 	}
-	return fmt.Sprintf("[MaesGate 架构师离线召回] 任务组 %s，当前阶段 %s。\n待办摘要：%s\n持久游标 since_seq=%d。\n请执行：maesgate-agent task watch --group %s --since-seq %d --once", gid, stageID, pendingSummary, sinceSeq, gid, sinceSeq)
+	return fmt.Sprintf("[MaesGate 架构师离线召回] 任务组 %s，当前阶段 %s。\n待办摘要：%s\n持久游标 since_seq=%d。\n请执行：maesgate-agent task watch --group %s --since-seq %d --coalesce 10 --reconnect-grace 300 --once", gid, stageID, pendingSummary, sinceSeq, gid, sinceSeq)
 }
 
 // v3pExecutorRecoveryPrompt 生成 0 Token 确定性执行器上线/续跑提示词。

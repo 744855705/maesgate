@@ -45,19 +45,6 @@ func (s *Server) handlePostSessionState(w http.ResponseWriter, r *http.Request) 
 	state, err := s.engine.UpdateRuntimeState(ctx, taskID, req.SessionID, status,
 		req.PendingInput, req.LastAssistantExcerpt, req.LastError)
 	if err != nil {
-		if errors.Is(err, model.ErrNotFound) && strings.HasPrefix(taskID, "mt_") && s.store != nil {
-			if mergeTask, mErr := s.store.GetMergeTask(ctx, taskID); mErr == nil && mergeTask.MergeTaskID != "" {
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true,
-					"state": map[string]any{
-						"task_id":        taskID,
-						"session_id":     req.SessionID,
-						"runtime_status": status,
-					},
-				})
-				return
-			}
-		}
 		s.writeErr(w, err)
 		return
 	}
@@ -210,16 +197,10 @@ func (s *Server) handleCreateQuestion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publishNewEvents(ctx)
-	reportPath, syncErr := s.syncTaskReportQuestions(ctx, taskID)
-	if syncErr != nil {
-		s.logger.Printf("sync qa report for %s: %v", taskID, syncErr)
-	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"ok":          true,
-		"question":    question,
-		"seq":         seq,
-		"report_path": reportPath,
-		"warnings":    warningsOf(syncErr),
+		"ok":       true,
+		"question": question,
+		"seq":      seq,
 	})
 }
 
@@ -299,16 +280,10 @@ func (s *Server) handleAnswerQuestion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publishNewEvents(ctx)
-	reportPath, syncErr := s.syncTaskReportQuestions(ctx, taskID)
-	if syncErr != nil {
-		s.logger.Printf("sync qa report for %s: %v", taskID, syncErr)
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"question":    updated,
-		"seq":         seq,
-		"report_path": reportPath,
-		"warnings":    warningsOf(syncErr),
+		"ok":       true,
+		"question": updated,
+		"seq":      seq,
 	})
 }
 

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/agentcli"
+	"github.com/744855705/maesgate/core/internal/daemon"
 )
 
 // LoopbackHost is the only network address the settings page may bind to.
@@ -54,7 +56,7 @@ func New(store *agentcli.Store) (*Server, error) {
 		store:       store,
 		client:      &http.Client{},
 		mux:         http.NewServeMux(),
-		version:     "2.0.1",
+		version:     daemon.Version,
 		connections: make(map[string]*connectionState),
 	}
 	s.registerRoutes()
@@ -68,8 +70,54 @@ func (s *Server) SetVersion(version string) {
 	}
 }
 
-// Handler returns the settings page handler for embedding in tests or hosts.
-func (s *Server) Handler() http.Handler { return s.mux }
+// Handler returns the settings page handler wrapped with same-origin CSRF protection.
+func (s *Server) Handler() http.Handler { return s.sameOriginGuard(s.mux) }
+
+// sameOriginGuard blocks cross-origin browser CSRF against the loopback settings API.
+func (s *Server) sameOriginGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			writeError(w, http.StatusForbidden, "csrf_rejected", "cross-site request blocked by Sec-Fetch-Site")
+			return
+		}
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			if !isLoopbackOrigin(origin) {
+				writeError(w, http.StatusForbidden, "csrf_rejected", "cross-origin request blocked")
+				return
+			}
+		}
+		ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+		if r.ContentLength > 0 || ct != "" {
+			mediaType, _, err := mime.ParseMediaType(ct)
+			if err != nil || !strings.EqualFold(mediaType, "application/json") {
+				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "mutating requests with body require Content-Type: application/json")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isLoopbackOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
@@ -128,7 +176,7 @@ func (s *Server) Serve(ctx context.Context, port int) (string, error) {
 		return "", err
 	}
 	httpServer := &http.Server{
-		Handler:           s.mux,
+		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

@@ -97,9 +97,8 @@ func TestLauncherEventsExecutorIdentityBinding(t *testing.T) {
 // TestClaimAndSessionBoundEnforceExecutorBinding 覆盖 P1-3：claim/session-bound 身份绑定与已关闭 mt_* 拒绝。
 func TestClaimAndSessionBoundEnforceExecutorBinding(t *testing.T) {
 	h := newHarness(t)
-	ctx := context.Background()
 	taskID := h.createGroup("G-BIND-1")
-	h.mustDo(http.MethodPost, "/api/v1/groups/G-BIND-1/start", h.archToken, nil, http.StatusOK)
+	h.startGroup("G-BIND-1")
 	otherExec := makeTestNodeToken(t, h, "node-bind-other", RoleExecutor, "other-exec")
 
 	code, body := h.do(http.MethodPost, "/api/v1/tasks/"+taskID+"/claim", otherExec, map[string]any{
@@ -132,56 +131,6 @@ func TestClaimAndSessionBoundEnforceExecutorBinding(t *testing.T) {
 	})
 	if code != http.StatusOK {
 		t.Fatalf("own executor session-bound = %d %v, want 200", code, body)
-	}
-
-	mtQueued := db.MergeTask{
-		MergeTaskID:      "mt_bind_queued",
-		SourceTaskID:     taskID,
-		GroupID:          "G-BIND-1",
-		SourceTaskBranch: "maesgate/G-BIND-1/task/" + taskID,
-		TargetBaseBranch: "maesgate/G-BIND-1/base",
-		TaskBaseCommit:   h.base,
-		ExecutorID:       "dsh",
-		Status:           "queued",
-	}
-	if err := h.server.store.CreateMergeTask(ctx, mtQueued); err != nil {
-		t.Fatalf("seed queued merge task: %v", err)
-	}
-	code, body = h.do(http.MethodPost, "/api/v1/tasks/mt_bind_queued/session-bound", otherExec, map[string]any{
-		"session_id": "sess-cross",
-	})
-	if code != http.StatusForbidden {
-		t.Fatalf("cross-executor merge session-bound = %d %v, want 403", code, body)
-	}
-	code, body = h.do(http.MethodPost, "/api/v1/tasks/mt_bind_queued/session-bound", h.execToken, map[string]any{
-		"session_id": "sess-mt",
-	})
-	if code != http.StatusOK {
-		t.Fatalf("own executor merge session-bound = %d %v, want 200", code, body)
-	}
-	mtAfter, err := h.server.store.GetMergeTask(ctx, "mt_bind_queued")
-	if err != nil || mtAfter.Status != "dispatched" {
-		t.Fatalf("merge task after session-bound = %+v err=%v, want dispatched", mtAfter, err)
-	}
-
-	mtClosed := db.MergeTask{
-		MergeTaskID:      "mt_bind_closed",
-		SourceTaskID:     taskID,
-		GroupID:          "G-BIND-1",
-		SourceTaskBranch: "maesgate/G-BIND-1/task/" + taskID,
-		TargetBaseBranch: "maesgate/G-BIND-1/base",
-		TaskBaseCommit:   h.base,
-		ExecutorID:       "dsh",
-		Status:           "merged",
-	}
-	if err := h.server.store.CreateMergeTask(ctx, mtClosed); err != nil {
-		t.Fatalf("seed closed merge task: %v", err)
-	}
-	code, body = h.do(http.MethodPost, "/api/v1/tasks/mt_bind_closed/session-bound", h.execToken, map[string]any{
-		"session_id": "sess-closed",
-	})
-	if code != http.StatusConflict || helperErrCode(body) != "merge_task_closed" {
-		t.Fatalf("closed merge session-bound = %d %v, want 409 merge_task_closed", code, body)
 	}
 }
 

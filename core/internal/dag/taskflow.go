@@ -133,6 +133,14 @@ func (e *Engine) BindSession(ctx context.Context, taskID, sessionID string) erro
 	})
 }
 
+func canSubmitPlan(status model.TaskStatus) bool {
+	switch status {
+	case model.StatusPlanning, model.StatusPlanRejected, model.StatusPendingApproval, model.StatusInProgress, model.StatusRework:
+		return true
+	}
+	return false
+}
+
 // SubmitPlan 提交施工计划（第一道闸门）：plan_rev++ 并生成一条 pending 审批单。
 //
 // 允许 in_progress 补申：执行中拆细补跑构建/测试属于合理增量授权，不是越权。
@@ -515,4 +523,39 @@ func (e *Engine) RecordProgress(ctx context.Context, taskID, message, actorRole 
 		return 0, err
 	}
 	return seq, nil
+}
+
+// CancelTask 终止任务；下游 blocked 任务保持 blocked（不因上游终止而放行）。
+func (e *Engine) CancelTask(ctx context.Context, taskID, reason string) (*model.Task, int64, error) {
+	var (
+		task *model.Task
+		seq  int64
+	)
+	err := e.mutate(ctx, func(tx *sql.Tx) error {
+		t, err := getTaskTx(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if t.Status == model.StatusDone || t.Status == model.StatusCancelled {
+			return fmt.Errorf("%w: task %s is already terminal (%s)", model.ErrInvalidTransition, taskID, t.Status)
+		}
+		t.Status = model.StatusCancelled
+		t.EscalationReason = strings.TrimSpace(reason)
+		s, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventTaskCancelled, eventPayload(
+			"reason", strings.TrimSpace(reason),
+		), "architect")
+		if err != nil {
+			return err
+		}
+		t.LastSeq = s
+		if err := touchTask(ctx, tx, t); err != nil {
+			return err
+		}
+		task, seq = t, s
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return task, seq, nil
 }

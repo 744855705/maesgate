@@ -47,33 +47,6 @@ func TestClusterAuthTablesAndCRUD(t *testing.T) {
 	if err != nil || len(wsList) != 1 || !wsList[0].IsGitRepo {
 		t.Fatalf("ListNodeWorkspaces = (%+v, %v)", wsList, err)
 	}
-
-	// Merge tasks
-	if err := store.CreateMergeTask(ctx, MergeTask{
-		MergeTaskID: "mt1", SourceTaskID: "T1", GroupID: "G1",
-		SourceTaskBranch: "maesgate/G1/task/T1", TargetBaseBranch: "main", TaskBaseCommit: "abc1234",
-		ExecutorID: "n1",
-	}); err != nil {
-		t.Fatalf("CreateMergeTask: %v", err)
-	}
-	if err := store.UpdateMergeTaskGrantHash(ctx, "mt1", "ghash"); err != nil {
-		t.Fatalf("UpdateMergeTaskGrantHash: %v", err)
-	}
-	ok, err := store.ConsumeMergeTaskGrantHash(ctx, "mt1", "ghash")
-	if err != nil || !ok {
-		t.Fatalf("first ConsumeMergeTaskGrantHash = (%v, %v)", ok, err)
-	}
-	ok2, err := store.ConsumeMergeTaskGrantHash(ctx, "mt1", "ghash")
-	if err != nil || ok2 {
-		t.Fatalf("second ConsumeMergeTaskGrantHash = (%v, %v), want false", ok2, err)
-	}
-	if err := store.UpdateMergeTaskResult(ctx, "mt1", "merged", "def5678", "[]", ""); err != nil {
-		t.Fatalf("UpdateMergeTaskResult: %v", err)
-	}
-	mt, err := store.GetMergeTask(ctx, "mt1")
-	if err != nil || mt.Status != "merged" || mt.MergeCommit != "def5678" {
-		t.Fatalf("GetMergeTask = (%+v, %v)", mt, err)
-	}
 }
 
 func TestCreateAdminAuthIfAbsentAndAgentNodeIdentityFrozen(t *testing.T) {

@@ -79,7 +79,7 @@ func TestAdminKeySessionAndNoPlaintextInDB(t *testing.T) {
 
 func TestNodeTokenApproveRotateRevokeAndPairingConcurrency(t *testing.T) {
 	ctx := context.Background()
-	svc, store, dbPath := openTestService(t)
+	svc, _, dbPath := openTestService(t)
 
 	node, pending, err := svc.RegisterNodeHello(ctx, db.AgentNode{
 		NodeID: "exec-1", Role: "executor", HostApp: "dsh", Hostname: "host1",
@@ -138,39 +138,13 @@ func TestNodeTokenApproveRotateRevokeAndPairingConcurrency(t *testing.T) {
 		t.Fatalf("expected exactly 1 concurrent pairing code win, got %d", wins.Load())
 	}
 
-	// Merge grant concurrent single-use
-	if err := store.CreateMergeTask(ctx, db.MergeTask{
-		MergeTaskID: "mt-race", SourceTaskID: "T1", GroupID: "G1",
-		SourceTaskBranch: "maesgate/G1/task/T1", TargetBaseBranch: "main", TaskBaseCommit: "abc",
-	}); err != nil {
-		t.Fatalf("CreateMergeTask: %v", err)
-	}
-	grant, err := svc.IssueMergeGrant(ctx, "mt-race")
-	if err != nil || !strings.HasPrefix(grant, mergeGrantPrefix) {
-		t.Fatalf("IssueMergeGrant = (%q, %v)", grant, err)
-	}
-	var grantWins atomic.Int32
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if ok, err := svc.ConsumeMergeGrant(ctx, "mt-race", grant); err == nil && ok {
-				grantWins.Add(1)
-			}
-		}()
-	}
-	wg.Wait()
-	if grantWins.Load() != 1 {
-		t.Fatalf("expected exactly 1 merge grant consumption, got %d", grantWins.Load())
-	}
-
 	// Verify no plaintext secrets in DB
 	rawDB, err := os.ReadFile(dbPath)
 	if err != nil {
 		t.Fatalf("ReadFile db: %v", err)
 	}
 	for name, secret := range map[string]string{
-		"tok1": tok1, "tok2": tok2, "code": code, "grant": grant,
+		"tok1": tok1, "tok2": tok2, "code": code,
 	} {
 		if strings.Contains(string(rawDB), secret) {
 			t.Fatalf("plaintext %s leaked into SQLite database", name)

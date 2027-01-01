@@ -327,11 +327,3 @@ func (s *Server) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 }
-
-// handleFinishGroup 在 2.0 分布式架构下不再由服务端直接操作本机 Git 仓库；
-// 所有合入目标分支动作统一通过 POST /api/v1/groups/{id}/git/merge 下发给执行器智能体执行。
-func (s *Server) handleFinishGroup(w http.ResponseWriter, r *http.Request) {
-	groupID := strings.TrimSpace(r.PathValue("id"))
-	writeError(w, http.StatusGone, "use_managed_git_merge",
-		"server-side local git finish has been removed in MaesGate 2.0; dispatch a merge task via POST /api/v1/groups/"+groupID+"/git/merge instead")
-}

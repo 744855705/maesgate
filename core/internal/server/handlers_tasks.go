@@ -7,13 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/dag"
-	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/mgit"
 	"github.com/744855705/maesgate/core/internal/model"
 	"github.com/744855705/maesgate/core/internal/notify"
@@ -121,17 +118,6 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "parent_not_pending_merge",
 				"parent group "+parentGroup.GroupID+" is "+string(parentGroup.Status)+", only pending_merge groups can be taken over")
 			return
-		}
-		if s.store != nil {
-			if mts, mErr := s.store.ListMergeTasksByGroup(ctx, parentGroup.GroupID); mErr == nil {
-				for _, mt := range mts {
-					if mergeTaskActive(mt.Status) {
-						writeError(w, http.StatusConflict, "parent_merge_in_progress",
-							"parent group "+parentGroup.GroupID+" has an active merge task "+mt.MergeTaskID)
-						return
-					}
-				}
-			}
 		}
 		if strings.TrimSpace(req.RepoPath) == "" {
 			req.RepoPath = parentGroup.RepoPath
@@ -731,34 +717,23 @@ func (s *Server) handleLaunchLease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "instance_id is required")
 		return
 	}
-	targetExecutor := ""
 	task, err := s.engine.GetTask(r.Context(), taskID)
 	if err != nil {
-		if errors.Is(err, model.ErrNotFound) && strings.HasPrefix(taskID, "mt_") && s.store != nil {
-			mergeTask, mErr := s.store.GetMergeTask(r.Context(), taskID)
-			if mErr != nil {
-				s.writeErr(w, err)
-				return
-			}
-			targetExecutor = strings.TrimSpace(mergeTask.ExecutorID)
-		} else {
-			s.writeErr(w, err)
-			return
-		}
-	} else {
-		if strings.TrimSpace(task.SessionID) != "" {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"ok":          false,
-				"task_id":     taskID,
-				"session_id":  task.SessionID,
-				"error":       map[string]string{"code": "already_bound", "message": "task " + taskID + " already has bound session " + task.SessionID},
-				"acquired":    false,
-				"instance_id": instanceID,
-			})
-			return
-		}
-		targetExecutor = strings.TrimSpace(task.TargetExecutor)
+		s.writeErr(w, err)
+		return
 	}
+	if strings.TrimSpace(task.SessionID) != "" {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":          false,
+			"task_id":     taskID,
+			"session_id":  task.SessionID,
+			"error":       map[string]string{"code": "already_bound", "message": "task " + taskID + " already has bound session " + task.SessionID},
+			"acquired":    false,
+			"instance_id": instanceID,
+		})
+		return
+	}
+	targetExecutor := strings.TrimSpace(task.TargetExecutor)
 	requestExecutor := strings.TrimSpace(req.ExecutorID)
 	if requestExecutor != "" && targetExecutor != "" && requestExecutor != targetExecutor {
 		writeExecutorMismatch(w, taskID)
@@ -821,21 +796,7 @@ func (s *Server) handleSessionBound(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
-	// mt_ 合并任务：收起后不可再绑定会话，且执行器归属必须与认证节点一致。
-	if strings.HasPrefix(taskID, "mt_") && s.store != nil {
-		if mergeTask, mErr := s.store.GetMergeTask(ctx, taskID); mErr == nil {
-			if mergeTaskClosed(mergeTask.Status) {
-				writeError(w, http.StatusConflict, "merge_task_closed", "merge task is already "+mergeTask.Status)
-				return
-			}
-			if !s.authorizeExecutorTaskBinding(w, r, taskID, mergeTask.ExecutorID) {
-				return
-			}
-		} else if !errors.Is(mErr, db.ErrNotFound) {
-			s.writeErr(w, mErr)
-			return
-		}
-	} else if task, err := s.engine.GetTask(ctx, taskID); err == nil {
+	if task, err := s.engine.GetTask(ctx, taskID); err == nil {
 		if !s.authorizeExecutorTaskBinding(w, r, taskID, task.Executor, task.TargetExecutor) {
 			return
 		}
@@ -844,36 +805,6 @@ func (s *Server) handleSessionBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.engine.BindSession(ctx, taskID, strings.TrimSpace(req.SessionID)); err != nil {
-		if errors.Is(err, model.ErrNotFound) && strings.HasPrefix(taskID, "mt_") && s.store != nil {
-			if mergeTask, mErr := s.store.GetMergeTask(ctx, taskID); mErr == nil && mergeTask.MergeTaskID != "" {
-				if mergeTaskClosed(mergeTask.Status) {
-					writeError(w, http.StatusConflict, "merge_task_closed", "merge task is already "+mergeTask.Status)
-					return
-				}
-				if !s.authorizeExecutorTaskBinding(w, r, taskID, mergeTask.ExecutorID) {
-					return
-				}
-				boundSessionID := strings.TrimSpace(req.SessionID)
-				if boundSessionID != "" {
-					_ = s.store.UpdateMergeTaskSessionID(ctx, taskID, boundSessionID)
-				}
-				if mergeTask.Status == "queued" {
-					_ = s.updateMergeTaskStatus(ctx, taskID, "dispatched", "")
-					_ = s.appendClusterEvent(ctx, mergeTask.GroupID, mergeTask.SourceTaskID, "merge_task_dispatched", map[string]any{
-						"merge_task_id": taskID,
-						"session_id":    boundSessionID,
-						"status":        "dispatched",
-					}, "executor")
-					s.publishNewEvents(ctx)
-				}
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok":         true,
-					"task_id":    taskID,
-					"session_id": strings.TrimSpace(req.SessionID),
-				})
-				return
-			}
-		}
 		s.writeErr(w, err)
 		return
 	}
@@ -898,13 +829,6 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	current, curErr := s.engine.GetTask(ctx, taskID)
 	if curErr != nil {
-		if errors.Is(curErr, model.ErrNotFound) && strings.HasPrefix(taskID, "mt_") && s.store != nil {
-			if mergeTask, mErr := s.store.GetMergeTask(ctx, taskID); mErr == nil {
-				if !s.authorizeExecutorTaskBinding(w, r, taskID, mergeTask.ExecutorID) {
-					return
-				}
-			}
-		}
 		s.writeErr(w, curErr)
 		return
 	}
@@ -1174,80 +1098,6 @@ func (s *Server) handleRequestRework(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleApproveDelivery 终验通过并在服务端裸仓静默并入任务组唯一分支（绝不拉起合并会话、绝不修改目标开发分支）。
-func (s *Server) handleApproveDelivery(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Summary      string `json:"summary"`
-		GitUserName  string `json:"git_user_name"`
-		GitUserEmail string `json:"git_user_email"`
-	}
-	if !s.readBody(w, r, &req) {
-		return
-	}
-	taskID := strings.TrimSpace(r.PathValue("id"))
-	override := GitIdentity{
-		Name:  strings.TrimSpace(req.GitUserName),
-		Email: strings.TrimSpace(req.GitUserEmail),
-	}
-	result, err := s.approveDeliveryWithIdentity(r.Context(), taskID, req.Summary, override)
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	if result.Conflict {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok":             false,
-			"code":           "merge_conflict",
-			"error":          map[string]string{"code": "merge_conflict", "message": "task " + taskID + " conflicts with group branch " + result.TargetBranch},
-			"task_id":        result.TaskID,
-			"status":         result.Status,
-			"target_branch":  result.TargetBranch,
-			"conflict":       true,
-			"conflict_files": result.ConflictFiles,
-			"warnings":       result.Warnings,
-		})
-		return
-	}
-	if result.Status == string(model.StatusDone) {
-		s.leases.release(taskID)
-	}
-	writeJSON(w, http.StatusOK, struct {
-		OK bool `json:"ok"`
-		*deliveryResult
-	}{OK: true, deliveryResult: result})
-}
-
-// handleResolveEscalation 人工处置升级单：retry 回 ready，cancel 终止。
-func (s *Server) handleResolveEscalation(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Action string `json:"action"`
-		Reason string `json:"reason"`
-	}
-	if !s.readBody(w, r, &req) {
-		return
-	}
-	ctx := r.Context()
-	taskID := strings.TrimSpace(r.PathValue("id"))
-	task, seq, err := s.engine.ResolveEscalation(ctx, taskID, strings.TrimSpace(req.Action), req.Reason)
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	s.clearDispatched(taskID)
-	s.leases.release(taskID)
-	s.publishNewEvents(ctx)
-	if task.Status == model.StatusCancelled {
-		s.publishCancelSession(task, seq, req.Reason, true)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"task_id": taskID,
-		"status":  string(task.Status),
-		"action":  req.Action,
-		"seq":     seq,
-	})
-}
-
 // handleCancel 终止任务；下游 blocked 任务保持 blocked，并同步强停已绑定的执行端会话防资源泄漏。
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -1337,76 +1187,4 @@ func (s *Server) handleSandboxApproval(w http.ResponseWriter, r *http.Request) {
 		"reason":    req.Reason,
 		"status":    string(task.Status),
 	})
-}
-
-// handleTaskFiles 返回任务 worktree 的文件清单与已批准的范围清单。
-func (s *Server) handleTaskFiles(w http.ResponseWriter, r *http.Request) {
-	taskID := strings.TrimSpace(r.PathValue("id"))
-	task, err := s.engine.GetTask(r.Context(), taskID)
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	scope := []string{}
-	if strings.TrimSpace(task.ApprovedScopeJSON) != "" {
-		var plan model.PlanSubmission
-		if err := json.Unmarshal([]byte(task.ApprovedScopeJSON), &plan); err == nil && plan.Files != nil {
-			scope = plan.Files
-		}
-	}
-	files := []string{}
-	if strings.TrimSpace(task.WorktreePath) != "" {
-		listed, err := listWorktreeFiles(task.WorktreePath)
-		if err != nil {
-			s.writeErr(w, err)
-			return
-		}
-		files = listed
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"task_id":       taskID,
-		"worktree_path": task.WorktreePath,
-		"files":         files,
-		"scope":         scope,
-	})
-}
-
-// maxListedFiles 限制单次目录遍历返回的文件数，避免看板被超大仓库拖死。
-const maxListedFiles = 2000
-
-// listWorktreeFiles 遍历 worktree 的受版本控制文件路径（跳过 .git / .worktrees）。
-func listWorktreeFiles(root string) ([]string, error) {
-	files := make([]string, 0, 64)
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if path == root {
-			return nil
-		}
-		name := entry.Name()
-		if entry.IsDir() {
-			if name == ".git" || name == ".worktrees" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if name == ".git" {
-			return nil
-		}
-		rel, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			return nil
-		}
-		files = append(files, filepath.ToSlash(rel))
-		if len(files) >= maxListedFiles {
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return files, nil
 }

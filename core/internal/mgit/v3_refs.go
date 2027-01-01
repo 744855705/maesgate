@@ -482,6 +482,9 @@ func (s *Store) InvalidateWaveRef(ctx context.Context, repoID, gid, sid string, 
 	if err != nil {
 		return err
 	}
+	if _, resolveErr := s.ResolveRef(ctx, repoID, ref); errors.Is(resolveErr, ErrRefNotFound) {
+		return nil
+	}
 	if _, stderr, err := runGitBare(ctx, repoDir, nil, nil, "update-ref", "-d", ref); err != nil {
 		return fmt.Errorf("mgit: delete wave ref %q: %s", ref, strings.TrimSpace(stderr))
 	}

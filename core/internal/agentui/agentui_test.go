@@ -1255,3 +1255,55 @@ func TestServerCloseStopsConnections(t *testing.T) {
 		t.Fatalf("connections after Close = %d %#v, want empty", code, connections)
 	}
 }
+
+func TestSameOriginCSRFGuard(t *testing.T) {
+	_, baseURL := newTestUI(t)
+
+	// 1. Cross-origin Origin header must be rejected with 403.
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/hubs", strings.NewReader(`{"url":"http://127.0.0.1:9999","alias":"evil"}`))
+	if err != nil {
+		t.Fatalf("new req: %v", err)
+	}
+	req.Header.Set("Origin", "https://evil.example")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do cross-origin: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin POST status = %d, want 403", resp.StatusCode)
+	}
+
+	// 2. Cross-site Sec-Fetch-Site must be rejected with 403.
+	req2, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/hubs", strings.NewReader(`{"url":"http://127.0.0.1:9999","alias":"evil2"}`))
+	if err != nil {
+		t.Fatalf("new req2: %v", err)
+	}
+	req2.Header.Set("Sec-Fetch-Site", "cross-site")
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("do cross-site: %v", err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site POST status = %d, want 403", resp2.StatusCode)
+	}
+
+	// 3. Non-JSON Content-Type on mutating request with body must be rejected with 415.
+	req3, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/hubs", strings.NewReader(`url=http://127.0.0.1:9999`))
+	if err != nil {
+		t.Fatalf("new req3: %v", err)
+	}
+	req3.Header.Set("Origin", baseURL)
+	req3.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatalf("do form post: %v", err)
+	}
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("form-encoded POST status = %d, want 415", resp3.StatusCode)
+	}
+}

@@ -40,27 +40,27 @@ func setupWatchAgent(t *testing.T, role, hubURL, token string) (agentID string) 
 func TestTaskWatchHistoryPreflightHit(t *testing.T) {
 	const secretToken = "tok-arch-history-secret"
 	var sseCalls atomic.Int32
-	var gotAuth, gotGroup, gotSince string
+	var gotAuth, gotSince string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/events/history":
-			gotAuth = r.Header.Get("Authorization")
-			gotGroup = r.URL.Query().Get("group_id")
-			gotSince = r.URL.Query().Get("since_seq")
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true,"events":[
-				{"seq":10,"group_id":"G001","task_id":"G001-T01","event_type":"plan_submitted","status":"pending_approval"},
-				{"seq":11,"group_id":"G001","task_id":"G001-T02","event_type":"session_state_updated","status":"session_state_updated"},
-				{"seq":12,"group_id":"G001","task_id":"G001-T02","event_type":"plan_submitted","status":"pending_approval"},
-				{"seq":13,"group_id":"G001","task_id":"G001-T03","event_type":"verify_submitted","status":"pending_verify"}
-			]}`))
-		case "/api/v1/events/group":
-			sseCalls.Add(1)
-			http.Error(w, `{"error":"SSE should not be called when history hits"}`, http.StatusInternalServerError)
-		default:
+		if r.URL.Path != "/api/v1/v3/groups/G001/events" {
 			http.NotFound(w, r)
+			return
 		}
+		if r.URL.Query().Get("stream") == "1" {
+			sseCalls.Add(1)
+			http.Error(w, `{"error":"SSE should not be called when preflight hits"}`, http.StatusInternalServerError)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		gotSince = r.URL.Query().Get("since_seq")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"events":[
+			{"group_seq":10,"group_id":"G001","task_id":"G001-T01","event_type":"plan_batch_ready"},
+			{"group_seq":11,"group_id":"G001","task_id":"G001-T02","event_type":"workspace_preflight_failed"},
+			{"group_seq":12,"group_id":"G001","task_id":"G001-T02","event_type":"plan_batch_ready"},
+			{"group_seq":13,"group_id":"G001","task_id":"G001-T03","event_type":"wave_ready_for_review"}
+		]}`))
 	}))
 	defer srv.Close()
 
@@ -80,10 +80,10 @@ func TestTaskWatchHistoryPreflightHit(t *testing.T) {
 		t.Fatalf("node token leaked in output: %s%s", res.stdout, res.stderr)
 	}
 	if sseCalls.Load() != 0 {
-		t.Fatalf("SSE should not be opened after history hit, got %d calls", sseCalls.Load())
+		t.Fatalf("SSE should not be opened after preflight hit, got %d calls", sseCalls.Load())
 	}
-	if gotAuth != "Bearer "+secretToken || gotGroup != "G001" || gotSince != "10" {
-		t.Fatalf("unexpected history request: auth=%q group=%q since=%q", gotAuth, gotGroup, gotSince)
+	if gotAuth != "Bearer "+secretToken || gotSince != "10" {
+		t.Fatalf("unexpected preflight request: auth=%q since=%q", gotAuth, gotSince)
 	}
 	lines := strings.Split(strings.TrimSpace(res.stdout), "\n")
 	if len(lines) != 1 {
@@ -91,30 +91,32 @@ func TestTaskWatchHistoryPreflightHit(t *testing.T) {
 	}
 	payload := decodeJSONOutput(t, lines[0])
 	if payload["ok"] != true ||
+		payload["wakeup"] != true ||
 		payload["group_id"] != "G001" ||
 		payload["task_id"] != "G001-T02" ||
-		payload["event_type"] != "plan_submitted" ||
-		payload["status"] != "pending_approval" ||
+		payload["event_type"] != "plan_batch_ready" ||
+		payload["status"] != "plan_batch_ready" ||
 		payload["seq"] != float64(12) {
 		t.Fatalf("unexpected watch hit payload: %v", payload)
 	}
 }
 
-func TestTaskWatchIgnoresNoiseThenHitsTargetOverSSE(t *testing.T) {
+func TestTaskWatchIgnoresNoiseThenHitsAllNineSemanticEventsOverSSE(t *testing.T) {
 	const secretToken = "tok-arch-sse-secret"
 
 	cases := []struct {
 		eventType string
-		want      string
 		taskID    string
 	}{
-		{"plan_submitted", "pending_approval", "G001-T01"},
-		{"verify_submitted", "pending_verify", "G001-T02"},
-		{"executor_question", "executor_question", "G001-T03"},
-		{"session_stalled", "session_stalled", "G001-T04"},
-		{"task_escalated", "escalated", "G001-T05"},
-		{"group_pending_merge", "pending_merge", ""},
-		{"group_done", "group_done", ""},
+		{"plan_batch_ready", "G001-T01"},
+		{"wave_ready_for_review", ""},
+		{"architect_task_ready", "G001-T02"},
+		{"stage_verifying_ready", ""},
+		{"stage_verify_escalated", ""},
+		{"wave_exception", ""},
+		{"wave_merge_escalated", ""},
+		{"executor_question", "G001-T03"},
+		{"task_failed_escalated", "G001-T04"},
 	}
 
 	for i, tc := range cases {
@@ -126,33 +128,37 @@ func TestTaskWatchIgnoresNoiseThenHitsTargetOverSSE(t *testing.T) {
 					_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 					return
 				}
-				switch r.URL.Path {
-				case "/api/v1/events/history":
+				if r.URL.Path != "/api/v1/v3/groups/G001/events" {
+					http.NotFound(w, r)
+					return
+				}
+				if r.URL.Query().Get("stream") != "1" {
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"ok": true,
 						"events": []map[string]any{
-							{"seq": seqBase + 1, "group_id": "G001", "task_id": "G001-T01", "event_type": "session_state_updated", "status": "session_state_updated"},
+							{"group_seq": seqBase + 1, "group_id": "G001", "task_id": "G001-T01", "event_type": "workspace_preflight_failed"},
 						},
 					})
-				case "/api/v1/events/group":
-					w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-					w.WriteHeader(http.StatusOK)
-					flusher, _ := w.(http.Flusher)
-					write := func(chunk string) {
-						_, _ = fmt.Fprint(w, chunk)
-						if flusher != nil {
-							flusher.Flush()
-						}
-					}
-					write(": keepalive\n\n")
-					write(fmt.Sprintf("event: session_state_updated\ndata: {\"seq\":%d,\"group_id\":\"G001\",\"task_id\":\"G001-T01\",\"event_type\":\"session_state_updated\",\"status\":\"session_state_updated\"}\n\n", seqBase+2))
-					write(fmt.Sprintf("event: task_claimed\ndata: {\"seq\":%d,\"group_id\":\"G001\",\"task_id\":\"G001-T01\",\"event_type\":\"task_claimed\",\"status\":\"planning\"}\n\n", seqBase+3))
-					time.Sleep(15 * time.Millisecond)
-					write(fmt.Sprintf("event: %s\ndata: {\"seq\":%d,\"group_id\":\"G001\",\"task_id\":%q,\"event_type\":%q,\"status\":%q}\n\n", tc.eventType, seqBase+4, tc.taskID, tc.eventType, tc.eventType))
-				default:
-					http.NotFound(w, r)
+					return
 				}
+				if r.URL.Query().Get("timeout_ms") != "" {
+					t.Errorf("SSE request must not force timeout_ms=10000, got %q", r.URL.Query().Get("timeout_ms"))
+				}
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				flusher, _ := w.(http.Flusher)
+				write := func(chunk string) {
+					_, _ = fmt.Fprint(w, chunk)
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
+				write(": keepalive\n\n")
+				write(fmt.Sprintf("event: presence_updated\ndata: {\"group_seq\":%d,\"group_id\":\"G001\",\"event_type\":\"presence_updated\"}\n\n", seqBase+2))
+				write(fmt.Sprintf("event: workspace_preflight_failed\ndata: {\"group_seq\":%d,\"group_id\":\"G001\",\"event_type\":\"workspace_preflight_failed\"}\n\n", seqBase+3))
+				time.Sleep(10 * time.Millisecond)
+				write(fmt.Sprintf("event: %s\ndata: {\"group_seq\":%d,\"group_id\":\"G001\",\"task_id\":%q,\"event_type\":%q}\n\n", tc.eventType, seqBase+4, tc.taskID, tc.eventType))
 			}))
 			defer srv.Close()
 
@@ -163,7 +169,6 @@ func TestTaskWatchIgnoresNoiseThenHitsTargetOverSSE(t *testing.T) {
 				"--hub", "local",
 				"--agent", archID,
 				"--since-seq", fmt.Sprintf("%d", seqBase),
-				"--timeout", "5",
 			)
 			if res.code != 0 {
 				t.Fatalf("expected rc=0, got %d; stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
@@ -173,10 +178,10 @@ func TestTaskWatchIgnoresNoiseThenHitsTargetOverSSE(t *testing.T) {
 			}
 			payload := decodeJSONOutput(t, strings.TrimSpace(res.stdout))
 			if payload["ok"] != true ||
+				payload["wakeup"] != true ||
 				payload["group_id"] != "G001" ||
-				payload["task_id"] != tc.taskID ||
 				payload["event_type"] != tc.eventType ||
-				payload["status"] != tc.want ||
+				payload["status"] != tc.eventType ||
 				payload["seq"] != float64(seqBase+4) {
 				t.Fatalf("unexpected SSE hit payload: %v", payload)
 			}
@@ -184,161 +189,78 @@ func TestTaskWatchIgnoresNoiseThenHitsTargetOverSSE(t *testing.T) {
 	}
 }
 
-func TestTaskWatchTimeoutReturns124(t *testing.T) {
-	const secretToken = "tok-arch-timeout-secret"
+func TestTaskWatchExplicitTimeoutEmitsIdleWithoutWakeup(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/events/history":
+		if r.URL.Query().Get("stream") != "1" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true,"events":[]}`))
-		case "/api/v1/events/group":
-			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			if flusher, ok := w.(http.Flusher); ok {
-				_, _ = fmt.Fprint(w, ": keepalive\n\n")
-				flusher.Flush()
-			}
-			<-r.Context().Done()
-		default:
-			http.NotFound(w, r)
+			return
 		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		}
+		<-r.Context().Done()
 	}))
 	defer srv.Close()
 
-	archID := setupWatchAgent(t, "architect", srv.URL, secretToken)
+	archID := setupWatchAgent(t, "architect", srv.URL, "tok-timeout")
 	res := runCLI(t, "task", "watch",
 		"--group", "G001",
 		"--once",
 		"--hub", "local",
 		"--agent", archID,
-		"--since-seq", "7",
 		"--timeout", "1",
 	)
-	if res.code != watchExitTimeout {
-		t.Fatalf("expected rc=%d, got %d; stdout=%s stderr=%s", watchExitTimeout, res.code, res.stdout, res.stderr)
-	}
-	if strings.Contains(res.stdout+res.stderr, secretToken) {
-		t.Fatalf("token leaked on timeout")
+	if res.code != 0 {
+		t.Fatalf("explicit timeout must exit 0 with wakeup=false, got %d stderr=%s", res.code, res.stderr)
 	}
 	payload := decodeJSONOutput(t, strings.TrimSpace(res.stdout))
-	if payload["ok"] != false || payload["status"] != "timeout" || payload["group_id"] != "G001" || payload["since_seq"] != float64(7) {
-		t.Fatalf("unexpected timeout payload: %v", payload)
+	if payload["wakeup"] != false || payload["status"] != "timeout" {
+		t.Fatalf("unexpected idle payload: %v", payload)
 	}
 }
 
-func TestTaskWatchUnreachableReturns125(t *testing.T) {
-	const secretToken = "tok-arch-unreachable-secret"
+func TestTaskWatchUnreachableAfterGraceReturns125(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"hub unavailable"}`))
+	}))
+	defer srv.Close()
 
-	// Closed local server produces an immediate connection refused.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	deadURL := srv.URL
-	srv.Close()
-
-	archID := setupWatchAgent(t, "architect", deadURL, secretToken)
+	archID := setupWatchAgent(t, "architect", srv.URL, "tok-unreach")
 	res := runCLI(t, "task", "watch",
 		"--group", "G001",
 		"--once",
 		"--hub", "local",
 		"--agent", archID,
-		"--timeout", "5",
+		"--reconnect-grace", "0",
 	)
 	if res.code != watchExitUnreachable {
-		t.Fatalf("expected rc=%d, got %d; stdout=%s stderr=%s", watchExitUnreachable, res.code, res.stdout, res.stderr)
-	}
-	if strings.Contains(res.stdout+res.stderr, secretToken) {
-		t.Fatalf("token leaked on unreachable")
+		t.Fatalf("expected rc=%d, got %d stdout=%s stderr=%s", watchExitUnreachable, res.code, res.stdout, res.stderr)
 	}
 	payload := decodeJSONOutput(t, strings.TrimSpace(res.stdout))
-	if payload["ok"] != false || payload["status"] != "server_unreachable" || payload["group_id"] != "G001" {
+	if payload["status"] != "server_unreachable" || payload["wakeup"] != false {
 		t.Fatalf("unexpected unreachable payload: %v", payload)
 	}
 }
 
-func TestTaskWatchAuthAndRoleFailuresReturn1(t *testing.T) {
-	const secretToken = "tok-arch-auth-secret"
+func TestTaskWatchRejectsExecutorRole(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
 
-	t.Run("history_401_unauthorized", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":"invalid node token"}`))
-		}))
-		defer srv.Close()
-
-		archID := setupWatchAgent(t, "architect", srv.URL, secretToken)
-		res := runCLI(t, "task", "watch", "--group", "G001", "--once", "--hub", "local", "--agent", archID, "--timeout", "5")
-		if res.code != 1 {
-			t.Fatalf("expected rc=1 on 401, got %d; stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-		}
-		if strings.Contains(res.stdout+res.stderr, secretToken) {
-			t.Fatalf("token leaked on 401")
-		}
-		if !strings.Contains(res.stderr, "401") {
-			t.Fatalf("expected HTTP 401 in stderr, got: %s", res.stderr)
-		}
-	})
-
-	t.Run("sse_403_architect_mismatch", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/api/v1/events/history":
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"ok":true,"events":[]}`))
-			case "/api/v1/events/group":
-				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"ok":false,"error":"architect_mismatch","message":"group belongs to another architect"}`))
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		defer srv.Close()
-
-		archID := setupWatchAgent(t, "architect", srv.URL, secretToken)
-		res := runCLI(t, "task", "watch", "--group", "G001", "--once", "--hub", "local", "--agent", archID, "--timeout", "5")
-		if res.code != 1 {
-			t.Fatalf("expected rc=1 on 403, got %d; stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-		}
-		if strings.Contains(res.stdout+res.stderr, secretToken) {
-			t.Fatalf("token leaked on 403")
-		}
-		if !strings.Contains(res.stderr, "403") {
-			t.Fatalf("expected HTTP 403 in stderr, got: %s", res.stderr)
-		}
-	})
-
-	t.Run("executor_role_rejected", func(t *testing.T) {
-		var called atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			called.Add(1)
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer srv.Close()
-
-		execID := setupWatchAgent(t, "executor", srv.URL, secretToken)
-		res := runCLI(t, "task", "watch", "--group", "G001", "--once", "--hub", "local", "--agent", execID)
-		if res.code != 1 {
-			t.Fatalf("expected rc=1 for executor role, got %d; stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-		}
-		if called.Load() != 0 {
-			t.Fatalf("executor watch must fail locally before contacting server")
-		}
-		if !strings.Contains(res.stderr, "architect") {
-			t.Fatalf("expected architect role error in stderr, got: %s", res.stderr)
-		}
-	})
-
-	t.Run("invalid_args", func(t *testing.T) {
-		setupIsolatedState(t)
-		for _, args := range [][]string{
-			{"task", "watch", "--hub", "local", "--agent", "a1"},
-			{"task", "watch", "--group", "G001", "--agent", "a1"},
-			{"task", "watch", "--group", "G001", "--hub", "local"},
-			{"task", "watch", "--group", "G001", "--hub", "local", "--agent", "a1", "--since-seq", "-1"},
-			{"task", "watch", "--group", "G001", "--hub", "local", "--agent", "a1", "--timeout", "0"},
-		} {
-			res := runCLI(t, args...)
-			if res.code != 1 {
-				t.Fatalf("args %v expected rc=1, got %d", args, res.code)
-			}
-		}
-	})
+	execID := setupWatchAgent(t, "executor", srv.URL, "tok-exec")
+	res := runCLI(t, "task", "watch",
+		"--group", "G001",
+		"--once",
+		"--hub", "local",
+		"--agent", execID,
+	)
+	if res.code == 0 || !strings.Contains(res.stderr, "architect role") {
+		t.Fatalf("executor watch must fail clearly, got code=%d stderr=%s", res.code, res.stderr)
+	}
 }

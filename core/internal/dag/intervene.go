@@ -438,9 +438,6 @@ func (e *Engine) InterveneCancelTask(ctx context.Context, taskID, reason string)
 		if err := touchTask(ctx, tx, t); err != nil {
 			return err
 		}
-		if _, err := maybeConvergeGroupTerminalTx(ctx, tx, t.GroupID, t.TaskID); err != nil {
-			return err
-		}
 		task, seq = t, s
 		return nil
 	})

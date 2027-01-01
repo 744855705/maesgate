@@ -597,7 +597,7 @@
 
     async function loadGroupMetrics(groupId) {
       var id = requireId(groupId, "groupId");
-      var metrics = await api("/api/v1/groups/" + encodeId(id) + "/metrics");
+      var metrics = await api("/api/v1/v3/groups/" + encodeId(id) + "/metrics");
       internal.groupMetrics = Object.assign({}, internal.groupMetrics);
       internal.groupMetrics[id] = metrics;
       emitState();
@@ -609,7 +609,7 @@
       var results = await Promise.all([
         api("/api/v1/groups/" + encodeId(id) + "/detail"),
         api("/api/v1/groups/" + encodeId(id) + "/diff").catch(function () { return null; }),
-        api("/api/v1/groups/" + encodeId(id) + "/metrics").catch(function () { return null; })
+        api("/api/v1/v3/groups/" + encodeId(id) + "/metrics").catch(function () { return null; })
       ]);
       var bundle = { detail: results[0] || {}, diff: results[1] || null, metrics: results[2] || null };
       internal.groupDetails = Object.assign({}, internal.groupDetails);
@@ -789,7 +789,12 @@
     }
 
     async function rejectPlan(taskId, options) {
-      return postTaskAction(taskId, "reject-plan", { reason: optionReason(options) });
+      var id = requireId(taskId, "taskId");
+      var payload = await v3Write("/api/v1/v3/tasks/" + encodeId(id) + "/reject-plan", { reason: optionReason(options) });
+      internal.lastAction = { taskId: id, action: "v3/reject-plan", ok: true, at: new Date().toISOString() };
+      emitState();
+      await refreshAfterTaskAction(id);
+      return payload;
     }
 
     async function dispatch(groupId, options) {
@@ -1027,8 +1032,8 @@
           body.task_id = options.taskId.trim();
         }
       }
-      var result = await api("/api/v1/groups/" + encodeId(id) + "/git/merge", { method: "POST", body: body });
-      internal.lastAction = { groupId: id, action: "git/merge", ok: true, at: new Date().toISOString() };
+      var result = await v3Write("/api/v1/v3/groups/" + encodeId(id) + "/merge", body);
+      internal.lastAction = { groupId: id, action: "v3/merge", ok: true, at: new Date().toISOString() };
       emitState();
       try { await loadBoard(); } catch (err) { /* 状态已写入 lastError */ }
       try { await loadGroupDetail(id); } catch (err) { /* 状态已写入 lastError */ }

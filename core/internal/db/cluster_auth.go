@@ -29,16 +29,6 @@ type AuthSession struct {
 	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
 }
 
-// init 把 auth_sessions.ttl_seconds 补列登记进统一迁移清单，
-// 用于持久化会话原始 TTL，避免滑动续期按时间差反推造成递增漂移。
-func init() {
-	columnMigrations = append(columnMigrations, columnMigration{
-		table:  "auth_sessions",
-		column: "ttl_seconds",
-		ddl:    "INTEGER NOT NULL DEFAULT 0",
-	})
-}
-
 type AgentNode struct {
 	NodeID           string `json:"node_id"`
 	Role             string `json:"role"`
@@ -101,31 +91,6 @@ type NodePairingCode struct {
 	ExpiresAt  string `json:"expires_at"`
 	UsedAt     string `json:"used_at,omitempty"`
 	RevokedAt  string `json:"revoked_at,omitempty"`
-}
-
-type MergeTask struct {
-	MergeTaskID        string `json:"merge_task_id"`
-	SourceTaskID       string `json:"source_task_id"`
-	GroupID            string `json:"group_id"`
-	ProjectID          string `json:"project_id"`
-	FolderName         string `json:"folder_name"`
-	WorkspaceID        string `json:"workspace_id"`
-	SourceTaskBranch   string `json:"source_task_branch"`
-	TargetBaseBranch   string `json:"target_base_branch"`
-	TaskBaseCommit     string `json:"task_base_commit"`
-	ExpectedBaseTip    string `json:"expected_base_tip"`
-	HeadCommit         string `json:"head_commit"`
-	RequirementSummary string `json:"requirement_summary"`
-	ChangeSummary      string `json:"change_summary"`
-	ExecutorID         string `json:"executor_id"`
-	SessionID          string `json:"session_id,omitempty"`
-	MergeGrantHash     string `json:"merge_grant_hash,omitempty"`
-	Status             string `json:"status"`
-	MergeCommit        string `json:"merge_commit,omitempty"`
-	ConflictFilesJSON  string `json:"conflict_files_json"`
-	Error              string `json:"error,omitempty"`
-	CreatedAt          string `json:"created_at"`
-	UpdatedAt          string `json:"updated_at"`
 }
 
 type AuthAuditLog struct {
@@ -623,147 +588,6 @@ func (s *Store) ConsumePairingCodeByHash(ctx context.Context, codeHash, now stri
 	}
 	rec.UsedAt = now
 	return rec, nil
-}
-
-// --- merge_tasks ---
-
-func (s *Store) CreateMergeTask(ctx context.Context, mt MergeTask) error {
-	if strings.TrimSpace(mt.MergeTaskID) == "" || strings.TrimSpace(mt.SourceTaskID) == "" || strings.TrimSpace(mt.GroupID) == "" {
-		return errors.New("db: merge_task_id, source_task_id and group_id are required")
-	}
-	now := nowRFC3339()
-	if mt.Status == "" {
-		mt.Status = "queued"
-	}
-	if mt.ConflictFilesJSON == "" {
-		mt.ConflictFilesJSON = "[]"
-	}
-	if mt.CreatedAt == "" {
-		mt.CreatedAt = now
-	}
-	if mt.UpdatedAt == "" {
-		mt.UpdatedAt = now
-	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO merge_tasks (
-			merge_task_id, source_task_id, group_id, project_id, folder_name, workspace_id,
-			source_task_branch, target_base_branch, task_base_commit, expected_base_tip, head_commit,
-			requirement_summary, change_summary, executor_id, session_id, merge_grant_hash,
-			status, merge_commit, conflict_files_json, error, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, mt.MergeTaskID, mt.SourceTaskID, mt.GroupID, mt.ProjectID, mt.FolderName, mt.WorkspaceID,
-		mt.SourceTaskBranch, mt.TargetBaseBranch, mt.TaskBaseCommit, mt.ExpectedBaseTip, mt.HeadCommit,
-		mt.RequirementSummary, mt.ChangeSummary, mt.ExecutorID, strings.TrimSpace(mt.SessionID), mt.MergeGrantHash,
-		mt.Status, mt.MergeCommit, mt.ConflictFilesJSON, mt.Error, mt.CreatedAt, mt.UpdatedAt)
-	return err
-}
-
-func (s *Store) GetMergeTask(ctx context.Context, mergeTaskID string) (MergeTask, error) {
-	var mt MergeTask
-	err := s.db.QueryRowContext(ctx, `
-		SELECT merge_task_id, source_task_id, group_id, project_id, folder_name, workspace_id,
-		       source_task_branch, target_base_branch, task_base_commit, expected_base_tip, head_commit,
-		       requirement_summary, change_summary, executor_id, session_id, merge_grant_hash,
-		       status, merge_commit, conflict_files_json, error, created_at, updated_at
-		FROM merge_tasks WHERE merge_task_id = ?
-	`, mergeTaskID).Scan(&mt.MergeTaskID, &mt.SourceTaskID, &mt.GroupID, &mt.ProjectID, &mt.FolderName, &mt.WorkspaceID,
-		&mt.SourceTaskBranch, &mt.TargetBaseBranch, &mt.TaskBaseCommit, &mt.ExpectedBaseTip, &mt.HeadCommit,
-		&mt.RequirementSummary, &mt.ChangeSummary, &mt.ExecutorID, &mt.SessionID, &mt.MergeGrantHash,
-		&mt.Status, &mt.MergeCommit, &mt.ConflictFilesJSON, &mt.Error, &mt.CreatedAt, &mt.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return MergeTask{}, ErrNotFound
-	}
-	return mt, err
-}
-
-func (s *Store) ListMergeTasksByGroup(ctx context.Context, groupID string) ([]MergeTask, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT merge_task_id, source_task_id, group_id, project_id, folder_name, workspace_id,
-		       source_task_branch, target_base_branch, task_base_commit, expected_base_tip, head_commit,
-		       requirement_summary, change_summary, executor_id, session_id, merge_grant_hash,
-		       status, merge_commit, conflict_files_json, error, created_at, updated_at
-		FROM merge_tasks WHERE group_id = ? ORDER BY created_at DESC
-	`, groupID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []MergeTask
-	for rows.Next() {
-		var mt MergeTask
-		if err := rows.Scan(&mt.MergeTaskID, &mt.SourceTaskID, &mt.GroupID, &mt.ProjectID, &mt.FolderName, &mt.WorkspaceID,
-			&mt.SourceTaskBranch, &mt.TargetBaseBranch, &mt.TaskBaseCommit, &mt.ExpectedBaseTip, &mt.HeadCommit,
-			&mt.RequirementSummary, &mt.ChangeSummary, &mt.ExecutorID, &mt.SessionID, &mt.MergeGrantHash,
-			&mt.Status, &mt.MergeCommit, &mt.ConflictFilesJSON, &mt.Error, &mt.CreatedAt, &mt.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, mt)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) UpdateMergeTaskSessionID(ctx context.Context, mergeTaskID, sessionID string) error {
-	sessionID = strings.TrimSpace(sessionID)
-	if strings.TrimSpace(mergeTaskID) == "" || sessionID == "" {
-		return nil
-	}
-	res, err := s.db.ExecContext(ctx, `UPDATE merge_tasks SET session_id = ?, updated_at = ? WHERE merge_task_id = ?`, sessionID, nowRFC3339(), mergeTaskID)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (s *Store) UpdateMergeTaskGrantHash(ctx context.Context, mergeTaskID, grantHash string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE merge_tasks SET merge_grant_hash = ?, updated_at = ? WHERE merge_task_id = ?`, grantHash, nowRFC3339(), mergeTaskID)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// ConsumeMergeTaskGrantHash atomically clears merge_grant_hash if and only if
-// it currently equals expectedHash.
-func (s *Store) ConsumeMergeTaskGrantHash(ctx context.Context, mergeTaskID, expectedHash string) (bool, error) {
-	if strings.TrimSpace(mergeTaskID) == "" || strings.TrimSpace(expectedHash) == "" {
-		return false, nil
-	}
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE merge_tasks SET merge_grant_hash = '', updated_at = ?
-		WHERE merge_task_id = ? AND merge_grant_hash = ?
-	`, nowRFC3339(), mergeTaskID, expectedHash)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
-}
-
-func (s *Store) UpdateMergeTaskResult(ctx context.Context, mergeTaskID, status, mergeCommit, conflictFilesJSON, errMsg string) error {
-	if conflictFilesJSON == "" {
-		conflictFilesJSON = "[]"
-	}
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE merge_tasks
-		SET status = ?, merge_commit = ?, conflict_files_json = ?, error = ?, merge_grant_hash = '', updated_at = ?
-		WHERE merge_task_id = ?
-	`, status, mergeCommit, conflictFilesJSON, errMsg, nowRFC3339(), mergeTaskID)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // --- auth_audit_logs ---

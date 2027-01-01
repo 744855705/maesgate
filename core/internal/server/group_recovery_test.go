@@ -135,12 +135,8 @@ func TestGroupRecoveryLadderUniqueAttachExhaustAndManualRelease(t *testing.T) {
 		t.Fatalf("expected attach notification without second timer, payloads=%v", capture.all())
 	}
 
-	// 组级派发与未开启任务认领均被阻塞。
-	code, body := h.do(http.MethodPost, "/api/v1/groups/G-REC-1/dispatch", h.archToken, nil)
-	if code != http.StatusConflict || interveneErrCode(body) != "group_recovery_active" {
-		t.Fatalf("dispatch during recovery = %d %v, want 409 group_recovery_active", code, body)
-	}
-	code, body = h.do(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/claim", h.execToken, map[string]any{
+	// 未开启任务认领在组级恢复期间被阻塞。
+	code, body := h.do(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/claim", h.execToken, map[string]any{
 		"executor": "dsh", "session_id": "blocked-claim",
 	})
 	if code != http.StatusConflict || interveneErrCode(body) != "group_recovery_active" {
@@ -205,9 +201,11 @@ func TestGroupRecoveryLadderUniqueAttachExhaustAndManualRelease(t *testing.T) {
 			t.Fatalf("attached task %s must remain paused after exhaustion, got %s", id, task.Status)
 		}
 	}
-	code, body = h.do(http.MethodPost, "/api/v1/groups/G-REC-1/dispatch", h.archToken, nil)
+	code, body = h.do(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/claim", h.execToken, map[string]any{
+		"executor": "dsh", "session_id": "blocked-claim-exhausted",
+	})
 	if code != http.StatusConflict || interveneErrCode(body) != "group_recovery_active" {
-		t.Fatalf("dispatch after exhaustion = %d %v, want 409 group_recovery_active", code, body)
+		t.Fatalf("claim after exhaustion = %d %v, want 409 group_recovery_active", code, body)
 	}
 	if capture.countContaining("第 1 档（1m）尝试失败") < 1 {
 		t.Fatalf("missing first-tier failure push: %v", capture.all())
@@ -232,7 +230,9 @@ func TestGroupRecoveryLadderUniqueAttachExhaustAndManualRelease(t *testing.T) {
 			t.Fatalf("released task %s must restore prior status planning, got %s", id, task.Status)
 		}
 	}
-	h.mustDo(http.MethodPost, "/api/v1/groups/G-REC-1/dispatch", h.archToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/claim", h.execToken, map[string]any{
+		"executor": "dsh", "session_id": "unblocked-claim-1",
+	}, http.StatusOK)
 }
 
 func TestGroupRecoverySuccessPushAndUnblock(t *testing.T) {
@@ -291,7 +291,9 @@ func TestGroupRecoverySuccessPushAndUnblock(t *testing.T) {
 	if capture.countContaining(ids[0]) < 1 || capture.countContaining(ids[1]) < 1 {
 		t.Fatalf("success push must list restored attached tasks: %v", capture.all())
 	}
-	h.mustDo(http.MethodPost, "/api/v1/groups/G-REC-2/dispatch", h.archToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/claim", h.execToken, map[string]any{
+		"executor": "dsh", "session_id": "unblocked-claim-2",
+	}, http.StatusOK)
 }
 
 func TestQuotaPauseNoAutoSwitchAndKeepSessionReassign(t *testing.T) {
@@ -320,9 +322,11 @@ func TestQuotaPauseNoAutoSwitchAndKeepSessionReassign(t *testing.T) {
 	if capture.countContaining("不会擅自切换模型或供应商") < 1 {
 		t.Fatalf("quota push must state no auto model switching: %v", capture.all())
 	}
-	code, body := h.do(http.MethodPost, "/api/v1/groups/G-REC-3/dispatch", h.archToken, nil)
+	code, body := h.do(http.MethodPost, "/api/v1/tasks/"+ids[1]+"/claim", h.execToken, map[string]any{
+		"executor": "dsh", "session_id": "blocked-claim-quota",
+	})
 	if code != http.StatusConflict || interveneErrCode(body) != "group_recovery_active" {
-		t.Fatalf("dispatch during quota pause = %d %v, want 409", code, body)
+		t.Fatalf("claim during quota pause = %d %v, want 409", code, body)
 	}
 	// 时间流逝也不会自动重试。
 	clockNow = clockNow.Add(24 * time.Hour)
@@ -346,7 +350,9 @@ func TestQuotaPauseNoAutoSwitchAndKeepSessionReassign(t *testing.T) {
 	if rec, _ = engine.GetGroupRecovery(ctx, "G-REC-3"); rec != nil {
 		t.Fatalf("manual reassign must clear quota recovery, got %+v", rec)
 	}
-	h.mustDo(http.MethodPost, "/api/v1/groups/G-REC-3/dispatch", h.archToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[1]+"/claim", h.execToken, map[string]any{
+		"executor": "dsh", "session_id": "unblocked-claim-3",
+	}, http.StatusOK)
 }
 
 func TestWatchdogTriggersQuotaAndBackoffAfterTwoNudges(t *testing.T) {

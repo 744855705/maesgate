@@ -2753,7 +2753,7 @@
       var results = await Promise.all([
         api("/api/v1/groups/" + encodeURIComponent(groupId) + "/detail"),
         api("/api/v1/groups/" + encodeURIComponent(groupId) + "/diff").catch(function () { return null; }),
-        api("/api/v1/groups/" + encodeURIComponent(groupId) + "/metrics").catch(function () { return null; }),
+        api("/api/v1/v3/groups/" + encodeURIComponent(groupId) + "/metrics").catch(function () { return null; }),
         api("/api/v1/groups/" + encodeURIComponent(groupId) + "/sessions").catch(function () { return null; }),
         loadGroupV3Bundle(groupId)
       ]);
@@ -3597,12 +3597,12 @@
     }
     if (button) { button.disabled = true; }
     try {
-      var result = await api("/api/v1/groups/" + encodeURIComponent(groupId) + "/git/merge", {
+      var result = await api("/api/v1/v3/groups/" + encodeURIComponent(groupId) + "/merge", {
         method: "POST",
+        headers: { "X-Request-Id": "web-merge-" + Date.now() },
         body: { base_branch: targetBranch }
       });
-      var mergeTaskId = result && result.merge_task_id ? result.merge_task_id : "";
-      showToast("任务组合并已下发给执行器" + (mergeTaskId ? "（" + mergeTaskId + "）" : "") + "，目标分支：" + targetBranch, "ok");
+      showToast("任务组已生成 merged 引用（" + groupId + "），请使用落盘面板拉回本机", "ok");
       await loadBoard();
       if (state.selectedGroupId === groupId) {
         await refreshGroupDrawer(groupId, true);
@@ -3716,12 +3716,12 @@
     }
     if (button) { button.disabled = true; }
     try {
-      var result = await authPanel.adminRequest("/api/v1/groups/" + encodeURIComponent(groupId) + "/git/merge", {
+      var result = await authPanel.adminRequest("/api/v1/v3/groups/" + encodeURIComponent(groupId) + "/merge", {
         method: "POST",
+        headers: { "X-Request-Id": "web-merge-" + Date.now() },
         body: { task_id: taskId }
       });
-      var mergeTaskId = result && result.merge_task_id ? result.merge_task_id : "";
-      showToast("合并任务已创建" + (mergeTaskId ? "：" + mergeTaskId : "") + "（" + ((result && result.status) || "queued") + "）", "ok");
+      showToast("已触发任务组收口合并（" + ((result && result.status) || "merged") + "）", "ok");
       await refreshDrawer(taskId, true);
     } catch (err) {
       if (!(err && (err.code === "login_required" || err.status === 401))) {
@@ -4136,8 +4136,9 @@
     state.nudgeBusy = true;
     setBusy(button, true);
     try {
-      var result = await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/nudge", {
+      var result = await api("/api/v1/v3/tasks/" + encodeURIComponent(taskId) + "/nudge", {
         method: "POST",
+        headers: { "X-Request-Id": "web-nudge-" + Date.now() },
         body: interrupt ? { interrupt: true } : {}
       });
       var count = result && result.nudge_count != null ? result.nudge_count : "?";
@@ -4157,8 +4158,9 @@
     state.nudgeBusy = true;
     setBusy(button, true);
     try {
-      await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/interrupt", {
+      await api("/api/v1/v3/tasks/" + encodeURIComponent(taskId) + "/interrupt", {
         method: "POST",
+        headers: { "X-Request-Id": "web-interrupt-" + Date.now() },
         body: { reason: "控制台手动强制停止当前执行回合" }
       });
       showToast("⏹ 已下发强制急停，正在中止当前执行回合", "ok");
@@ -5329,14 +5331,18 @@
       button.disabled = true;
       try {
         if (action === "retry" || action === "cancel") {
-          await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/resolve-escalation", {
+          await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/intervene", {
             method: "POST",
-            body: { action: action, reason: reason }
+            body: { action: action === "retry" ? "resume" : "cancel", reason: reason }
           });
           showToast(action === "retry" ? "已放行重试" : "已终止任务", "ok");
         } else if (action === "wake") {
-          await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/wake", { method: "POST" });
-          showToast("已发送唤醒指令", "ok");
+          await api("/api/v1/v3/tasks/" + encodeURIComponent(taskId) + "/trigger-continue", {
+            method: "POST",
+            headers: { "X-Request-Id": "web-continue-" + Date.now() },
+            body: {}
+          });
+          showToast("已发送触发继续指令", "ok");
         }
         await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
       } catch (err) {

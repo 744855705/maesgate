@@ -61,27 +61,11 @@ func (s *Server) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 		result.Warnings = append(result.Warnings, intentRes.Warnings...)
 	}
 
-	groups, err := s.engine.ListGroups(ctx, "")
-	if err != nil {
-		return result, err
+	// 清理已过期的幂等键快照，避免 idempotency_keys 长期膨胀。
+	if _, pruneErr := s.store.PruneExpiredIdempotencyRecords(ctx, ""); pruneErr != nil {
+		result.Warnings = append(result.Warnings, "prune idempotency keys: "+pruneErr.Error())
 	}
-	for _, group := range groups {
-		tasks, err := s.engine.ListTasks(ctx, group.GroupID, "")
-		if err != nil {
-			result.Warnings = append(result.Warnings, group.GroupID+": "+err.Error())
-			continue
-		}
-		for _, task := range tasks {
-			if task.Status != model.StatusMerging {
-				continue
-			}
-			if _, _, err := s.engine.RevertMergeToPendingVerify(ctx, task.TaskID, "reconcile: interrupted merge reverted to pending_verify"); err != nil {
-				result.Warnings = append(result.Warnings, task.TaskID+": "+err.Error())
-				continue
-			}
-			result.RevertedTasks = append(result.RevertedTasks, task.TaskID)
-		}
-	}
+
 	s.publishNewEvents(ctx)
 	return result, nil
 }

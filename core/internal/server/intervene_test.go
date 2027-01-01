@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,30 +14,48 @@ import (
 
 func createGroupWithTaskCount(t *testing.T, h *harness, groupID string, count int) []string {
 	t.Helper()
+	ctx := context.Background()
+	bareDir, err := h.server.mgitStore.EnsureRepo(ctx, groupID)
+	if err != nil {
+		t.Fatalf("EnsureRepo %s: %v", groupID, err)
+	}
+	fullBase := strings.TrimSpace(runGit(t, h.repo, "rev-parse", "HEAD"))
+	runGit(t, bareDir, "fetch", h.repo, "HEAD:refs/heads/maesgate/"+groupID+"/base")
+	h.base = fullBase
+
 	tasks := make([]map[string]any, 0, count)
 	ids := make([]string, 0, count)
 	for i := 1; i <= count; i++ {
 		taskID := fmt.Sprintf("%s-T%02d", groupID, i)
 		ids = append(ids, taskID)
 		tasks = append(tasks, map[string]any{
-			"task_id":    taskID,
-			"title":      fmt.Sprintf("Task %d", i),
-			"task_dir":   ".tasks/" + groupID + "/" + taskID,
-			"depends_on": []string{},
+			"task_id":       taskID,
+			"title":         fmt.Sprintf("Task %d", i),
+			"assignee_role": "executor",
+			"wave":          1,
+			"wave_executor": "dsh",
 		})
 	}
+	stageID := groupID + "-S01"
 	payload := map[string]any{
 		"group_id":                 groupID,
 		"repo_path":                h.repo,
-		"base_commit":              h.base,
+		"folder_name":              filepath.Base(h.repo),
+		"base_commit":              fullBase,
 		"title":                    "Intervene Test Group",
 		"default_executor":         "dsh",
 		"default_model":            "test-model",
 		"default_reasoning_effort": "medium",
-		"tasks":                    tasks,
+		"stages": []map[string]any{{
+			"stage_id":              stageID,
+			"seq":                   1,
+			"title":                 "Stage 1",
+			"stage_verify_commands": []string{"true"},
+			"tasks":                 tasks,
+		}},
 	}
-	h.mustDo(http.MethodPost, "/api/v1/groups", h.archToken, payload, http.StatusCreated)
-	h.mustDo(http.MethodPost, "/api/v1/groups/"+groupID+"/start", h.archToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/v3/groups", h.archToken, payload, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/v3/stages/"+stageID+"/start", h.archToken, map[string]any{}, http.StatusOK)
 	return ids
 }
 

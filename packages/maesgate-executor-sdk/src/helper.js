@@ -640,13 +640,13 @@ export function buildManagedSessionPrompt({ basePrompt, claim, mode, hubAlias, a
     if (context.repair_approval_id) lines.push(`repair_approval_id=${context.repair_approval_id}`);
     lines.push(
       '本会话为 stage_repair 自动修复会话：仅允许修改非测试业务文件白名单，严禁修改测试文件、测试运行器或构建测试配置。',
-      `收尾：执行 \`maesgate-agent task submit-verify <任务ID>${cliHint} --repair --approval-id ${context.repair_approval_id || '<repair_approval_id>'} --report <交付报告路径> --summary <验证与改动摘要>\` 上报修复结果。`,
+      `收尾：执行 \`maesgate-agent task submit-verify <阶段ID>${cliHint} --repair --stage <阶段ID> --dir <隔离目录> --base-sha <基线SHA> --approval-id ${context.repair_approval_id || '<repair_approval_id>'} --summary <验证与改动摘要>\` 上报修复结果。`,
       '若需修改白名单外文件或任何测试/配置，立刻回报 scope_exceeded 与所需文件清单，不要越界修改。',
     );
   } else {
     lines.push(
       '本会话为常规执行任务：先只读规划并提交计划，获批前绝不修改代码。',
-      `流程：\`maesgate-agent task task-info ${context.task_id || '<task_id>'}${cliHint}\` → \`maesgate-agent task claim ${context.task_id || '<task_id>'}${cliHint} --executor ${context.executor || '<executor>'} --session <本会话ID>\` → 只读规划 → \`maesgate-agent task submit-plan ${context.task_id || '<task_id>'}${cliHint} --files <csv> --commands <csv> --summary <摘要> --rollback <回滚方式>\` → 获批后 \`maesgate-agent task start-execution ${context.task_id || '<task_id>'}${cliHint} --approval-id <approval_id>\` → 隔离 worktree 施工 → 提交并 \`maesgate-agent git push${cliHint} --task ${context.task_id || '<task_id>'} --group ${context.group_id || '<group_id>'} --dir <隔离目录>\` → \`maesgate-agent task submit-verify ${context.task_id || '<task_id>'}${cliHint} --report <交付报告路径> --summary <验证与改动摘要>\`。`,
+      `流程：\`maesgate-agent task task-info ${context.task_id || '<task_id>'}${cliHint}\` → \`maesgate-agent task claim ${context.task_id || '<task_id>'}${cliHint} --executor ${context.executor || '<executor>'} --session <本会话ID>\` → 只读规划 → \`maesgate-agent task submit-plan ${context.task_id || '<task_id>'}${cliHint} --dir <隔离目录> --files <csv> --commands <csv> --summary <摘要> --rollback <回滚方式>\` → 获批后 \`maesgate-agent task start-execution ${context.task_id || '<task_id>'}${cliHint} --approval-id <approval_id> --dir <主仓目录>\` → 隔离 worktree 施工 → \`maesgate-agent task submit-verify ${context.task_id || '<task_id>'}${cliHint} --dir <隔离目录> --group ${context.group_id || '<group_id>'} --base-sha <基线SHA> --scope <csv> --commands <csv> --summary <验证与改动摘要>\`。`,
     );
   }
   lines.push('', '【纪律】所有任务与 Git 交互一律经本机 `maesgate-agent` CLI；任务规格以 Hub API 与 Managed Git 为准，不读取或写入任何共享任务目录文件。');

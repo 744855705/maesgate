@@ -168,47 +168,6 @@ func TestStoreQueriesWithRealGit(t *testing.T) {
 	}
 }
 
-func TestEvaluateRefUpdateComputesBaseAncestry(t *testing.T) {
-	requireGit(t)
-	setupGitIsolation(t)
-	store := newTestStore(t)
-	ctx := context.Background()
-
-	repoDir, err := store.EnsureRepo(ctx, "proj")
-	if err != nil {
-		t.Fatalf("EnsureRepo: %v", err)
-	}
-	work := t.TempDir()
-	initWorkRepo(t, work)
-	c1 := strings.TrimSpace(gitOK(t, work, "rev-parse", "HEAD"))
-	c2 := commitFile(t, work, "two.txt", "two\n", "second commit")
-	gitOK(t, work, "push", repoDir,
-		"refs/heads/main:refs/heads/maesgate/G1/base",
-		"refs/heads/main:refs/heads/maesgate/G1/task/T1")
-
-	baseRef := GroupBaseRef("G1")
-	if err := store.EvaluateRefUpdate(ctx, "proj", RefUpdateInput{
-		Ref: baseRef, OldSHA: c1, NewSHA: c2, MergeGrantValid: true,
-	}); err != nil {
-		t.Fatalf("fast-forward base update rejected: %v", err)
-	}
-	if err := store.EvaluateRefUpdate(ctx, "proj", RefUpdateInput{
-		Ref: baseRef, OldSHA: c2, NewSHA: c1, MergeGrantValid: true,
-	}); !errors.Is(err, ErrForcePushRejected) {
-		t.Fatalf("non-fast-forward base update error = %v, want ErrForcePushRejected", err)
-	}
-	if err := store.EvaluateRefUpdate(ctx, "proj", RefUpdateInput{
-		Ref: baseRef, OldSHA: c1, NewSHA: c2, MergeGrantValid: false,
-	}); !errors.Is(err, ErrBaseRefProtected) {
-		t.Fatalf("base update without grant error = %v, want ErrBaseRefProtected", err)
-	}
-	if err := store.EvaluateRefUpdate(ctx, "missing", RefUpdateInput{
-		Ref: baseRef, OldSHA: c1, NewSHA: c2, MergeGrantValid: true,
-	}); !errors.Is(err, ErrRepoNotFound) {
-		t.Fatalf("base update on missing repo error = %v, want ErrRepoNotFound", err)
-	}
-}
-
 func TestIntegrateTaskIntoGroupBaseLinearParallelAndConflict(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewStore(t.TempDir())

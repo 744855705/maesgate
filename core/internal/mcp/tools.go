@@ -3,42 +3,24 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 )
 
-// architectTools 是 Architect 专属工具集（含全部特权审批动作）。
+// architectTools 是 Architect 共享基础工具集（与 v3ArchitectTools 组合形成纯 v3 工具面）。
 func (s *Server) architectTools() []tool {
 	return []tool{
-		s.createGroupTool(),
-		s.startGroupTool(),
 		s.listGroupsTool(),
 		s.groupInfoTool(),
 		s.updateGroupNotesTool(),
-		s.deleteStagedGroupTool(),
 		s.listTasksTool(),
 		s.getTaskTool(),
-		s.approvePlanTool(),
-		s.rejectPlanTool(),
-		s.requestReworkTool(),
-		s.approveDeliveryTool(),
-		s.resolveEscalationTool(),
 		s.recoverTool(),
-		s.addTaskTool(),
-		s.dispatchTasksTool(),
-		s.sendTaskMessageTool(),
-		s.getTaskReportTool(),
 		s.addTaskIssueTool(),
 		s.updateTaskIssueTool(),
 		s.listTaskIssuesTool(),
-		s.getSessionStateTool(),
-		s.nudgeTaskTool(),
-		s.interruptTaskTool(),
 		s.listTaskQuestionsTool(),
-		s.answerQuestionTool(),
 		s.listExecutorsTool(),
-		s.pendingActionsTool(),
 		s.helperInspectTool(),
 		s.helperReviewTool(),
 		s.helperTestTool(),
@@ -46,90 +28,30 @@ func (s *Server) architectTools() []tool {
 	}
 }
 
-// executorTools 是执行器工具集：
+// executorTools 是执行器共享只读/台账工具集（与 v3ExecutorTools 组合形成纯 v3 受控工具面）。
 //
-// 严禁出现 approve_plan / reject_plan / approve_delivery / request_rework / resolve_escalation，
-// 协议层不给执行器任何自批入口。
+// 严禁出现任何架构师审批/裁决/封口/放弃/Helper/workspace_continue 入口。
 func (s *Server) executorTools() []tool {
 	return []tool{
-		s.startGroupTool(),
 		s.listTasksTool(),
 		s.getTaskTool(),
-		s.claimTaskTool(),
-		s.submitPlanTool(),
-		s.startExecutionTool(),
-		s.submitVerifyTool(),
-		s.getTaskReportTool(),
 		s.addTaskIssueTool(),
 		s.updateTaskIssueTool(),
 		s.listTaskIssuesTool(),
-		s.askQuestionTool(),
 		s.listTaskQuestionsTool(),
 		s.listExecutorsTool(),
 	}
 }
 
-// ---- 通用工具 ----
-
-func (s *Server) startGroupTool() tool {
-	return tool{
-		Name:        "start_group",
-		Description: "启动一个 staged 任务组，并自动派发首波（Wave 1）所有无前置依赖且未设置人工闸门的 ready 任务（返回值 launched 字段即为已派发任务列表；严禁在 start_group 后对首波任务重复调用 dispatch_tasks）。执行前必须确保每项任务均已选定执行器、模型与推理强度（无静默默认值），支持通过参数一次落定。",
-		InputSchema: jsonObject(map[string]any{
-			"group_id":         strProp("任务组 ID，例如 G261225-001"),
-			"base_commit":      strProp("可选：启动时刷新暂存组的基线提交 SHA"),
-			"executor":         strProp("必选（若建组未填）：目标执行器 ID（来自 list_executors）"),
-			"model":            strProp("必选（若建组未填）：目标模型 ID（来自所选执行器的 models 列表）"),
-			"model_provider":   strProp("可选：目标模型提供方 ID（DSH 多 provider 场景）"),
-			"reasoning_effort": strProp("必选（若建组未填）：目标推理强度档位（如 low/medium/high/xhigh/max/ultra 或 default）"),
-		}, "group_id"),
-		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			var in struct {
-				GroupID         string `json:"group_id"`
-				BaseCommit      string `json:"base_commit"`
-				Executor        string `json:"executor"`
-				Model           string `json:"model"`
-				ModelProvider   string `json:"model_provider"`
-				ReasoningEffort string `json:"reasoning_effort"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return nil, err
-			}
-			if err := s.requiredString("group_id", in.GroupID); err != nil {
-				return nil, err
-			}
-			body := map[string]any{}
-			if trimmed := strings.TrimSpace(in.BaseCommit); trimmed != "" {
-				body["base_commit"] = trimmed
-			}
-			if trimmed := strings.TrimSpace(in.Executor); trimmed != "" {
-				body["executor"] = trimmed
-			}
-			if trimmed := strings.TrimSpace(in.Model); trimmed != "" {
-				body["model"] = trimmed
-			}
-			if trimmed := strings.TrimSpace(in.ModelProvider); trimmed != "" {
-				body["model_provider"] = trimmed
-			}
-			if trimmed := strings.TrimSpace(in.ReasoningEffort); trimmed != "" {
-				body["reasoning_effort"] = trimmed
-			}
-			var payload any
-			if len(body) > 0 {
-				payload = body
-			}
-			return s.call(ctx, "POST", "/api/v1/groups/"+pathEscape(in.GroupID)+"/start", payload)
-		},
-	}
-}
+// ---- 通用只读与台账工具 ----
 
 func (s *Server) listGroupsTool() tool {
 	return tool{
 		Name:        "list_groups",
-		Description: "列出任务组，可按仓库路径与状态（staged/running/done）过滤。",
+		Description: "列出任务组，可按仓库路径与状态（staged/running/awaiting_merge/merged/abandoned）过滤。",
 		InputSchema: jsonObject(map[string]any{
-			"repo":   strProp("可选：仓库绝对路径"),
-			"status": strProp("可选：staged|running|done"),
+			"repo":   strProp("可选：仓库路径"),
+			"status": strProp("可选：状态过滤"),
 		}),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
@@ -158,7 +80,7 @@ func (s *Server) listGroupsTool() tool {
 func (s *Server) groupInfoTool() tool {
 	return tool{
 		Name:        "group_info",
-		Description: "【Architect 特权】获取任务组完整自包含信息（含 notes、manifest_path 与全量任务列表）。",
+		Description: "【Architect 特权】获取任务组详情与全部任务快照（GET /api/v1/v3/groups/{gid}）。",
 		InputSchema: jsonObject(map[string]any{
 			"group_id": strProp("任务组 ID"),
 		}, "group_id"),
@@ -172,7 +94,7 @@ func (s *Server) groupInfoTool() tool {
 			if err := s.requiredString("group_id", in.GroupID); err != nil {
 				return nil, err
 			}
-			return s.call(ctx, "GET", "/api/v1/groups/"+pathEscape(in.GroupID), nil)
+			return s.call(ctx, "GET", "/api/v1/v3/groups/"+pathEscape(in.GroupID), nil)
 		},
 	}
 }
@@ -203,35 +125,13 @@ func (s *Server) updateGroupNotesTool() tool {
 	}
 }
 
-func (s *Server) deleteStagedGroupTool() tool {
-	return tool{
-		Name:        "delete_staged_group",
-		Description: "【Architect 特权】删除尚未启动的 staged 暂存组（running/done 一律拒绝）。",
-		InputSchema: jsonObject(map[string]any{
-			"group_id": strProp("任务组 ID"),
-		}, "group_id"),
-		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			var in struct {
-				GroupID string `json:"group_id"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return nil, err
-			}
-			if err := s.requiredString("group_id", in.GroupID); err != nil {
-				return nil, err
-			}
-			return s.call(ctx, "DELETE", "/api/v1/groups/"+pathEscape(in.GroupID), nil)
-		},
-	}
-}
-
 func (s *Server) listTasksTool() tool {
 	return tool{
 		Name:        "list_tasks",
 		Description: "按任务组列出任务，可按状态精确过滤。",
 		InputSchema: jsonObject(map[string]any{
 			"group_id": strProp("任务组 ID"),
-			"status":   strProp("可选：任务状态，如 ready / pending_approval / pending_verify"),
+			"status":   strProp("可选：任务状态，如 ready / pending_approval / awaiting_wave_merge"),
 		}),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
@@ -260,9 +160,9 @@ func (s *Server) listTasksTool() tool {
 func (s *Server) getTaskTool() tool {
 	return tool{
 		Name:        "get_task",
-		Description: "读取单个任务的全量快照（状态、worktree、审批号、返工计数等）。",
+		Description: "读取单个任务的最新状态、审批单、依赖与会话信息。",
 		InputSchema: jsonObject(map[string]any{
-			"task_id": strProp("任务 ID，例如 G001-T01"),
+			"task_id": strProp("任务 ID"),
 		}, "task_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
@@ -279,279 +179,130 @@ func (s *Server) getTaskTool() tool {
 	}
 }
 
-// ---- Architect 专属工具 ----
-
-func (s *Server) createGroupTool() tool {
-	return tool{
-		Name:        "create_group",
-		Description: "注册一个 staged 任务组并建立任务组唯一分支 maesgate/<GroupID>/base（工作区原分支零改动）；支持指定 parent_group_id 串联处于 pending_merge 的父任务组（自动冻结父组禁止其合并，并承接其任务组分支代码）。",
-		InputSchema: jsonObject(map[string]any{
-			"group_id":           strProp("任务组 ID，例如 G001"),
-			"repo_path":          strProp("仓库绝对路径（指定 parent_group_id 时可省略并自动继承父组）"),
-			"base_commit":        strProp("基准提交（短哈希或分支名；指定 parent_group_id 时自动锚定父组集成分支 tip）"),
-			"parent_group_id":    strProp("可选：处于 pending_merge 的父任务组 ID，建立严格单链、冻结父组并接管其合并权"),
-			"title":              strProp("任务组标题"),
-			"integration_branch":       strProp("可选：集成枝名，默认 maesgate/<GroupID>"),
-			"default_executor":         strProp("可选：组级默认目标执行器 ID（仅暂存时留空）"),
-			"default_model":            strProp("可选：组级默认目标模型 ID（仅暂存时留空）"),
-			"default_model_provider":   strProp("可选：组级默认模型提供方 ID"),
-			"default_reasoning_effort": strProp("可选：组级默认推理强度档位（仅暂存时留空）"),
-			"tasks": map[string]any{
-				"type":        "array",
-				"description": "任务数组，每项含 task_id / title / task_dir / depends_on",
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"task_id":                 strProp("任务 ID"),
-						"title":                   strProp("任务标题"),
-						"task_dir":                strProp("主仓内的任务目录，例如 .tasks/G001-x/G001-T01"),
-						"target_executor":         strProp("可选：任务定向目标执行器 ID"),
-						"target_model":            strProp("可选：任务定向目标模型 ID"),
-						"target_model_provider":   strProp("可选：任务定向模型提供方 ID"),
-						"target_reasoning_effort": strProp("可选：任务定向推理强度档位"),
-						"depends_on":              arrayProp("前置任务 ID 列表"),
-					},
-					"required": []string{"task_id"},
-				},
-			},
-		}, "tasks"),
-		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			var in struct {
-				GroupID                string `json:"group_id"`
-				RepoPath               string `json:"repo_path"`
-				BaseCommit             string `json:"base_commit"`
-				ParentGroupID          string `json:"parent_group_id"`
-				Title                  string `json:"title"`
-				IntegrationBranch      string `json:"integration_branch"`
-				DefaultExecutor        string `json:"default_executor"`
-				DefaultModel           string `json:"default_model"`
-				DefaultModelProvider   string `json:"default_model_provider"`
-				DefaultReasoningEffort string `json:"default_reasoning_effort"`
-				Tasks                  []struct {
-					TaskID                string   `json:"task_id"`
-					Title                 string   `json:"title"`
-					TaskDir               string   `json:"task_dir"`
-					TargetExecutor        string   `json:"target_executor"`
-					TargetModel           string   `json:"target_model"`
-					TargetModelProvider   string   `json:"target_model_provider"`
-					TargetReasoningEffort string   `json:"target_reasoning_effort"`
-					DependsOn             []string `json:"depends_on"`
-				} `json:"tasks"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return nil, err
-			}
-			if strings.TrimSpace(in.ParentGroupID) == "" {
-				if err := s.requiredString("repo_path", in.RepoPath); err != nil {
-					return nil, err
-				}
-			}
-			if len(in.Tasks) == 0 {
-				return nil, fmt.Errorf("tasks must not be empty")
-			}
-			return s.call(ctx, "POST", "/api/v1/groups", in)
-		},
-	}
-}
-
-func (s *Server) approvePlanTool() tool {
-	return tool{
-		Name:        "approve_plan",
-		Description: "【Architect 特权】签发一次性 approval_id，锁定执行器的授权范围。",
-		InputSchema: jsonObject(map[string]any{
-			"task_id": strProp("任务 ID"),
-			"reason":  strProp("批准理由"),
-		}, "task_id"),
-		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			var in struct {
-				TaskID string `json:"task_id"`
-				Reason string `json:"reason"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return nil, err
-			}
-			if err := s.requiredString("task_id", in.TaskID); err != nil {
-				return nil, err
-			}
-			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/approve-plan", map[string]any{"reason": in.Reason})
-		},
-	}
-}
-
-func (s *Server) rejectPlanTool() tool {
-	return tool{
-		Name:        "reject_plan",
-		Description: "【Architect 特权】驳回计划；连续打回超阈值自动熔断转 escalated 并推送告警。",
-		InputSchema: jsonObject(map[string]any{
-			"task_id": strProp("任务 ID"),
-			"reason":  strProp("驳回理由"),
-		}, "task_id"),
-		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			var in struct {
-				TaskID string `json:"task_id"`
-				Reason string `json:"reason"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return nil, err
-			}
-			if err := s.requiredString("task_id", in.TaskID); err != nil {
-				return nil, err
-			}
-			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/reject-plan", map[string]any{"reason": in.Reason})
-		},
-	}
-}
-
-func (s *Server) requestReworkTool() tool {
-	return tool{
-		Name:        "request_rework",
-		Description: "【Architect 特权】终验驳回并写 PATCH 路径；超阈值自动熔断转 escalated。",
-		InputSchema: jsonObject(map[string]any{
-			"task_id":    strProp("任务 ID"),
-			"patch_path": strProp("PATCH.md 路径（仓库相对）"),
-			"reason":     strProp("返工原因"),
-		}, "task_id"),
-		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			var in struct {
-				TaskID    string `json:"task_id"`
-				PatchPath string `json:"patch_path"`
-				Reason    string `json:"reason"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return nil, err
-			}
-			if err := s.requiredString("task_id", in.TaskID); err != nil {
-				return nil, err
-			}
-			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/request-rework", map[string]any{
-				"patch_path": in.PatchPath,
-				"reason":     in.Reason,
-			})
-		},
-	}
-}
-
-func (s *Server) approveDeliveryTool() tool {
-	return tool{
-		Name:        "approve_delivery",
-		Description: "【Architect 特权】终验通过：在服务端 Managed Git 裸仓静默将子任务提交并入任务组唯一分支 refs/heads/maesgate/<group_id>/base 并清理临时子任务分支，随后将任务置为 done 并解锁下游任务（绝不拉起合并会话、绝不自动合入目标开发分支；整组合并仅能在无子任务组的 pending_merge 状态下由人工操作）。",
-		InputSchema: jsonObject(map[string]any{
-			"task_id": strProp("任务 ID"),
-			"summary": strProp("验收摘要"),
-		}, "task_id"),
-		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			var in struct {
-				TaskID  string `json:"task_id"`
-				Summary string `json:"summary"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return nil, err
-			}
-			if err := s.requiredString("task_id", in.TaskID); err != nil {
-				return nil, err
-			}
-			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/approve-delivery", map[string]any{"summary": in.Summary})
-		},
-	}
-}
-
-func (s *Server) resolveEscalationTool() tool {
-	return tool{
-		Name:        "resolve_escalation",
-		Description: "【Architect 特权】人工处置升级单：retry 回 ready，cancel 终止任务。",
-		InputSchema: jsonObject(map[string]any{
-			"task_id": strProp("任务 ID"),
-			"action":  strProp("retry 或 cancel"),
-			"reason":  strProp("处置理由"),
-		}, "task_id", "action"),
-		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			var in struct {
-				TaskID string `json:"task_id"`
-				Action string `json:"action"`
-				Reason string `json:"reason"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return nil, err
-			}
-			if err := s.requiredString("task_id", in.TaskID); err != nil {
-				return nil, err
-			}
-			switch in.Action {
-			case "retry", "cancel":
-			default:
-				return nil, fmt.Errorf("action must be retry or cancel")
-			}
-			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/resolve-escalation", map[string]any{
-				"action": in.Action,
-				"reason": in.Reason,
-			})
-		},
-	}
-}
-
 func (s *Server) recoverTool() tool {
 	return tool{
 		Name:        "recover",
-		Description: "执行容灾对账：清理僵尸观察者、修复残留合并态、补交离线暂存成果。",
+		Description: "【Architect 特权】崩溃恢复扫描：巡检未完成任务组并返回待收口摘要。",
 		InputSchema: jsonObject(map[string]any{}),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			if err := decodeArgs(args, nil); err != nil {
-				return nil, err
-			}
 			return s.call(ctx, "POST", "/api/v1/recover", nil)
 		},
 	}
 }
 
-// ---- Executor 工具 ----
-
-func (s *Server) claimTaskTool() tool {
+func (s *Server) listExecutorsTool() tool {
 	return tool{
-		Name:        "claim_task",
-		Description: "认领任务（ready → planning）并确保 worktree 就绪。",
+		Name:        "list_executors",
+		Description: "列出已注册执行器（ID、显示名、类型、模型列表、能力与在线状态），可按 online 过滤。",
 		InputSchema: jsonObject(map[string]any{
-			"task_id":    strProp("任务 ID"),
-			"executor":   strProp("执行器名称"),
-			"session_id": strProp("当前会话 ID"),
-		}, "task_id"),
+			"online": map[string]any{
+				"type":        "boolean",
+				"description": "可选：true 只返回在线执行器",
+			},
+		}),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				TaskID    string `json:"task_id"`
-				Executor  string `json:"executor"`
-				SessionID string `json:"session_id"`
+				Online bool `json:"online"`
 			}
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
 			}
-			if err := s.requiredString("task_id", in.TaskID); err != nil {
-				return nil, err
+			path := "/api/v1/executors"
+			if in.Online {
+				path += "?online=true"
 			}
-			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/claim", map[string]any{
-				"executor":   in.Executor,
-				"session_id": in.SessionID,
-			})
+			return s.call(ctx, "GET", path, nil)
 		},
 	}
 }
 
-func (s *Server) submitPlanTool() tool {
+func (s *Server) addTaskIssueTool() tool {
 	return tool{
-		Name:        "submit_plan",
-		Description: "提交施工计划（第一道闸门），返回 plan_rev 与事件 seq。",
+		Name:        "add_task_issue",
+		Description: "向任务问题台账追加一条结构化问题记录（纯 SQLite 存储）。",
 		InputSchema: jsonObject(map[string]any{
 			"task_id":  strProp("任务 ID"),
-			"files":    arrayProp("计划改动的文件清单"),
-			"commands": arrayProp("计划执行的构建/测试命令"),
-			"summary":  strProp("计划摘要"),
-			"rollback": strProp("回滚方式"),
+			"severity": strProp("严重级别：blocker|major|minor|nit"),
+			"title":    strProp("问题标题"),
+			"detail":   strProp("问题详情与证据"),
+			"file":     strProp("可选：相关文件路径"),
+			"line":     numProp("可选：相关行号"),
+		}, "task_id", "title"),
+		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
+			var in struct {
+				TaskID   string `json:"task_id"`
+				Severity string `json:"severity"`
+				Title    string `json:"title"`
+				Detail   string `json:"detail"`
+				File     string `json:"file"`
+				Line     int    `json:"line"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("task_id", in.TaskID); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("title", in.Title); err != nil {
+				return nil, err
+			}
+			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/issues", map[string]any{
+				"severity": strings.TrimSpace(in.Severity),
+				"title":    strings.TrimSpace(in.Title),
+				"detail":   strings.TrimSpace(in.Detail),
+				"file":     strings.TrimSpace(in.File),
+				"line":     in.Line,
+			})
+		},
+	}
+}
+
+func (s *Server) updateTaskIssueTool() tool {
+	return tool{
+		Name:        "update_task_issue",
+		Description: "更新任务问题台账条目状态（open|resolved|wontfix）或补充说明。",
+		InputSchema: jsonObject(map[string]any{
+			"task_id":  strProp("任务 ID"),
+			"issue_id": strProp("问题 ID"),
+			"status":   strProp("新状态：open|resolved|wontfix"),
+			"note":     strProp("可选：处理说明"),
+		}, "task_id", "issue_id"),
+		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
+			var in struct {
+				TaskID  string `json:"task_id"`
+				IssueID string `json:"issue_id"`
+				Status  string `json:"status"`
+				Note    string `json:"note"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("task_id", in.TaskID); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("issue_id", in.IssueID); err != nil {
+				return nil, err
+			}
+			return s.call(ctx, "PATCH", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/issues/"+pathEscape(in.IssueID), map[string]any{
+				"status": strings.TrimSpace(in.Status),
+				"note":   strings.TrimSpace(in.Note),
+			})
+		},
+	}
+}
+
+func (s *Server) listTaskIssuesTool() tool {
+	return tool{
+		Name:        "list_task_issues",
+		Description: "查询任务问题台账列表，可按 status 过滤。",
+		InputSchema: jsonObject(map[string]any{
+			"task_id": strProp("任务 ID"),
+			"status":  strProp("可选：open|resolved|wontfix"),
 		}, "task_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				TaskID   string   `json:"task_id"`
-				Files    []string `json:"files"`
-				Commands []string `json:"commands"`
-				Summary  string   `json:"summary"`
-				Rollback string   `json:"rollback"`
+				TaskID string `json:"task_id"`
+				Status string `json:"status"`
 			}
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
@@ -559,59 +310,27 @@ func (s *Server) submitPlanTool() tool {
 			if err := s.requiredString("task_id", in.TaskID); err != nil {
 				return nil, err
 			}
-			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/submit-plan", map[string]any{
-				"files":    in.Files,
-				"commands": in.Commands,
-				"summary":  in.Summary,
-				"rollback": in.Rollback,
-			})
+			path := "/api/v1/tasks/" + pathEscape(in.TaskID) + "/issues"
+			if st := strings.TrimSpace(in.Status); st != "" {
+				path += "?status=" + pathEscape(st)
+			}
+			return s.call(ctx, "GET", path, nil)
 		},
 	}
 }
 
-func (s *Server) startExecutionTool() tool {
+func (s *Server) listTaskQuestionsTool() tool {
 	return tool{
-		Name:        "start_execution",
-		Description: "核销一次性 approval_id，进入 in_progress 施工态。",
+		Name:        "list_task_questions",
+		Description: "列出任务的问答记录，可按 status（pending|answered）过滤。",
 		InputSchema: jsonObject(map[string]any{
-			"task_id":     strProp("任务 ID"),
-			"approval_id": strProp("由 approve_plan 签发的一次性授权号"),
-		}, "task_id", "approval_id"),
-		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
-			var in struct {
-				TaskID     string `json:"task_id"`
-				ApprovalID string `json:"approval_id"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return nil, err
-			}
-			if err := s.requiredString("task_id", in.TaskID); err != nil {
-				return nil, err
-			}
-			if err := s.requiredString("approval_id", in.ApprovalID); err != nil {
-				return nil, err
-			}
-			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/start-execution", map[string]any{
-				"approval_id": in.ApprovalID,
-			})
-		},
-	}
-}
-
-func (s *Server) submitVerifyTool() tool {
-	return tool{
-		Name:        "submit_verify",
-		Description: "提交终验（第二道闸门），附交付报告路径与验证摘要。",
-		InputSchema: jsonObject(map[string]any{
-			"task_id":              strProp("任务 ID"),
-			"delivery_report_path": strProp("交付报告路径"),
-			"summary":              strProp("验证与改动摘要"),
+			"task_id": strProp("任务 ID"),
+			"status":  strProp("可选：pending|answered"),
 		}, "task_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				TaskID             string `json:"task_id"`
-				DeliveryReportPath string `json:"delivery_report_path"`
-				Summary            string `json:"summary"`
+				TaskID string `json:"task_id"`
+				Status string `json:"status"`
 			}
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
@@ -619,36 +338,24 @@ func (s *Server) submitVerifyTool() tool {
 			if err := s.requiredString("task_id", in.TaskID); err != nil {
 				return nil, err
 			}
-			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/submit-verify", map[string]any{
-				"delivery_report_path": in.DeliveryReportPath,
-				"summary":              in.Summary,
-			})
+			path := "/api/v1/tasks/" + pathEscape(in.TaskID) + "/questions"
+			if st := strings.TrimSpace(in.Status); st != "" {
+				path += "?status=" + pathEscape(st)
+			}
+			return s.call(ctx, "GET", path, nil)
 		},
 	}
 }
 
-// call 统一发起 HTTP 调用并把响应体解成通用 JSON，交给 MCP 文本内容封装。
+// call / callWithTimeout 是对 doMCPCall 的薄封装，默认携带角色令牌并由 requestIDTransport 自动注入 X-Request-Id。
 func (s *Server) call(ctx context.Context, method, path string, body any) (any, error) {
-	var out any
-	if err := s.client.Call(ctx, method, path, body, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return s.callWithHeaders(ctx, method, path, body, nil, 0)
 }
 
-// callWithTimeout 使用自定义超时克隆客户端发起长阻塞调用（如 Helper 同步运行）。
 func (s *Server) callWithTimeout(ctx context.Context, method, path string, body any, timeout time.Duration) (any, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	var out any
-	if err := s.client.WithTimeout(timeout).Call(ctx, method, path, body, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return s.callWithHeaders(ctx, method, path, body, nil, timeout)
+}
+
+func trimString(raw string) string {
+	return strings.TrimSpace(raw)
 }

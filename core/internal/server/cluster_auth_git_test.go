@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -487,7 +486,7 @@ func TestClusterSmartHTTPPushAndHookPolicy(t *testing.T) {
 	spoofToken := createExecutorNode(t, h, "node-spoof", "dsh-spoof")
 
 	taskID := h.createGroup("G080")
-	h.mustDo(http.MethodPost, "/api/v1/groups/G080/start", h.archToken, nil, http.StatusOK)
+	h.startGroup("G080")
 	h.finishTask("G080", taskID, "sess-push")
 
 	work := t.TempDir()
@@ -534,25 +533,21 @@ func TestClusterSmartHTTPPushAndHookPolicy(t *testing.T) {
 		t.Fatalf("anonymous smart http: got %d want 401", anonResp.StatusCode)
 	}
 
-	// 合法任务分支推送成功（携带与自身绑定一致的请求头声明）。
+	// 未携带一次性 approval_id 推任务分支必须被服务端 pre-receive 无条件拒绝（零 v2 旁路）。
 	out, err := gitPushHTTP(work, gitURL, "HEAD:refs/heads/maesgate/G080/task/G080-T01", authConfig,
 		"http.extraHeader="+groupIDHeader+": G080",
 		"http.extraHeader="+taskIDHeader+": G080-T01")
-	if err != nil {
-		t.Fatalf("push task branch failed: %v\n%s", err, out)
+	if err == nil {
+		t.Fatalf("task push without approval credential unexpectedly succeeded:\n%s", out)
 	}
-	tip, err := h.server.mgitStore.BranchTip(context.Background(), "G080", "refs/heads/maesgate/G080/task/G080-T01")
-	if err != nil || tip != headSHA {
-		t.Fatalf("task branch tip = %q err=%v, want %q", tip, err, headSHA)
+	if !strings.Contains(out, "credential") {
+		t.Fatalf("expected credential rejection, got:\n%s", out)
 	}
 
-	// base 无 merge_grant 必须被 hook 拒绝。
+	// 执行器推送 base 必须被 hook 拒绝（base 仅允许架构师建组创建一次且不可变）。
 	out, err = gitPushHTTP(work, gitURL, "HEAD:refs/heads/maesgate/G080/base", authConfig)
 	if err == nil {
-		t.Fatalf("base push without grant unexpectedly succeeded:\n%s", out)
-	}
-	if !strings.Contains(out, "merge grant") {
-		t.Fatalf("expected merge grant rejection, got:\n%s", out)
+		t.Fatalf("executor base push unexpectedly succeeded:\n%s", out)
 	}
 
 	// 写入他人任务分支必须被拒绝。
@@ -560,369 +555,5 @@ func TestClusterSmartHTTPPushAndHookPolicy(t *testing.T) {
 	if err == nil {
 		t.Fatalf("cross-task push unexpectedly succeeded:\n%s", out)
 	}
-	if !strings.Contains(out, "binding mismatch") {
-		t.Fatalf("expected binding mismatch rejection, got:\n%s", out)
-	}
-}
-
-// TestClusterMergeTaskContextReportAndDeleteBranch 覆盖合并任务创建、上下文拉取、
-// 持 grant 推送 base（hook 消费授权）、回报合并血缘校验、任务完成与删除留档分支。
-func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
-	h := newHarness(t)
-	setupClusterHookHelper(t, h)
-	nodeToken := createExecutorNode(t, h, "node-merge", "dsh")
-	intruderToken := createExecutorNode(t, h, "node-intruder", "dsh-intruder")
-
-	taskID := h.createGroup("G090")
-	h.mustDo(http.MethodPost, "/api/v1/groups/G090/start", h.archToken, nil, http.StatusOK)
-	h.finishTask("G090", taskID, "sess-merge")
-
-	// 造一个真实合并提交，并把 base/任务分支预置到托管裸仓（--no-verify 仅用于测试夹具）。
-	work := t.TempDir()
-	runGit(t, work, "init", "-b", "main")
-	runGit(t, work, "config", "user.name", "MaesGate Test")
-	runGit(t, work, "config", "user.email", "test@maesgate.local")
-	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("a\n"), 0o644); err != nil {
-		t.Fatalf("write a.txt: %v", err)
-	}
-	runGit(t, work, "add", "-A")
-	runGit(t, work, "commit", "-m", "base commit")
-	c1 := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-	runGit(t, work, "checkout", "-b", "task-branch")
-	if err := os.WriteFile(filepath.Join(work, "b.txt"), []byte("b\n"), 0o644); err != nil {
-		t.Fatalf("write b.txt: %v", err)
-	}
-	runGit(t, work, "add", "-A")
-	runGit(t, work, "commit", "-m", "task commit")
-	runGit(t, work, "checkout", "main")
-	runGit(t, work, "checkout", "-b", "base-branch", c1)
-	runGit(t, work, "merge", "--no-ff", "task-branch", "-m", "merge task into base")
-	mergeCommit := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-
-	bareDir, err := h.server.mgitStore.EnsureRepo(context.Background(), "G090")
-	if err != nil {
-		t.Fatalf("ensure managed repo: %v", err)
-	}
-	// 直接向裸仓 fetch 注入夹具 ref（准备目标分支与子任务分支历史），并终验完成让组进入 pending_merge。
-	runGit(t, bareDir, "fetch", work, "main:refs/heads/dev/target")
-	runGit(t, bareDir, "fetch", work, "task-branch:refs/heads/maesgate/G090/task/"+taskID)
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/approve-delivery", h.archToken, map[string]any{"summary": "approved"}, http.StatusOK)
-
-	code, created := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/G090/git/merge",
-		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{
-			"base_branch":         "dev/target",
-			"requirement_summary": "add b.txt to the repository",
-			"change_summary":      "adds b.txt",
-		})
-	if code != http.StatusAccepted {
-		t.Fatalf("create merge task: got %d (%v)", code, created)
-	}
-	mergeTaskID, _ := created["merge_task_id"].(string)
-	if !strings.HasPrefix(mergeTaskID, "mt_") {
-		t.Fatalf("invalid merge_task_id: %v", created)
-	}
-	// 同组互斥锁：活跃合并任务存在时再次创建必须 409。
-	code, secondCreate := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/G090/git/merge",
-		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{"base_branch": "dev/target"})
-	if code != http.StatusConflict {
-		t.Fatalf("second active merge task: got %d want 409 (%v)", code, secondCreate)
-	}
-	// 坏样本：其他执行器抢领 merge-context 与伪造 merge-report 均须 403。
-	code, body := clusterRequest(t, h, http.MethodGet, "/api/v1/merge-tasks/"+mergeTaskID+"/context",
-		map[string]string{"Authorization": "Bearer " + intruderToken}, nil)
-	if code != http.StatusForbidden {
-		t.Fatalf("cross-executor merge context: got %d want 403 (%v)", code, body)
-	}
-	code, body = clusterRequest(t, h, http.MethodPost, "/api/v1/merge-tasks/"+mergeTaskID+"/report",
-		map[string]string{"Authorization": "Bearer " + intruderToken}, map[string]any{
-			"status":       "merged",
-			"merge_commit": mergeCommit,
-		})
-	if code != http.StatusForbidden {
-		t.Fatalf("cross-executor merge report: got %d want 403 (%v)", code, body)
-	}
-	intruderState, stateErr := h.server.store.GetMergeTask(context.Background(), mergeTaskID)
-	if stateErr != nil || intruderState.Status != "queued" {
-		t.Fatalf("rejected merge report changed merge task: %+v err=%v", intruderState, stateErr)
-	}
-
-	code, ctxBody := clusterRequest(t, h, http.MethodGet, "/api/v1/merge-tasks/"+mergeTaskID+"/context",
-		map[string]string{"Authorization": "Bearer " + nodeToken}, nil)
-	if code != http.StatusOK {
-		t.Fatalf("merge context: got %d (%v)", code, ctxBody)
-	}
-	grant, _ := ctxBody["merge_grant"].(string)
-	if !strings.HasPrefix(grant, "mgg_") {
-		t.Fatalf("context returned invalid merge_grant: %v", ctxBody)
-	}
-	if ctxBody["target_base_branch"] != "refs/heads/dev/target" ||
-		ctxBody["source_task_branch"] != "refs/heads/maesgate/G090/base" {
-		t.Fatalf("merge context refs mismatch: %v", ctxBody)
-	}
-	if ctxBody["requirement_summary"] != "add b.txt to the repository" {
-		t.Fatalf("merge context requirement lost: %v", ctxBody)
-	}
-
-	// 持一次性 grant 推送目标分支：hook 校验并消费授权，状态推进到 pushing。
-	gitURL := h.http.URL + "/git/G090.git"
-	// 坏样本：其他执行器持 grant 推送目标分支必须被 hook 拒绝，且不得消费一次性授权。
-	out, err := gitPushHTTP(work, gitURL, mergeCommit+":refs/heads/dev/target",
-		"http.extraHeader=Authorization: Bearer "+intruderToken,
-		"http.extraHeader="+mergeGrantHeader+": "+grant,
-		"http.extraHeader="+mergeTaskHeader+": "+mergeTaskID)
-	if err == nil {
-		t.Fatalf("cross-executor merge push unexpectedly succeeded:\n%s", out)
-	}
-	if !strings.Contains(out, "bound to executor") {
-		t.Fatalf("expected executor binding rejection, got:\n%s", out)
-	}
-	// 坏样本：merge task 仓库与当前裸仓不一致时必须拒绝。
-	if _, dbErr := h.server.store.DB().ExecContext(context.Background(),
-		`UPDATE merge_tasks SET project_id = ? WHERE merge_task_id = ?`, "G-other", mergeTaskID); dbErr != nil {
-		t.Fatalf("tamper merge task project_id: %v", dbErr)
-	}
-	out, err = gitPushHTTP(work, gitURL, mergeCommit+":refs/heads/dev/target",
-		"http.extraHeader=Authorization: Bearer "+nodeToken,
-		"http.extraHeader="+mergeGrantHeader+": "+grant,
-		"http.extraHeader="+mergeTaskHeader+": "+mergeTaskID)
-	if err == nil {
-		t.Fatalf("wrong-repository merge push unexpectedly succeeded:\n%s", out)
-	}
-	if !strings.Contains(out, "does not match push repository") {
-		t.Fatalf("expected repository binding rejection, got:\n%s", out)
-	}
-	if _, dbErr := h.server.store.DB().ExecContext(context.Background(),
-		`UPDATE merge_tasks SET project_id = ? WHERE merge_task_id = ?`, "G090", mergeTaskID); dbErr != nil {
-		t.Fatalf("restore merge task project_id: %v", dbErr)
-	}
-	// 坏样本：目标分支与推送 ref 不一致时必须拒绝。
-	if _, dbErr := h.server.store.DB().ExecContext(context.Background(),
-		`UPDATE merge_tasks SET target_base_branch = ? WHERE merge_task_id = ?`, "refs/heads/dev/other", mergeTaskID); dbErr != nil {
-		t.Fatalf("tamper merge target branch: %v", dbErr)
-	}
-	out, err = gitPushHTTP(work, gitURL, mergeCommit+":refs/heads/dev/target",
-		"http.extraHeader=Authorization: Bearer "+nodeToken,
-		"http.extraHeader="+mergeGrantHeader+": "+grant,
-		"http.extraHeader="+mergeTaskHeader+": "+mergeTaskID)
-	if err == nil {
-		t.Fatalf("wrong-target-branch merge push unexpectedly succeeded:\n%s", out)
-	}
-	if !strings.Contains(out, "does not match pushed ref") {
-		t.Fatalf("expected target branch binding rejection, got:\n%s", out)
-	}
-	if _, dbErr := h.server.store.DB().ExecContext(context.Background(),
-		`UPDATE merge_tasks SET target_base_branch = ? WHERE merge_task_id = ?`, "refs/heads/dev/target", mergeTaskID); dbErr != nil {
-		t.Fatalf("restore merge target branch: %v", dbErr)
-	}
-	out, err = gitPushHTTP(work, gitURL, mergeCommit+":refs/heads/dev/target",
-		"http.extraHeader=Authorization: Bearer "+nodeToken,
-		"http.extraHeader="+mergeGrantHeader+": "+grant,
-		"http.extraHeader="+mergeTaskHeader+": "+mergeTaskID)
-	if err != nil {
-		t.Fatalf("merge target push failed: %v\n%s", err, out)
-	}
-	if tip, tipErr := h.server.mgitStore.BranchTip(context.Background(), "G090", "refs/heads/dev/target"); tipErr != nil || tip != mergeCommit {
-		t.Fatalf("target tip after merge push = %q err=%v, want %q", tip, tipErr, mergeCommit)
-	}
-
-	// 坏样本：在回报前，先校验 project_id 偏离与坏血缘会在 pending_merge 组上被拦截。
-	// 先把 G090 回报完成，确认整组进入 done 并拒绝重复回报。
-	code, reported := clusterRequest(t, h, http.MethodPost, "/api/v1/merge-tasks/"+mergeTaskID+"/report",
-		map[string]string{"Authorization": "Bearer " + nodeToken}, map[string]any{
-			"status":       "merged",
-			"merge_commit": mergeCommit,
-			"merge_grant":  grant,
-		})
-	if code != http.StatusOK {
-		t.Fatalf("merge report: got %d (%v)", code, reported)
-	}
-	if reported["status"] != "merged" || reported["task_status"] != "done" {
-		t.Fatalf("merge report did not complete task: %v", reported)
-	}
-	if h.taskStatus(taskID) != "done" {
-		t.Fatalf("task status = %s, want done", h.taskStatus(taskID))
-	}
-	mergeTask, err := h.server.store.GetMergeTask(context.Background(), mergeTaskID)
-	if err != nil || mergeTask.Status != "merged" || mergeTask.MergeCommit != mergeCommit {
-		t.Fatalf("merge task row = %+v err=%v", mergeTask, err)
-	}
-	// 重复回报必须被拒绝。
-	code, _ = clusterRequest(t, h, http.MethodPost, "/api/v1/merge-tasks/"+mergeTaskID+"/report",
-		map[string]string{"Authorization": "Bearer " + nodeToken}, map[string]any{
-			"status":       "merged",
-			"merge_commit": mergeCommit,
-			"merge_grant":  grant,
-		})
-	if code != http.StatusConflict {
-		t.Fatalf("duplicate merge report: got %d want 409", code)
-	}
-
-	// 坏样本：另一个 pending_merge 组的 project_id 偏离与血缘不可验证的 merge_commit 必须被驳回。
-	badTaskID := h.createGroup("G090B")
-	h.mustDo(http.MethodPost, "/api/v1/groups/G090B/start", h.archToken, nil, http.StatusOK)
-	h.finishTask("G090B", badTaskID, "sess-g090b")
-	badBareDir, err := h.server.mgitStore.EnsureRepo(context.Background(), "G090B")
-	if err != nil {
-		t.Fatalf("ensure G090B repo: %v", err)
-	}
-	runGit(t, badBareDir, "fetch", work, "main:refs/heads/dev/target")
-	runGit(t, badBareDir, "fetch", work, "task-branch:refs/heads/maesgate/G090B/task/"+badTaskID)
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+badTaskID+"/approve-delivery", h.archToken, map[string]any{"summary": "approved"}, http.StatusOK)
-
-	code, badProject := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/G090B/git/merge",
-		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{
-			"base_branch": "dev/target",
-			"project_id":  "G-other",
-		})
-	if code != http.StatusBadRequest {
-		t.Fatalf("mismatched project_id merge: got %d want 400 (%v)", code, badProject)
-	}
-
-	code, badCreated := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/G090B/git/merge",
-		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{"base_branch": "dev/target"})
-	if code != http.StatusAccepted {
-		t.Fatalf("create second merge task: got %d (%v)", code, badCreated)
-	}
-	badMergeID, _ := badCreated["merge_task_id"].(string)
-	code, badCtx := clusterRequest(t, h, http.MethodGet, "/api/v1/merge-tasks/"+badMergeID+"/context",
-		map[string]string{"Authorization": "Bearer " + nodeToken}, nil)
-	if code != http.StatusOK {
-		t.Fatalf("bad merge context: got %d (%v)", code, badCtx)
-	}
-	badGrant, _ := badCtx["merge_grant"].(string)
-	code, badReport := clusterRequest(t, h, http.MethodPost, "/api/v1/merge-tasks/"+badMergeID+"/report",
-		map[string]string{"Authorization": "Bearer " + nodeToken}, map[string]any{
-			"status":       "merged",
-			"merge_commit": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-			"merge_grant":  badGrant,
-		})
-	if code != http.StatusConflict {
-		t.Fatalf("invalid lineage report: got %d want 409 (%v)", code, badReport)
-	}
-	if helperErrCode(badReport) != "merge_lineage_invalid" {
-		t.Fatalf("invalid lineage code = %v", badReport)
-	}
-	badTask, _ := h.server.store.GetMergeTask(context.Background(), badMergeID)
-	if badTask.Status != "failed" {
-		t.Fatalf("invalid lineage merge task status = %q, want failed", badTask.Status)
-	}
-
-	// 坏样本：删除分支必须校验任务归属任务组，并拒绝伪造仓库查询参数（先在裸仓写入临时任务 ref 测删除端点）。
-	runGit(t, bareDir, "fetch", work, "task-branch:refs/heads/maesgate/G090/task/"+taskID)
-	if otherTask := h.createGroup("G091"); otherTask == "" {
-		t.Fatalf("create other group failed")
-	}
-	code, badDelete := clusterRequest(t, h, http.MethodDelete, "/api/v1/groups/G091/git/branches/"+taskID,
-		map[string]string{"Authorization": "Bearer " + h.archToken}, nil)
-	if code != http.StatusNotFound {
-		t.Fatalf("cross-group branch delete: got %d want 404 (%v)", code, badDelete)
-	}
-	code, badDelete = clusterRequest(t, h, http.MethodDelete, "/api/v1/groups/G090/git/branches/"+taskID+"?repo_id=G091",
-		map[string]string{"Authorization": "Bearer " + h.archToken}, nil)
-	if code != http.StatusBadRequest {
-		t.Fatalf("mismatched repo_id branch delete: got %d want 400 (%v)", code, badDelete)
-	}
-	if _, err := h.server.mgitStore.ResolveRef(context.Background(), "G090", "refs/heads/maesgate/G090/task/"+taskID); err != nil {
-		t.Fatalf("task branch should still exist after rejected deletes: %v", err)
-	}
-
-	// 删除留档任务分支 ref。
-	code, deleted := clusterRequest(t, h, http.MethodDelete, "/api/v1/groups/G090/git/branches/"+taskID,
-		map[string]string{"Authorization": "Bearer " + h.archToken}, nil)
-	if code != http.StatusOK || deleted["deleted"] != true {
-		t.Fatalf("delete archived branch: got %d (%v)", code, deleted)
-	}
-	if _, err := h.server.mgitStore.ResolveRef(context.Background(), "G090", "refs/heads/maesgate/G090/task/"+taskID); !errors.Is(err, mgit.ErrRefNotFound) {
-		t.Fatalf("task branch should be gone, ResolveRef err=%v", err)
-	}
-}
-
-// TestClusterMergeLineageRequiresCurrentBaseTip 验证 merge_commit 必须等于目标 base 分支当前 tip，
-// 防止提交 base 祖先上的无关旧 commit 绕过血缘校验。
-func TestClusterMergeLineageRequiresCurrentBaseTip(t *testing.T) {
-	h := newHarness(t)
-	setupClusterHookHelper(t, h)
-	nodeToken := createExecutorNode(t, h, "node-lineage", "dsh")
-
-	taskID := h.createGroup("G100")
-	h.mustDo(http.MethodPost, "/api/v1/groups/G100/start", h.archToken, nil, http.StatusOK)
-	h.finishTask("G100", taskID, "sess-lineage")
-
-	work := t.TempDir()
-	runGit(t, work, "init", "-b", "main")
-	runGit(t, work, "config", "user.name", "MaesGate Test")
-	runGit(t, work, "config", "user.email", "test@maesgate.local")
-	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("a\n"), 0o644); err != nil {
-		t.Fatalf("write a.txt: %v", err)
-	}
-	runGit(t, work, "add", "-A")
-	runGit(t, work, "commit", "-m", "base commit")
-	c1 := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-	runGit(t, work, "checkout", "-b", "task-branch")
-	if err := os.WriteFile(filepath.Join(work, "b.txt"), []byte("b\n"), 0o644); err != nil {
-		t.Fatalf("write b.txt: %v", err)
-	}
-	runGit(t, work, "add", "-A")
-	runGit(t, work, "commit", "-m", "task commit")
-	runGit(t, work, "checkout", "main")
-	runGit(t, work, "checkout", "-b", "base-branch", c1)
-	runGit(t, work, "merge", "--no-ff", "task-branch", "-m", "merge task into base")
-	mergeCommit := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-
-	bareDir, err := h.server.mgitStore.EnsureRepo(context.Background(), "G100")
-	if err != nil {
-		t.Fatalf("ensure managed repo: %v", err)
-	}
-	runGit(t, bareDir, "fetch", work, "main:refs/heads/dev/target")
-	runGit(t, bareDir, "fetch", work, "task-branch:refs/heads/maesgate/G100/task/"+taskID)
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/approve-delivery", h.archToken, map[string]any{"summary": "approved"}, http.StatusOK)
-
-	code, created := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/G100/git/merge",
-		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{
-			"base_branch":         "dev/target",
-			"requirement_summary": "add b.txt to the repository",
-			"change_summary":      "adds b.txt",
-		})
-	if code != http.StatusAccepted {
-		t.Fatalf("create merge task: got %d (%v)", code, created)
-	}
-	mergeTaskID, _ := created["merge_task_id"].(string)
-	grant, _ := created["merge_grant"].(string)
-	if mergeTaskID == "" || !strings.HasPrefix(grant, "mgg_") {
-		t.Fatalf("create merge task returned invalid ids: %v", created)
-	}
-
-	gitURL := h.http.URL + "/git/G100.git"
-	out, err := gitPushHTTP(work, gitURL, mergeCommit+":refs/heads/dev/target",
-		"http.extraHeader=Authorization: Bearer "+nodeToken,
-		"http.extraHeader="+mergeGrantHeader+": "+grant,
-		"http.extraHeader="+mergeTaskHeader+": "+mergeTaskID)
-	if err != nil {
-		t.Fatalf("merge target push failed: %v\n%s", err, out)
-	}
-
-	// 在回报前推进目标分支 tip，使旧 mergeCommit 不再是当前目标分支 tip。
-	if err := os.WriteFile(filepath.Join(work, "c.txt"), []byte("c\n"), 0o644); err != nil {
-		t.Fatalf("write c.txt: %v", err)
-	}
-	runGit(t, work, "add", "-A")
-	runGit(t, work, "commit", "-m", "advance target after merge push")
-	advancedTip := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-	if advancedTip == mergeCommit {
-		t.Fatalf("target branch tip did not advance")
-	}
-	runGit(t, bareDir, "fetch", work, "base-branch:refs/heads/dev/target")
-	if tip, tipErr := h.server.mgitStore.BranchTip(context.Background(), "G100", "refs/heads/dev/target"); tipErr != nil || tip != advancedTip {
-		t.Fatalf("target tip after advance = %q err=%v, want %q", tip, tipErr, advancedTip)
-	}
-
-	code, badReport := clusterRequest(t, h, http.MethodPost, "/api/v1/merge-tasks/"+mergeTaskID+"/report",
-		map[string]string{"Authorization": "Bearer " + nodeToken}, map[string]any{
-			"status":       "merged",
-			"merge_commit": mergeCommit,
-			"merge_grant":  grant,
-		})
-	if code != http.StatusConflict || helperErrCode(badReport) != "merge_lineage_invalid" {
-		t.Fatalf("stale merge commit report: got %d (%v), want 409 merge_lineage_invalid", code, badReport)
-	}
+	_ = headSHA
 }

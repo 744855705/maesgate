@@ -88,22 +88,22 @@ func TestV3CreateGroupSpecStdin(t *testing.T) {
 	}
 }
 
-// TestV3CreateGroupLegacyV2File 覆盖旧 v2 --file 兼容（无 stages 字段走 /api/v1/groups）。
-func TestV3CreateGroupLegacyV2File(t *testing.T) {
+// TestV3CreateGroupFileAlwaysRoutesToV3 校验 --file 建组始终路由到 /api/v1/v3/groups（零 v2 回退）。
+func TestV3CreateGroupFileAlwaysRoutesToV3(t *testing.T) {
 	srv, capture := newV3CLIHub(t, nil)
 	archID := setupWatchAgent(t, "architect", srv.URL, "tok-arch-v3")
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "group.json")
-	if err := os.WriteFile(filePath, []byte(`{"group_id":"G2","repo_path":"/tmp/repo","base_commit":"abc","tasks":[{"task_id":"G2-T1"}]}`), 0o600); err != nil {
+	if err := os.WriteFile(filePath, []byte(`{"group_id":"G2","repo_path":"/tmp/repo","base_commit":"abc","stages":[]}`), 0o600); err != nil {
 		t.Fatalf("write spec: %v", err)
 	}
 	res := runCLI(t, "task", "create-group", "--file", filePath, "--hub", "local", "--agent", archID)
 	if res.code != 0 {
-		t.Fatalf("legacy v2 create-group failed: code=%d stderr=%s", res.code, res.stderr)
+		t.Fatalf("v3 create-group --file failed: code=%d stderr=%s", res.code, res.stderr)
 	}
 	_, path, _, _ := capture.snapshot()
-	if path != "/api/v1/groups" {
-		t.Fatalf("legacy v2 create-group routed to %q, want /api/v1/groups", path)
+	if path != "/api/v1/v3/groups" {
+		t.Fatalf("create-group --file routed to %q, want /api/v1/v3/groups", path)
 	}
 }
 
@@ -193,17 +193,112 @@ func TestV3ApprovePlanBatch(t *testing.T) {
 	}
 }
 
-// TestV3ShortApprovePlanSingleTask uses the v2 single-task route.
+// TestV3ShortApprovePlanSingleTask routes single-task approve-plan through v3 wave approve-plans.
 func TestV3ShortApprovePlanSingleTask(t *testing.T) {
-	srv, capture := newV3CLIHub(t, nil)
+	srv, capture := newV3CLIHub(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/tasks/G1-T1" {
+			_, _ = w.Write([]byte(`{"task_id":"G1-T1","stage_id":"G1-S1","wave_number":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
 	archID := setupWatchAgent(t, "architect", srv.URL, "tok-arch-v3")
 	res := runCLI(t, "task", "approve-plan", "G1-T1", "--reason", "ok", "--hub", "local", "--agent", archID)
 	if res.code != 0 {
 		t.Fatalf("approve-plan failed: %s", res.stderr)
 	}
-	method, path, _, _ := capture.snapshot()
-	if method != http.MethodPost || path != "/api/v1/tasks/G1-T1/approve-plan" {
+	method, path, _, body := capture.snapshot()
+	if method != http.MethodPost || path != "/api/v1/v3/waves/G1-S1-w1/approve-plans" {
 		t.Fatalf("approve-plan -> %s %s", method, path)
+	}
+	if ids, _ := body["task_ids"].([]any); len(ids) != 1 || ids[0] != "G1-T1" {
+		t.Fatalf("approve-plan task_ids = %v", body["task_ids"])
+	}
+}
+
+// TestV3SubmitPlanAndVerifyLocalGatesWired verifies submit-plan --dir,
+// start-execution --dir, and submit-verify --dir run the local v3 gates.
+func TestV3SubmitPlanAndVerifyLocalGatesWired(t *testing.T) {
+	srv, capture := newV3CLIHub(t, nil)
+	execID := setupWatchAgent(t, "executor", srv.URL, "tok-exec-v3")
+
+	repo := t.TempDir()
+	run := func(args ...string) string {
+		out, err := execGit(t, repo, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+		return strings.TrimSpace(out)
+	}
+	run("init", "-q", "-b", "main")
+	run("config", "user.name", "Gate Tester")
+	run("config", "user.email", "gate@example.com")
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n"), 0o644); err != nil {
+		t.Fatalf("write app.go: %v", err)
+	}
+	run("add", "app.go")
+	run("-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+	baseSHA := run("rev-parse", "HEAD")
+
+	// 1) submit-plan --dir rejects forbidden sensitive path (.env) BEFORE calling Hub.
+	badPlan := runCLI(t, "task", "submit-plan", "G1-T1", "--hub", "local", "--agent", execID,
+		"--dir", repo, "--files", ".env", "--commands", "true", "--summary", "bad")
+	if badPlan.code == 0 {
+		t.Fatalf("submit-plan with .env must fail locally, stdout=%s", badPlan.stdout)
+	}
+	if method, _, _, _ := capture.snapshot(); method != "" {
+		t.Fatalf("local precheck rejection must not hit Hub, got %s", method)
+	}
+
+	// 2) submit-plan --dir with valid file routes to POST /api/v1/v3/tasks/G1-T1/plan.
+	okPlan := runCLI(t, "task", "submit-plan", "G1-T1", "--hub", "local", "--agent", execID,
+		"--dir", repo, "--files", "app.go", "--commands", "true", "--summary", "update app")
+	if okPlan.code != 0 {
+		t.Fatalf("submit-plan failed: %s", okPlan.stderr)
+	}
+	if method, path, _, _ := capture.snapshot(); method != http.MethodPost || path != "/api/v1/v3/tasks/G1-T1/plan" {
+		t.Fatalf("submit-plan -> %s %s", method, path)
+	}
+
+	// 3) start-execution --dir routes to v3 and creates .worktrees/G1/G1-T1.
+	startRes := runCLI(t, "task", "start-execution", "G1-T1", "--hub", "local", "--agent", execID,
+		"--approval-id", "ap-1", "--dir", repo, "--group", "G1", "--base-commit", baseSHA)
+	if startRes.code != 0 {
+		t.Fatalf("start-execution failed: %s", startRes.stderr)
+	}
+	wtPath := filepath.Join(repo, ".worktrees", "G1", "G1-T1")
+	if _, err := os.Stat(wtPath); err != nil {
+		t.Fatalf("start-execution must create group worktree %s: %v", wtPath, err)
+	}
+
+	// 4) submit-verify --dir rejects out-of-scope edits locally.
+	if err := os.WriteFile(filepath.Join(wtPath, "extra.go"), []byte("package app\n"), 0o644); err != nil {
+		t.Fatalf("write extra.go: %v", err)
+	}
+	badVerify := runCLI(t, "task", "submit-verify", "G1-T1", "--hub", "local", "--agent", execID,
+		"--dir", wtPath, "--group", "G1", "--base-sha", baseSHA, "--scope", "app.go", "--commands", "true", "--no-push")
+	if badVerify.code == 0 {
+		t.Fatalf("submit-verify with out-of-scope file must fail locally")
+	}
+	_ = os.Remove(filepath.Join(wtPath, "extra.go"))
+
+	// 5) submit-verify --dir with in-scope edit runs local gate, commits, and calls /api/v1/v3/tasks/G1-T1/verify.
+	if err := os.WriteFile(filepath.Join(wtPath, "app.go"), []byte("package app\n// updated\n"), 0o644); err != nil {
+		t.Fatalf("update app.go: %v", err)
+	}
+	okVerify := runCLI(t, "task", "submit-verify", "G1-T1", "--hub", "local", "--agent", execID,
+		"--dir", wtPath, "--group", "G1", "--base-sha", baseSHA, "--scope", "app.go", "--commands", "true", "--summary", "done", "--no-push")
+	if okVerify.code != 0 {
+		t.Fatalf("submit-verify failed: code=%d stdout=%s stderr=%s", okVerify.code, okVerify.stdout, okVerify.stderr)
+	}
+	method, path, _, body := capture.snapshot()
+	if method != http.MethodPost || path != "/api/v1/v3/tasks/G1-T1/verify" {
+		t.Fatalf("submit-verify -> %s %s", method, path)
+	}
+	sha, _ := body["verified_task_head_sha"].(string)
+	if len(sha) < 7 || sha == baseSHA {
+		t.Fatalf("submit-verify must send new verified_task_head_sha, got %q (base=%q)", sha, baseSHA)
 	}
 }
 

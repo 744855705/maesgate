@@ -17,7 +17,7 @@ import (
 // a real `git http-backend`, a real temporary bare repository and real git
 // push/fetch clients. The generated pre-receive hook delegates to
 // TestPreReceiveHelper (this same test binary) so the ACL code path is the
-// production ValidateRefUpdate code.
+// production ValidateV3RefUpdate matrix.
 func TestSmartHTTPPushFetchAndPreReceive(t *testing.T) {
 	requireGit(t)
 	setupGitIsolation(t)
@@ -30,94 +30,67 @@ func TestSmartHTTPPushFetchAndPreReceive(t *testing.T) {
 	initWorkRepo(t, work)
 	c1 := strings.TrimSpace(gitOK(t, work, "rev-parse", "HEAD"))
 
-	// 1. Push a task branch via Smart HTTP: the bare repo is lazily created.
-	gitOK(t, work, "push", basicURL(server.URL, "exec-t1", "tok", repoID),
-		"refs/heads/main:refs/heads/maesgate/G1/task/T1")
-	if tip := storeBranchTip(t, store, repoID, "refs/heads/maesgate/G1/task/T1"); tip != c1 {
-		t.Fatalf("task branch tip = %q, want %q", tip, c1)
-	}
-
-	// 2. Fetch the pushed branch through Smart HTTP (git-upload-pack).
-	fetchDir := t.TempDir()
-	gitOK(t, fetchDir, "init", "-b", "main")
-	gitOK(t, fetchDir, "fetch", basicURL(server.URL, "reader", "tok", repoID),
-		"refs/heads/maesgate/G1/task/T1")
-	if fetched := strings.TrimSpace(gitOK(t, fetchDir, "rev-parse", "FETCH_HEAD")); fetched != c1 {
-		t.Fatalf("fetched commit = %q, want %q", fetched, c1)
-	}
-
-	// 3. Base ref push without a merge grant must be rejected by the real
-	// server-side pre-receive hook.
+	// 1. Executor cannot create immutable base ref.
 	out, err := runGit(t, work, "push", basicURL(server.URL, "exec-t1", "tok", repoID),
 		"refs/heads/main:refs/heads/maesgate/G1/base")
 	if err == nil {
-		t.Fatalf("base push without merge grant unexpectedly succeeded:\n%s", out)
-	}
-	if !strings.Contains(out, "merge grant") {
-		t.Fatalf("expected pre-receive rejection mentioning merge grant, got:\n%s", out)
+		t.Fatalf("executor base push unexpectedly succeeded:\n%s", out)
 	}
 
-	// 4. Base ref push with a valid merge grant is allowed.
-	gitOK(t, work, "push", basicURL(server.URL, "merger", "tok", repoID),
+	// 2. Architect creates immutable base ref once via Smart HTTP.
+	gitOK(t, work, "push", basicURL(server.URL, "architect", "tok", repoID),
 		"refs/heads/main:refs/heads/maesgate/G1/base")
 	if tip := storeBranchTip(t, store, repoID, "refs/heads/maesgate/G1/base"); tip != c1 {
 		t.Fatalf("base tip = %q, want %q", tip, c1)
 	}
 
-	// 5. Fast-forward advancement of base is allowed with the grant.
+	// 3. Updating or deleting immutable base ref is always rejected (even by architect).
 	c2 := commitFile(t, work, "second.txt", "second\n", "second commit")
-	gitOK(t, work, "push", basicURL(server.URL, "merger", "tok", repoID),
+	out, err = runGit(t, work, "push", basicURL(server.URL, "architect", "tok", repoID),
 		"refs/heads/main:refs/heads/maesgate/G1/base")
-	if tip := storeBranchTip(t, store, repoID, "refs/heads/maesgate/G1/base"); tip != c2 {
-		t.Fatalf("base tip after fast-forward = %q, want %q", tip, c2)
-	}
-
-	// 6. Force-pushing base backwards is rejected even with a merge grant.
-	out, err = runGit(t, work, "push", "--force", basicURL(server.URL, "merger", "tok", repoID),
-		c1+":refs/heads/maesgate/G1/base")
 	if err == nil {
-		t.Fatalf("force-push of base unexpectedly succeeded:\n%s", out)
+		t.Fatalf("base update unexpectedly succeeded:\n%s", out)
 	}
-	if !strings.Contains(out, "non-fast-forward") {
-		t.Fatalf("expected non-fast-forward rejection, got:\n%s", out)
-	}
-	if tip := storeBranchTip(t, store, repoID, "refs/heads/maesgate/G1/base"); tip != c2 {
-		t.Fatalf("base tip changed after rejected force-push: %q", tip)
+	out, err = runGit(t, work, "push", basicURL(server.URL, "architect", "tok", repoID),
+		":refs/heads/maesgate/G1/base")
+	if err == nil {
+		t.Fatalf("base deletion unexpectedly succeeded:\n%s", out)
 	}
 
-	// 7. Another executor cannot write somebody else's task branch.
+	// 4. Client pushes to Hub-internal refs (group/merged) are always rejected.
+	out, err = runGit(t, work, "push", basicURL(server.URL, "architect", "tok", repoID),
+		"refs/heads/main:refs/heads/maesgate/G1/group")
+	if err == nil {
+		t.Fatalf("client push to group ref unexpectedly succeeded:\n%s", out)
+	}
+
+	// 5. Executor with valid plan_approval credential pushes its bound task branch.
+	gitOK(t, work, "push", basicURL(server.URL, "exec-t1", "tok", repoID),
+		"refs/heads/main:refs/heads/maesgate/G1/task/T1")
+	if tip := storeBranchTip(t, store, repoID, "refs/heads/maesgate/G1/task/T1"); tip != c2 {
+		t.Fatalf("task branch tip = %q, want %q", tip, c2)
+	}
+
+	// 6. Fetch the pushed branch through Smart HTTP (git-upload-pack).
+	fetchDir := t.TempDir()
+	gitOK(t, fetchDir, "init", "-b", "main")
+	gitOK(t, fetchDir, "fetch", basicURL(server.URL, "reader", "tok", repoID),
+		"refs/heads/maesgate/G1/task/T1")
+	if fetched := strings.TrimSpace(gitOK(t, fetchDir, "rev-parse", "FETCH_HEAD")); fetched != c2 {
+		t.Fatalf("fetched commit = %q, want %q", fetched, c2)
+	}
+
+	// 7. Another executor cannot write somebody else's task branch, and deletion is rejected.
+	_ = commitFile(t, work, "second.txt", "third\n", "third commit")
 	out, err = runGit(t, work, "push", basicURL(server.URL, "exec-t2", "tok", repoID),
 		"refs/heads/main:refs/heads/maesgate/G1/task/T1")
 	if err == nil {
 		t.Fatalf("cross-task push unexpectedly succeeded:\n%s", out)
 	}
-	if !strings.Contains(out, "binding mismatch") {
-		t.Fatalf("expected binding mismatch rejection, got:\n%s", out)
-	}
-
-	// 8. The bound executor can fast-forward its own task branch.
-	gitOK(t, work, "push", basicURL(server.URL, "exec-t1", "tok", repoID),
-		"refs/heads/main:refs/heads/maesgate/G1/task/T1")
-	if tip := storeBranchTip(t, store, repoID, "refs/heads/maesgate/G1/task/T1"); tip != c2 {
-		t.Fatalf("task branch tip after update = %q, want %q", tip, c2)
-	}
-
-	// 9. Non-executor role and branch deletion via push are rejected.
-	out, err = runGit(t, work, "push", basicURL(server.URL, "architect", "tok", repoID),
-		"refs/heads/main:refs/heads/maesgate/G1/task/T2")
-	if err == nil {
-		t.Fatalf("architect push unexpectedly succeeded:\n%s", out)
-	}
-	if !strings.Contains(out, "role is not allowed") {
-		t.Fatalf("expected role rejection, got:\n%s", out)
-	}
 	out, err = runGit(t, work, "push", basicURL(server.URL, "exec-t1", "tok", repoID),
 		":refs/heads/maesgate/G1/task/T1")
 	if err == nil {
 		t.Fatalf("task branch deletion via push unexpectedly succeeded:\n%s", out)
-	}
-	if !strings.Contains(out, "deletion") {
-		t.Fatalf("expected deletion rejection, got:\n%s", out)
 	}
 }
 
@@ -130,34 +103,27 @@ func TestPreReceiveHelper(t *testing.T) {
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	grantValid := strings.EqualFold(os.Getenv("MAESGATE_GIT_MERGE_GRANT_VALID"), "true")
+	credValid := strings.EqualFold(os.Getenv("MAESGATE_TEST_CRED_VALID"), "true")
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) != 3 {
 			fmt.Fprintf(os.Stderr, "maesgate pre-receive: malformed update line %q\n", scanner.Text())
 			os.Exit(1)
 		}
-		in := RefUpdateInput{
-			Ref:             fields[2],
-			OldSHA:          fields[0],
-			NewSHA:          fields[1],
-			GroupID:         os.Getenv(EnvGroupID),
-			TaskID:          os.Getenv(EnvTaskID),
-			Role:            os.Getenv(EnvRole),
-			MergeGrantValid: grantValid,
-			MergeGrantGroup: os.Getenv("MAESGATE_GIT_MERGE_GRANT_GROUP"),
-			MergeGrantRef:   os.Getenv("MAESGATE_GIT_MERGE_GRANT_REF"),
+		in := V3RefUpdateInput{
+			Ref:              fields[2],
+			OldSHA:           fields[0],
+			NewSHA:           fields[1],
+			GroupID:          os.Getenv(EnvGroupID),
+			TaskID:           os.Getenv(EnvTaskID),
+			Role:             os.Getenv(EnvRole),
+			NodeID:           os.Getenv(EnvNodeID),
+			CredentialValid:  credValid,
+			CredentialKind:   os.Getenv("MAESGATE_TEST_CRED_KIND"),
+			CredentialTaskID: os.Getenv(EnvTaskID),
+			ApprovedScope:    []string{"README.md", "second.txt"},
 		}
-		if _, ok := ParseBaseRef(in.Ref); ok && !IsZeroSHA(in.OldSHA) && !IsZeroSHA(in.NewSHA) {
-			check := exec.Command("git", "merge-base", "--is-ancestor", in.OldSHA, in.NewSHA)
-			if gitDir := os.Getenv("GIT_DIR"); gitDir != "" {
-				check.Dir = gitDir
-			}
-			if err := check.Run(); err != nil {
-				in.NonFastForward = true
-			}
-		}
-		if err := ValidateRefUpdate(in); err != nil {
+		if err := ValidateV3RefUpdate(in); err != nil {
 			fmt.Fprintf(os.Stderr, "maesgate pre-receive: %v\n", err)
 			os.Exit(1)
 		}
@@ -255,8 +221,7 @@ func smartAuth(r *http.Request, rid string) (*AuthIdentity, error) {
 	}
 	ident := &AuthIdentity{
 		Env: map[string]string{
-			"MGIT_TEST_HOOK":                "1",
-			"MAESGATE_GIT_MERGE_GRANT_VALID": "false",
+			"MGIT_TEST_HOOK": "1",
 		},
 	}
 	switch user {
@@ -265,17 +230,15 @@ func smartAuth(r *http.Request, rid string) (*AuthIdentity, error) {
 		ident.Role = "executor"
 		ident.GroupID = testGroup
 		ident.TaskID = testTask
+		ident.Env["MAESGATE_TEST_CRED_VALID"] = "true"
+		ident.Env["MAESGATE_TEST_CRED_KIND"] = V3CredentialKindPlanApproval
 	case "exec-t2":
 		ident.NodeID = "node-2"
 		ident.Role = "executor"
 		ident.GroupID = testGroup
 		ident.TaskID = "T2"
-	case "merger":
-		ident.NodeID = "node-1"
-		ident.Role = "executor"
-		ident.GroupID = testGroup
-		ident.Env["MAESGATE_GIT_MERGE_GRANT_VALID"] = "true"
-		ident.Env["MAESGATE_GIT_MERGE_GRANT_REF"] = "refs/heads/maesgate/G1/base"
+		ident.Env["MAESGATE_TEST_CRED_VALID"] = "true"
+		ident.Env["MAESGATE_TEST_CRED_KIND"] = V3CredentialKindPlanApproval
 	case "architect":
 		ident.NodeID = "arch"
 		ident.Role = "architect"

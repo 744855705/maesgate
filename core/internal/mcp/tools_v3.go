@@ -32,6 +32,8 @@ func (s *Server) v3ArchitectTools() []tool {
 		s.v3ReassignExecutorTool(),
 		s.v3AddTaskTool(),
 		s.v3ApprovePlanTool(),
+		s.v3RejectPlanTool(),
+		s.v3RequestReworkTool(),
 		s.v3ApproveWaveTool(),
 		s.v3ResolveEscalationTool(),
 		s.v3HoldTool(),
@@ -99,7 +101,6 @@ func (s *Server) v3CreateGroupTool() tool {
 			"manifest_path":            strProp("可选：清单路径"),
 			"integration_branch":       strProp("可选：集成分支名"),
 			"owner_architect":          strProp("可选：归属架构师"),
-			"parent_group_id":          strProp("可选：父任务组 ID"),
 			"dispatch_mode":            strProp("可选：gated|auto"),
 			"default_executor":         strProp("组级默认执行器"),
 			"default_model":            strProp("组级默认模型"),
@@ -430,11 +431,11 @@ func (s *Server) v3ExecutorsTool() tool {
 func (s *Server) v3PendingActionsTool() tool {
 	return tool{
 		Name:        "v3_pending_actions",
-		Description: "【Architect 特权 v3】按大组补收待办（含持久游标）：GET /api/v1/v3/groups/{gid}/pending-actions。",
+		Description: "【Architect 特权 v3】按大组或全局补收待办（含持久游标）：GET /api/v1/v3/groups/{gid}/pending-actions 或 /api/v1/v3/pending-actions。",
 		InputSchema: jsonObject(map[string]any{
-			"group_id":  strProp("任务组 ID"),
+			"group_id":  strProp("可选：任务组 ID（省略返回全部未闭环大组待办）"),
 			"since_seq": numProp("可选：持久游标 since_seq"),
-		}, "group_id"),
+		}),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
 				GroupID  string `json:"group_id"`
@@ -443,12 +444,13 @@ func (s *Server) v3PendingActionsTool() tool {
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
 			}
-			if err := s.requiredString("group_id", in.GroupID); err != nil {
-				return nil, err
-			}
-			path := "/api/v1/v3/groups/" + pathEscape(in.GroupID) + "/pending-actions"
-			if in.SinceSeq > 0 {
-				path += fmt.Sprintf("?since_seq=%d", in.SinceSeq)
+			gid := strings.TrimSpace(in.GroupID)
+			path := "/api/v1/v3/pending-actions"
+			if gid != "" {
+				path = "/api/v1/v3/groups/" + pathEscape(gid) + "/pending-actions"
+				if in.SinceSeq > 0 {
+					path += fmt.Sprintf("?since_seq=%d", in.SinceSeq)
+				}
 			}
 			return s.call(ctx, http.MethodGet, path, nil)
 		},
@@ -549,11 +551,11 @@ func (s *Server) v3AddTaskTool() tool {
 					stageID = strings.TrimSpace(snap.Stages[len(snap.Stages)-1].StageID)
 				}
 			}
-			if stageID != "" {
-				payload["stage_id"] = stageID
-				return s.v3Call(ctx, http.MethodPost, "/api/v1/v3/stages/"+pathEscape(stageID)+"/waves", map[string]any{"tasks": []any{payload}}, requestID)
+			if stageID == "" {
+				return nil, fmt.Errorf("stage_id is required (no stage found in group %s)", gid)
 			}
-			return s.v3Call(ctx, http.MethodPost, "/api/v1/groups/"+pathEscape(gid)+"/tasks", payload, requestID)
+			payload["stage_id"] = stageID
+			return s.v3Call(ctx, http.MethodPost, "/api/v1/v3/stages/"+pathEscape(stageID)+"/waves", map[string]any{"tasks": []any{payload}}, requestID)
 		},
 	}
 }
@@ -561,9 +563,9 @@ func (s *Server) v3AddTaskTool() tool {
 func (s *Server) v3ApprovePlanTool() tool {
 	return tool{
 		Name:        "v3_approve_plan",
-		Description: "【Architect 特权 v3】审批计划：单任务走 POST /api/v1/tasks/{tid}/approve-plan；batch=true 时按 Wave 批量审批 POST /api/v1/v3/waves/{wid}/approve-plans。",
+		Description: "【Architect 特权 v3】按 Wave 审批计划（支持传 Wave ID 或单个 Task ID）：POST /api/v1/v3/waves/{wid}/approve-plans。",
 		InputSchema: jsonObject(map[string]any{
-			"id":         strProp("任务 ID（batch=false）或 Wave ID（batch=true）"),
+			"id":         strProp("任务 ID 或 Wave ID"),
 			"batch":      map[string]any{"type": "boolean", "description": "可选：按 Wave 批量审批"},
 			"reason":     strProp("可选：批准理由"),
 			"task_ids":   arrayProp("可选：批量审批指定任务 ID"),
@@ -586,9 +588,6 @@ func (s *Server) v3ApprovePlanTool() tool {
 				return nil, err
 			}
 			id := strings.TrimSpace(in.ID)
-			if !in.Batch {
-				return s.v3Call(ctx, http.MethodPost, "/api/v1/tasks/"+pathEscape(id)+"/approve-plan", map[string]any{"reason": strings.TrimSpace(in.Reason)}, in.RequestID)
-			}
 			ids := in.TaskIDs
 			waveID := id
 			if !isV3WaveID(waveID) {
@@ -605,10 +604,88 @@ func (s *Server) v3ApprovePlanTool() tool {
 			if len(ids) > 0 {
 				body["task_ids"] = ids
 			}
+			if strings.TrimSpace(in.Reason) != "" {
+				body["reason"] = strings.TrimSpace(in.Reason)
+			}
 			if strings.TrimSpace(in.SessionID) != "" {
 				body["session_id"] = strings.TrimSpace(in.SessionID)
 			}
 			return s.v3Call(ctx, http.MethodPost, "/api/v1/v3/waves/"+pathEscape(waveID)+"/approve-plans", body, in.RequestID)
+		},
+	}
+}
+
+func (s *Server) v3RejectPlanTool() tool {
+	return tool{
+		Name:        "v3_reject_plan",
+		Description: "【Architect 特权 v3】打回任务施工计划：POST /api/v1/v3/tasks/{tid}/reject-plan。",
+		InputSchema: jsonObject(map[string]any{
+			"task_id":    strProp("任务 ID"),
+			"reason":     strProp("打回原因"),
+			"request_id": strProp("可选：显式幂等键"),
+		}, "task_id", "reason"),
+		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
+			var in struct {
+				TaskID    string `json:"task_id"`
+				Reason    string `json:"reason"`
+				RequestID string `json:"request_id"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("task_id", in.TaskID); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("reason", in.Reason); err != nil {
+				return nil, err
+			}
+			return s.v3Call(ctx, http.MethodPost, "/api/v1/v3/tasks/"+pathEscape(in.TaskID)+"/reject-plan", map[string]any{"reason": strings.TrimSpace(in.Reason)}, in.RequestID)
+		},
+	}
+}
+
+func (s *Server) v3RequestReworkTool() tool {
+	return tool{
+		Name:        "v3_request_rework",
+		Description: "【Architect 特权 v3】要求任务返工：POST /api/v1/v3/tasks/{tid}/rework。",
+		InputSchema: jsonObject(map[string]any{
+			"task_id":      strProp("任务 ID"),
+			"reason":       strProp("返工原因"),
+			"files":        arrayProp("可选：扩权文件列表"),
+			"commands":     arrayProp("可选：补充验证命令"),
+			"expand_scope": map[string]any{"type": "boolean", "description": "可选：是否申请扩大白名单"},
+			"request_id":   strProp("可选：显式幂等键"),
+		}, "task_id", "reason"),
+		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
+			var in struct {
+				TaskID      string   `json:"task_id"`
+				Reason      string   `json:"reason"`
+				Files       []string `json:"files"`
+				Commands    []string `json:"commands"`
+				ExpandScope bool     `json:"expand_scope"`
+				RequestID   string   `json:"request_id"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("task_id", in.TaskID); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("reason", in.Reason); err != nil {
+				return nil, err
+			}
+			body := map[string]any{
+				"reason":       strings.TrimSpace(in.Reason),
+				"expand_scope": in.ExpandScope,
+			}
+			if len(in.Files) > 0 {
+				body["proposed_files"] = in.Files
+				body["files"] = in.Files
+			}
+			if len(in.Commands) > 0 {
+				body["commands"] = in.Commands
+			}
+			return s.v3Call(ctx, http.MethodPost, "/api/v1/v3/tasks/"+pathEscape(in.TaskID)+"/rework", body, in.RequestID)
 		},
 	}
 }

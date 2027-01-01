@@ -231,6 +231,19 @@ func (s *Store) PutIdempotencyRecordIfAbsent(ctx context.Context, rec model.Idem
 	return got, created, nil
 }
 
+// PruneExpiredIdempotencyRecords 清理已过期的幂等键快照，避免 idempotency_keys 无限增长。
+func (s *Store) PruneExpiredIdempotencyRecords(ctx context.Context, now string) (int64, error) {
+	if strings.TrimSpace(now) == "" {
+		now = dbNow()
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM idempotency_keys WHERE expires_at <> '' AND expires_at <= ?`, now)
+	if err != nil {
+		return 0, fmt.Errorf("db: prune expired idempotency_keys: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // ---------------------------------------------------------------------------
 // GroupEvent：按大组单调递增 group_seq 的持久事件游标
 // ---------------------------------------------------------------------------

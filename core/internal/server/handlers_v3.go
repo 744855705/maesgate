@@ -18,6 +18,7 @@ import (
 	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/mgit"
 	"github.com/744855705/maesgate/core/internal/model"
+	"github.com/744855705/maesgate/core/internal/notify"
 )
 
 // ============================================================================
@@ -77,15 +78,15 @@ func (s *Server) registerV3Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/architect-begin", architectGuard(idemp("v3.task.architect_begin", s.handleV3ArchitectBegin)))
 	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/architect-finish", architectGuard(idemp("v3.task.architect_finish", s.handleV3ArchitectFinish)))
 	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/architect-abort", architectGuard(idemp("v3.task.architect_abort", s.handleV3ArchitectAbort)))
-	// 双端实时状态与执行器控制（nudge / trigger-continue 受单活租约去重保护）。
-	mux.HandleFunc("GET /api/v1/v3/presence", anyGuard(s.handleV3GlobalPresence))
-	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/presence", anyGuard(s.handleV3GroupPresence))
+	// 双端实时状态与执行器控制（仅架构师/管理员可查可操作；nudge / trigger-continue 受单活租约去重保护）。
+	mux.HandleFunc("GET /api/v1/v3/presence", architectGuard(s.handleV3GlobalPresence))
+	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/presence", architectGuard(s.handleV3GroupPresence))
 	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/nudge", architectGuard(idemp("v3.task.nudge", s.handleV3TaskNudge)))
 	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/trigger-continue", architectGuard(idemp("v3.task.trigger_continue", s.handleV3TaskTriggerContinue)))
 
 	// 架构师本地收口面板与离线清理队列可视化/重试。
 	mux.HandleFunc("POST /api/v1/v3/groups/{gid}/architect-probe", architectGuard(idemp("v3.group.architect_probe", s.handleV3ArchitectProbe)))
-	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/landing-panel", anyGuard(s.handleV3LandingPanel))
+	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/landing-panel", architectGuard(s.handleV3LandingPanel))
 
 	// 工作区预检与仅限人工管理员的「继续」闭环
 	mux.HandleFunc("POST /api/v1/v3/waves/{wid}/preflight", anyGuard(idemp("v3.wave.preflight", s.handleV3WavePreflight)))
@@ -93,12 +94,13 @@ func (s *Server) registerV3Routes(mux *http.ServeMux) {
 
 	// 持久事件游标（含 SSE）、pending-actions、清理队列与省额度指标
 	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/events", anyGuard(s.handleV3GroupEvents))
-	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/pending-actions", anyGuard(s.handleV3PendingActions))
+	mux.HandleFunc("GET /api/v1/v3/pending-actions", architectGuard(s.handleV3GlobalPendingActions))
+	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/pending-actions", architectGuard(s.handleV3PendingActions))
 	mux.HandleFunc("GET /api/v1/v3/cleanup-jobs", anyGuard(s.handleV3ListCleanupJobs))
 	mux.HandleFunc("POST /api/v1/v3/cleanup-jobs/{gid}/ack", anyGuard(idemp("v3.cleanup.ack", s.handleV3AckCleanupJobs)))
-	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/cleanup-jobs", anyGuard(s.handleV3GroupCleanupJobs))
+	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/cleanup-jobs", architectGuard(s.handleV3GroupCleanupJobs))
 	mux.HandleFunc("POST /api/v1/v3/cleanup-jobs/{job_id}/retry", architectGuard(idemp("v3.cleanup.retry", s.handleV3RetryCleanupJob)))
-	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/metrics", anyGuard(s.handleV3GroupMetrics))
+	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/metrics", architectGuard(s.handleV3GroupMetrics))
 }
 
 // ---------------------------------------------------------------------------
@@ -174,8 +176,8 @@ func v3BodyGroupID(r *http.Request, raw []byte) string {
 	return ""
 }
 
-// v3Idempotent 为 v3 写接口提供 X-Request-Id / body.request_id 幂等快照保护。
-// 幂等命中时直接返回首次成功快照，绝不重复执行 DAG/Git 副作用；并发首次写入由 PutIdempotencyRecordIfAbsent 仲裁。
+// v3Idempotent 为 v3 写接口提供按调用方隔离、并发串行化的 X-Request-Id / body.request_id 幂等保护。
+// 同一 (actor, request_id) 并发写入由进程内互斥锁串行化，绝不穿透双执行副作用，也绝不跨调用方泄露响应快照。
 func (s *Server) v3Idempotent(op string, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw, err := v3ReadRawBody(r)
@@ -191,8 +193,13 @@ func (s *Server) v3Idempotent(op string, fn http.HandlerFunc) http.HandlerFunc {
 			fn(w, r)
 			return
 		}
+		scopedKey := v3ActorScopeKey(r) + ":" + requestID
+		flightMu := s.v3IdempLock(scopedKey)
+		flightMu.Lock()
+		defer flightMu.Unlock()
+
 		operation := op
-		if rec, getErr := s.store.GetIdempotencyRecord(r.Context(), requestID); getErr == nil && rec != nil {
+		if rec, getErr := s.store.GetIdempotencyRecord(r.Context(), scopedKey); getErr == nil && rec != nil {
 			if rec.Operation != "" && rec.Operation != operation {
 				writeError(w, http.StatusConflict, "request_id_conflict", "request_id already used by another operation: "+rec.Operation)
 				return
@@ -213,7 +220,7 @@ func (s *Server) v3Idempotent(op string, fn http.HandlerFunc) http.HandlerFunc {
 		respBody := cw.buf.Bytes()
 		if status >= 200 && status < 300 && json.Valid(respBody) {
 			rec, created, putErr := s.store.PutIdempotencyRecordIfAbsent(r.Context(), model.IdempotencyRecord{
-				RequestID:    requestID,
+				RequestID:    scopedKey,
 				GroupID:      v3BodyGroupID(r, raw),
 				Operation:    operation,
 				ResponseJSON: string(respBody),
@@ -239,7 +246,7 @@ func (s *Server) v3Idempotent(op string, fn http.HandlerFunc) http.HandlerFunc {
 }
 
 // guardWorkspaceContinue 是 workspace continue 专属硬权限中间件：
-// 仅接受已认证 Admin Web Session（含 CSRF）或 VerifyAdminKey 通过的人工管理员 Admin Key；
+// 仅接受已认证 Admin Web Session（含 CSRF）或 VerifyAdminKey 通过的人工管理员 Admin Key（受速率限制）；
 // 任何 executor / architect Node Token 一律返回 403 forbidden。
 func (s *Server) guardWorkspaceContinue(fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -257,6 +264,10 @@ func (s *Server) guardWorkspaceContinue(fn http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		if adminKey != "" {
+			if s.loginLimiter != nil && !s.loginLimiter.Allow("ws_continue:"+clientIP(r)) {
+				writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts; try again later")
+				return
+			}
 			if s.authSvc != nil {
 				if ok, err := s.authSvc.VerifyAdminKey(r.Context(), adminKey); err == nil && ok {
 					p := authPrincipal{level: roleArchitect, role: RoleArchitect, admin: true}
@@ -464,8 +475,12 @@ func (s *Server) handleV3CreateGroup(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
-	if strings.TrimSpace(in.OwnerArchitect) == "" {
-		in.OwnerArchitect = s.callerArchitect(r)
+	if caller := s.callerArchitect(r); caller != "" {
+		if reqOwner := strings.TrimSpace(in.OwnerArchitect); reqOwner != "" && !strings.EqualFold(reqOwner, caller) {
+			writeArchitectMismatch(w, strings.TrimSpace(in.GroupID))
+			return
+		}
+		in.OwnerArchitect = caller
 	}
 	snap, err := s.engine.CreateV3Group(ctx, in)
 	if err != nil {
@@ -493,6 +508,7 @@ func (s *Server) handleV3CreateGroup(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(gid, "group_created")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"group_id":  gid,
@@ -508,7 +524,7 @@ func (s *Server) handleV3CreateGroup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleV3GetGroup(w http.ResponseWriter, r *http.Request) {
 	gid := strings.TrimSpace(r.PathValue("gid"))
-	if g, ok := s.v3CheckGroup(w, r, gid); !ok || g == nil {
+	if g, ok := s.v3RequireGroupParticipant(w, r, gid); !ok || g == nil {
 		return
 	}
 	snap, err := s.engine.GetV3GroupSnapshot(r.Context(), gid)
@@ -557,6 +573,7 @@ func (s *Server) handleV3AbandonGroup(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(gid, "group_abandoned")
 	g, _ := s.engine.GetGroup(ctx, gid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "group_id": gid, "status": model.GroupAbandoned, "group": g, "cleanup_node_ids": nodes})
 }
@@ -580,24 +597,23 @@ func (s *Server) handleV3MergeGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repoID := s.v3RepoID(ctx, gid)
+	nodes := s.v3ParticipatingNodeIDs(ctx, in.NodeIDs)
 	it, err := s.ExecuteGitIntent(ctx, GitIntentParams{
-		GroupID:     gid,
-		RepoID:      repoID,
-		Kind:        IntentKindCreateMergedRef,
-		TargetRef:   mgit.GroupMergedRef(gid),
-		TargetState: `{"group_status":"merged"}`,
-		EventType:   "group_merged",
-		PayloadJSON: v3MarshalPayload(map[string]any{"group_id": gid, "zero_token": true}),
+		GroupID:        gid,
+		RepoID:         repoID,
+		Kind:           IntentKindCreateMergedRef,
+		TargetRef:      mgit.GroupMergedRef(gid),
+		TargetState:    `{"group_status":"merged"}`,
+		EventType:      "group_merged",
+		PayloadJSON:    v3MarshalPayload(map[string]any{"group_id": gid, "zero_token": true}),
+		CleanupNodeIDs: nodes,
 	})
 	if err != nil {
 		s.v3WriteErr(w, err)
 		return
 	}
-	nodes := s.v3ParticipatingNodeIDs(ctx, in.NodeIDs)
-	if err := s.v3EnqueueGroupCleanupJobs(ctx, gid, nodes); err != nil {
-		s.v3WriteErr(w, err)
-		return
-	}
+	s.v3AfterMutation(gid, "group_merged")
+	s.v3NotifyMilestone(ctx, notify.EventGroupDone, gid, "", "任务组已合并，可本地收口", fmt.Sprintf("refs/heads/maesgate/%s/merged @ %s", gid, it.ExpectedNewSHA))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                true,
 		"group_id":          gid,
@@ -708,6 +724,8 @@ func (s *Server) handleV3StartStage(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(st.GroupID, "stage_started")
+	s.v3DispatchActiveWaveTasks(ctx, st.GroupID, sid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stage": snap.Stage, "waves": snap.Waves, "tasks": snap.Tasks, "snapshot": snap})
 }
 
@@ -721,6 +739,9 @@ func (s *Server) handleV3StageChecksResult(w http.ResponseWriter, r *http.Reques
 	}
 	g, ok := s.v3CheckGroup(w, r, st.GroupID)
 	if !ok || g == nil {
+		return
+	}
+	if !s.v3RequireStageExecutor(w, r, g, st) {
 		return
 	}
 	var in dag.V3StageCheckInput
@@ -745,6 +766,12 @@ func (s *Server) handleV3StageChecksResult(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		s.v3WriteErr(w, err)
 		return
+	}
+	s.v3AfterMutation(st.GroupID, "stage_checks_result")
+	if res.Outcome == dag.V3VerifyOutcomeAutoFixing {
+		s.v3DispatchStageRepair(ctx, g, res.Stage, res)
+	} else if res.Outcome == dag.V3VerifyOutcomeArchitectFixing {
+		s.v3NotifyMilestone(ctx, notify.EventEscalated, st.GroupID, "", "Stage 机械验收升级，需架构师介入", sid)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                      true,
@@ -771,6 +798,9 @@ func (s *Server) handleV3StageAutoFixComplete(w http.ResponseWriter, r *http.Req
 	if !ok || g == nil {
 		return
 	}
+	if !s.v3RequireStageExecutor(w, r, g, st) {
+		return
+	}
 	var in dag.V3StageAutoFixCompleteInput
 	if err := v3Decode(r, &in); err != nil {
 		s.v3WriteErr(w, err)
@@ -782,6 +812,11 @@ func (s *Server) handleV3StageAutoFixComplete(w http.ResponseWriter, r *http.Req
 	in.MGit = s.mgitStore
 	in.RepoID = repoID
 
+	// 前置状态与归属硬校验：绝不允许在未确认 Stage 处于 auto_fixing 前提前推进 group Ref。
+	if st.Status != model.StageVerifyFailedFixing || st.FixSubStatus != model.StageFixAutoFixing {
+		s.v3WriteErr(w, fmt.Errorf("%w: stage %s is not in verify_failed_fixing(auto_fixing), got %s(%s)", model.ErrInvalidTransition, sid, st.Status, st.FixSubStatus))
+		return
+	}
 	cleanPass := in.ErrorClass != model.ErrorClassInfraTransient && in.CleanTreeVerified && strings.TrimSpace(in.FixCommitSHA) != "" && strings.TrimSpace(in.VerifiedHeadSHA) == strings.TrimSpace(in.FixCommitSHA)
 	if cleanPass {
 		groupTip := s.v3GroupHead(ctx, repoID, st.GroupID)
@@ -814,6 +849,10 @@ func (s *Server) handleV3StageAutoFixComplete(w http.ResponseWriter, r *http.Req
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(st.GroupID, "stage_autofix_complete")
+	if res.Outcome == dag.V3VerifyOutcomeArchitectFixing {
+		s.v3NotifyMilestone(ctx, notify.EventEscalated, st.GroupID, "", "Stage 自动修复超限，需架构师介入", sid)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stage": res.Stage, "outcome": res.Outcome, "result": res})
 }
 
@@ -825,7 +864,11 @@ func (s *Server) handleV3StageAutoFixScopeExceeded(w http.ResponseWriter, r *htt
 		s.v3WriteErr(w, err)
 		return
 	}
-	if _, ok := s.v3CheckGroup(w, r, st.GroupID); !ok {
+	g, ok := s.v3CheckGroup(w, r, st.GroupID)
+	if !ok || g == nil {
+		return
+	}
+	if !s.v3RequireStageExecutor(w, r, g, st) {
 		return
 	}
 	var in struct {
@@ -843,6 +886,8 @@ func (s *Server) handleV3StageAutoFixScopeExceeded(w http.ResponseWriter, r *htt
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(st.GroupID, "stage_autofix_scope_exceeded")
+	s.v3NotifyMilestone(ctx, notify.EventEscalated, st.GroupID, "", "自动修复范围越界，需架构师介入", sid+": "+in.Reason)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stage": stage, "outcome": "architect_fixing"})
 }
 
@@ -874,6 +919,7 @@ func (s *Server) handleV3StageHelperReview(w http.ResponseWriter, r *http.Reques
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(st.GroupID, "stage_helper_review")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stage": res.Stage, "reviewed_commit_sha": in.ReviewedCommitSHA, "summary_lines": res.SummaryLines, "event": res.Event})
 }
 
@@ -912,6 +958,10 @@ func (s *Server) handleV3SealStage(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(st.GroupID, "stage_sealed")
+	if freshG, gErr := s.engine.GetGroup(ctx, st.GroupID); gErr == nil && freshG != nil && freshG.Status == model.GroupReadyToMerge {
+		s.v3NotifyMilestone(ctx, notify.EventGroupDone, st.GroupID, "", "任务组待人工合并", firstNonEmpty(freshG.Title, st.GroupID))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stage": sealed, "status": sealed.Status, "group_head_sha": headSHA})
 }
 
@@ -940,6 +990,7 @@ func (s *Server) handleV3RejectStage(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(st.GroupID, "stage_rejected")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stage": stage, "status": stage.Status, "fix_sub_status": stage.FixSubStatus})
 }
 
@@ -973,6 +1024,11 @@ func (s *Server) handleV3ApprovePlans(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(wv.GroupID, "plans_approved")
+	for _, t := range res.ApprovedTasks {
+		s.v3WakeTaskSession(ctx, t.TaskID, string(model.StatusApproved),
+			fmt.Sprintf("Gate 1 已批复，approval_id=%s，请执行 `maesgate-agent task start-execution %s --approval-id %s` 开始施工。", t.ApprovalID, t.TaskID, t.ApprovalID), false)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "wave": res.Wave, "approved_tasks": res.ApprovedTasks, "credentials": res.Credentials, "result": res})
 }
 
@@ -988,6 +1044,9 @@ func (s *Server) handleV3WaveMerge(w http.ResponseWriter, r *http.Request) {
 	if !ok || g == nil {
 		return
 	}
+	if !s.v3RequireWaveExecutor(w, r, wv) {
+		return
+	}
 	var in struct {
 		SessionID string `json:"session_id"`
 	}
@@ -996,7 +1055,6 @@ func (s *Server) handleV3WaveMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wv.WaveRole != model.WaveRoleExecutor {
-		s.v3WriteErr(w, fmt.Errorf("%w: wave merge only applies to executor waves", model.ErrInvalidTransition))
 		return
 	}
 	switch wv.Status {
@@ -1059,6 +1117,7 @@ func (s *Server) handleV3WaveMerge(w http.ResponseWriter, r *http.Request) {
 			s.v3WriteErr(w, err)
 			return
 		}
+		s.v3AfterMutation(wv.GroupID, "wave_merged_for_review")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":              true,
 			"merged":          true,
@@ -1075,6 +1134,12 @@ func (s *Server) handleV3WaveMerge(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.v3WriteErr(w, err)
 			return
+		}
+		s.v3AfterMutation(wv.GroupID, "wave_conflict")
+		if cr.Escalated {
+			s.v3NotifyMilestone(ctx, notify.EventMergeConflict, wv.GroupID, "", "Wave 冲突解决熔断，需架构师介入", wid)
+		} else {
+			s.v3DispatchWaveConflict(ctx, g, cr.Wave, cr, conflictFiles)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":                   true,
@@ -1148,6 +1213,9 @@ func (s *Server) handleV3ApproveWave(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(wv.GroupID, "wave_approved")
+	s.v3DispatchActiveWaveTasks(ctx, wv.GroupID, wv.StageID)
+	s.v3NotifyStageVerifyingIfNeeded(ctx, wv.GroupID, wv.StageID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"wave":            mw,
@@ -1174,8 +1242,12 @@ func (s *Server) handleV3ResolveEscalation(w http.ResponseWriter, r *http.Reques
 		s.v3WriteErr(w, err)
 		return
 	}
-	if strings.TrimSpace(in.OwnerArchitect) == "" {
-		in.OwnerArchitect = s.callerArchitect(r)
+	if caller := s.callerArchitect(r); caller != "" {
+		if reqOwner := strings.TrimSpace(in.OwnerArchitect); reqOwner != "" && !strings.EqualFold(reqOwner, caller) {
+			writeArchitectMismatch(w, wv.GroupID)
+			return
+		}
+		in.OwnerArchitect = caller
 	}
 	unlock := s.LockGroup(wv.GroupID)
 	res, err := s.engine.ResolveV3Escalation(ctx, wid, in)
@@ -1184,6 +1256,8 @@ func (s *Server) handleV3ResolveEscalation(w http.ResponseWriter, r *http.Reques
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(wv.GroupID, "escalation_resolved")
+	s.v3DispatchActiveWaveTasks(ctx, wv.GroupID, wv.StageID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res, "wave": res.Wave})
 }
 
@@ -1216,6 +1290,8 @@ func (s *Server) handleV3ReassignWaveExecutor(w http.ResponseWriter, r *http.Req
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(wv.GroupID, "wave_executor_reassigned")
+	s.v3DispatchActiveWaveTasks(ctx, wv.GroupID, wv.StageID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "wave": mw, "wave_executor": mw.WaveExecutor})
 }
 
@@ -1230,6 +1306,9 @@ func (s *Server) handleV3TaskPlan(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.v3CheckGroup(w, r, t.GroupID); !ok {
 		return
 	}
+	if !s.v3RequireTaskExecutor(w, r, t) {
+		return
+	}
 	var plan model.PlanSubmission
 	if err := v3Decode(r, &plan); err != nil {
 		s.v3WriteErr(w, err)
@@ -1242,6 +1321,7 @@ func (s *Server) handleV3TaskPlan(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(t.GroupID, "plan_submitted")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"task":       res.Task,
@@ -1265,6 +1345,9 @@ func (s *Server) handleV3TaskStartExecution(w http.ResponseWriter, r *http.Reque
 	if _, ok := s.v3CheckGroup(w, r, t.GroupID); !ok {
 		return
 	}
+	if !s.v3RequireTaskExecutor(w, r, t) {
+		return
+	}
 	var in struct {
 		SessionID string `json:"session_id"`
 	}
@@ -1282,6 +1365,7 @@ func (s *Server) handleV3TaskStartExecution(w http.ResponseWriter, r *http.Reque
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(t.GroupID, "task_started")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": res.Task, "lease": res.Lease, "credential": res.Credential, "approval_id": res.Task.ApprovalID, "result": res})
 }
 
@@ -1294,6 +1378,9 @@ func (s *Server) handleV3TaskVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := s.v3CheckGroup(w, r, t.GroupID); !ok {
+		return
+	}
+	if !s.v3RequireTaskExecutor(w, r, t) {
 		return
 	}
 	var in struct {
@@ -1314,6 +1401,7 @@ func (s *Server) handleV3TaskVerify(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(t.GroupID, "task_verified")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": mt, "status": mt.Status, "verified_task_head_sha": mt.VerifiedTaskHeadSHA})
 }
 
@@ -1366,6 +1454,14 @@ func (s *Server) handleV3TaskRework(w http.ResponseWriter, r *http.Request) {
 	}); err != nil && !errors.Is(err, mgit.ErrRepoNotFound) {
 		s.v3WriteErr(w, err)
 		return
+	}
+	s.v3AfterMutation(t.GroupID, "task_rework")
+	if !res.Escalated {
+		msg := fmt.Sprintf("任务 %s 被打回返工（原因：%s）。", tid, strings.TrimSpace(in.Reason))
+		if res.NewApprovalID != "" {
+			msg += fmt.Sprintf(" 新一次性审批凭据 approval_id=%s。", res.NewApprovalID)
+		}
+		s.v3WakeTaskSession(ctx, tid, string(res.Task.Status), msg, false)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                   true,
@@ -1429,6 +1525,10 @@ func (s *Server) handleV3TaskSimpleAction(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		s.v3WriteErr(w, err)
 		return
+	}
+	s.v3AfterMutation(t.GroupID, "task_"+action)
+	if action == "interrupt" {
+		s.v3WakeTaskSession(ctx, tid, string(mt.Status), v3FirstStr(in.Message, in.Reason), true)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": mt, "status": mt.Status})
 }
@@ -1532,6 +1632,9 @@ func (s *Server) handleV3ArchitectFinish(w http.ResponseWriter, r *http.Request)
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(t.GroupID, "architect_task_finish")
+	s.v3DispatchActiveWaveTasks(ctx, t.GroupID, t.StageID)
+	s.v3NotifyStageVerifyingIfNeeded(ctx, t.GroupID, t.StageID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": mt, "status": mt.Status, "group_head_sha": verifiedSHA, "merge_commit": mt.MergeCommit})
 }
 
@@ -1567,6 +1670,7 @@ func (s *Server) handleV3ArchitectAbort(w http.ResponseWriter, r *http.Request) 
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(t.GroupID, "architect_task_abort")
 	mt, _ := s.engine.GetTask(ctx, tid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "wave": mw, "wave_role": mw.WaveRole, "wave_status": mw.Status, "task": mt})
 }
@@ -1580,8 +1684,8 @@ func (s *Server) v3ExecutorOnline(ctx context.Context, executorID string) bool {
 	if executorID == "" {
 		return false
 	}
-	if rec, err := s.executors.Get(ctx, executorID); err == nil && rec != nil && rec.Status == model.ExecutorStatusOnline {
-		return true
+	if rec, err := s.executors.Get(ctx, executorID); err == nil && rec != nil {
+		return rec.Status == model.ExecutorStatusOnline
 	}
 	if nodes, err := s.store.ListAgentNodes(ctx, db.NodeFilter{}); err == nil {
 		for _, n := range nodes {
@@ -1674,6 +1778,9 @@ func (s *Server) handleV3WavePreflight(w http.ResponseWriter, r *http.Request) {
 	if !ok || g == nil {
 		return
 	}
+	if !s.v3RequireWaveExecutor(w, r, wv) {
+		return
+	}
 	raw, err := v3ReadRawBody(r)
 	if err != nil {
 		s.v3WriteErr(w, err)
@@ -1716,6 +1823,8 @@ func (s *Server) handleV3WavePreflight(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		uw, _ := s.store.GetWave(ctx, wid)
+		s.v3AfterMutation(wv.GroupID, "workspace_preflight_failed")
+		s.v3NotifyMilestone(ctx, notify.EventManualGate, wv.GroupID, "", "工作区预检失败，需人工建仓并点击继续", fmt.Sprintf("Wave %s (%s): %s", wid, execID, res.Message))
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": string(model.WaveBlockedWorkspace), "reason": "workspace_preflight", "preflight": res, "wave": uw})
 		return
 	}
@@ -1739,6 +1848,8 @@ func (s *Server) handleV3WavePreflight(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	unlock()
+	s.v3AfterMutation(wv.GroupID, "workspace_preflight_passed")
+	s.v3DispatchActiveWaveTasks(ctx, wv.GroupID, wv.StageID)
 	uw, _ := s.store.GetWave(ctx, wid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "preflight_passed", "preflight": res, "wave": uw})
 }
@@ -1778,6 +1889,8 @@ func (s *Server) handleV3WorkspaceContinue(w http.ResponseWriter, r *http.Reques
 		s.v3WriteErr(w, err)
 		return
 	}
+	s.v3AfterMutation(wv.GroupID, "workspace_continued")
+	s.v3DispatchActiveWaveTasks(ctx, wv.GroupID, wv.StageID)
 	uw, _ := s.store.GetWave(ctx, wid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "wave": uw, "status": uw.Status})
 }
@@ -1801,7 +1914,7 @@ var v3SemanticWakeupSet = map[string]bool{
 func (s *Server) handleV3GroupEvents(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	gid := strings.TrimSpace(r.PathValue("gid"))
-	if _, ok := s.v3CheckGroup(w, r, gid); !ok {
+	if _, ok := s.v3RequireGroupParticipant(w, r, gid); !ok {
 		return
 	}
 	sinceSeq, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("since_seq")), 10, 64)
@@ -1845,15 +1958,19 @@ func (s *Server) handleV3GroupEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "sse_unsupported", "response writer does not support flush")
 		return
 	}
-	timeoutMS, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("timeout_ms")))
-	if timeoutMS <= 0 {
-		timeoutMS = 10000
-	}
-	if timeoutMS > 30000 {
-		timeoutMS = 30000
+	// 仅在调用方显式指定 timeout_ms 时启用短超时（如测试）；缺省保持长连接并由 hub 事件即时唤醒 + 30s 心跳保活。
+	var deadlineCh <-chan time.Time
+	if rawTimeout := strings.TrimSpace(r.URL.Query().Get("timeout_ms")); rawTimeout != "" {
+		if timeoutMS, err := strconv.Atoi(rawTimeout); err == nil && timeoutMS > 0 {
+			if timeoutMS > 300000 {
+				timeoutMS = 300000
+			}
+			timer := time.NewTimer(time.Duration(timeoutMS) * time.Millisecond)
+			defer timer.Stop()
+			deadlineCh = timer.C
+		}
 	}
 	maxEvents, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("max_events")))
-	deadline := time.Now().Add(time.Duration(timeoutMS) * time.Millisecond)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -1864,12 +1981,20 @@ func (s *Server) handleV3GroupEvents(w http.ResponseWriter, r *http.Request) {
 		s.hub.touchArchitectSeen(gid, time.Now().UTC())
 		defer s.hub.removeGroupWatcher(gid)
 	}
+	notifyCh, unsub := s.hub.subscribeV3Group(gid)
+	defer unsub()
+	keepAlive := time.NewTicker(sseKeepAlive)
+	defer keepAlive.Stop()
+	// 安全兜底刷新（外部直接写 SQLite 时也能在 2s 内被发现，正常路径由 notifyCh 0ms 即时唤醒）。
+	safetyTick := time.NewTicker(2 * time.Second)
+	defer safetyTick.Stop()
+
 	cursor := sinceSeq
 	sent := 0
-	for {
+	flushSince := func() bool {
 		events, err := s.store.ListGroupEventsSince(ctx, gid, cursor, limit)
 		if err != nil {
-			return
+			return true
 		}
 		for _, ev := range events {
 			data, _ := json.Marshal(ev)
@@ -1880,17 +2005,32 @@ func (s *Server) handleV3GroupEvents(w http.ResponseWriter, r *http.Request) {
 			sent++
 			if maxEvents > 0 && sent >= maxEvents {
 				flusher.Flush()
-				return
+				return true
 			}
 		}
 		flusher.Flush()
-		if time.Now().After(deadline) {
-			return
-		}
+		return false
+	}
+	if flushSince() {
+		return
+	}
+	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(200 * time.Millisecond):
+		case <-deadlineCh:
+			return
+		case <-notifyCh:
+			if flushSince() {
+				return
+			}
+		case <-safetyTick.C:
+			if flushSince() {
+				return
+			}
+		case <-keepAlive.C:
+			_, _ = io.WriteString(w, ": keepalive\n\n")
+			flusher.Flush()
 		}
 	}
 }
@@ -2067,6 +2207,16 @@ func (s *Server) handleV3AckCleanupJobs(w http.ResponseWriter, r *http.Request) 
 	if len(nodes) == 0 {
 		writeError(w, http.StatusBadRequest, "invalid_request", "node_id or node_ids is required for cleanup ack")
 		return
+	}
+	// 非管理员节点令牌只能 ACK 自己名下的清理作业，禁止代他人签收。
+	if p, ok := principalOf(r); ok && !p.admin && strings.TrimSpace(p.nodeID) != "" {
+		for _, id := range nodes {
+			trimmed := strings.TrimSpace(id)
+			if trimmed != "" && trimmed != p.nodeID && (strings.TrimSpace(p.agentID) == "" || trimmed != p.agentID) {
+				writeError(w, http.StatusForbidden, "forbidden", "node token may only ack its own cleanup job")
+				return
+			}
+		}
 	}
 	acked := make([]string, 0, len(nodes))
 	seen := map[string]bool{}

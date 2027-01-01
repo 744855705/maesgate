@@ -926,19 +926,20 @@ func TestAbandonGroupConcurrentRaceExactlyOnce(t *testing.T) {
 	}
 }
 
-// TestReconcileLegacyMergingRecoveryPreserved 保留既有 Reconcile 对 merging 任务的恢复逻辑，同时新增字段就绪。
-func TestReconcileLegacyMergingRecoveryPreserved(t *testing.T) {
+// TestReconcilePrunesExpiredIdempotencyKeys 验证启动对账初始化切片并清理过期幂等快照。
+func TestReconcilePrunesExpiredIdempotencyKeys(t *testing.T) {
 	setupIntentTestGitEnv(t)
 	ctx := context.Background()
 	srv := newIntentServer(t, t.TempDir())
 	defer srv.Close()
 
-	gid := "G-LEGACY-RECON"
-	irInsertGroup(t, ctx, srv, gid, string(model.GroupPendingMerge))
-	_, err := srv.store.DB().ExecContext(ctx,
-		"INSERT INTO tasks (task_id, group_id, title, status) VALUES (?, ?, ?, ?)",
-		"task-legacy-merge", gid, "legacy merging task", string(model.StatusMerging))
-	if err != nil {
+	if _, _, err := srv.store.PutIdempotencyRecordIfAbsent(ctx, model.IdempotencyRecord{
+		RequestID:    "admin:expired-key",
+		GroupID:      "G-PRUNE",
+		Operation:    "v3.group.create",
+		ResponseJSON: `{"ok":true}`,
+		ExpiresAt:    "2000-01-01T00:00:00Z",
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -946,17 +947,10 @@ func TestReconcileLegacyMergingRecoveryPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if !irHasString(res.RevertedTasks, "task-legacy-merge") {
-		t.Fatalf("legacy merging task must still be reverted: %+v", res)
-	}
 	if res.RolledForwardIntents == nil || res.AbortedIntents == nil {
-		t.Fatalf("new ReconcileResult intent fields must initialize to non-nil slices: %+v", res)
+		t.Fatalf("ReconcileResult intent fields must initialize to non-nil slices: %+v", res)
 	}
-	var st string
-	if err := srv.store.DB().QueryRowContext(ctx, "SELECT status FROM tasks WHERE task_id = ?", "task-legacy-merge").Scan(&st); err != nil {
-		t.Fatal(err)
-	}
-	if st != string(model.StatusPendingVerify) {
-		t.Fatalf("legacy task status = %s, want %s", st, model.StatusPendingVerify)
+	if _, err := srv.store.GetIdempotencyRecord(ctx, "admin:expired-key"); err == nil {
+		t.Fatal("expired idempotency key should have been pruned by Reconcile")
 	}
 }

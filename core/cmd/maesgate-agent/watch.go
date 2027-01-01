@@ -20,36 +20,21 @@ const (
 	watchExitTimeout     = 124
 	watchExitUnreachable = 125
 
-	defaultWatchTimeoutSec = 3600
-	defaultWatchMaxRetries = 3
 	defaultWatchRetryDelay = 100 * time.Millisecond
-	watchHistoryReqTimeout = 10 * time.Second
 	// watchDefaultReconnectGraceSec is the silent exponential-backoff reconnect
-	// grace period before a v3 watch returns exit code 125.
+	// grace period before watch returns exit code 125.
 	watchDefaultReconnectGraceSec = 300
 	// watchMaxCoalesceSec is the upper bound of the --coalesce window.
 	watchMaxCoalesceSec = 30
 	// watchCoalesceMaxBytes is the hard byte limit of the aggregated review bundle.
 	watchCoalesceMaxBytes = 32 * 1024
-	// watchV3RequestTimeout bounds each non-SSE v3 history request.
+	// watchV3RequestTimeout bounds each non-SSE history request.
 	watchV3RequestTimeout = 10 * time.Second
 	// watchV3MaxBackoff caps the exponential reconnect backoff.
 	watchV3MaxBackoff = 5 * time.Second
 )
 
-// architectWatchEventStatuses defines the exact set of group events that wake
-// an architect watcher and their normalized status values.
-var architectWatchEventStatuses = map[string]string{
-	"plan_submitted":      "pending_approval",
-	"verify_submitted":    "pending_verify",
-	"executor_question":   "executor_question",
-	"session_stalled":     "session_stalled",
-	"task_escalated":      "escalated",
-	"group_pending_merge": "pending_merge",
-	"group_done":          "group_done",
-}
-
-// architectWatchV3EventStatuses is the exact set of v3 semantic wakeup events
+// architectWatchV3EventStatuses is the exact set of 9 semantic wakeup events
 // (docs/ARCHITECTURE.md §6.3). workspace_preflight_failed and every transient
 // or internal event are deliberately absent and must never wake the architect.
 var architectWatchV3EventStatuses = map[string]string{
@@ -68,8 +53,7 @@ type watchOptions struct {
 	groupID           string
 	once              bool
 	sinceSeq          int64
-	timeoutSec        int
-	v3                bool
+	timeoutSec        int // 0 means calm unlimited wait per docs/ARCHITECTURE.md §6.3
 	reconnectGraceSec int
 	coalesceSec       int
 }
@@ -84,8 +68,6 @@ type watchEvent struct {
 	PayloadJSON string `json:"payload_json,omitempty"`
 }
 
-// effectiveSeq returns the group monotonic cursor of the event: v2 history
-// events carry seq while v3 persistent group events carry group_seq.
 func (ev watchEvent) effectiveSeq() int64 {
 	if ev.Seq > 0 {
 		return ev.Seq
@@ -96,15 +78,6 @@ func (ev watchEvent) effectiveSeq() int64 {
 func normalizeWatchV3EventStatus(eventType string) (string, bool) {
 	status, ok := architectWatchV3EventStatuses[strings.TrimSpace(eventType)]
 	return status, ok
-}
-
-type watchHit struct {
-	OK        bool   `json:"ok"`
-	GroupID   string `json:"group_id"`
-	TaskID    string `json:"task_id"`
-	EventType string `json:"event_type"`
-	Status    string `json:"status"`
-	Seq       int64  `json:"seq"`
 }
 
 type watchProtocolError struct {
@@ -121,22 +94,17 @@ type watchUnreachableError struct {
 func (e *watchUnreachableError) Error() string { return e.err.Error() }
 func (e *watchUnreachableError) Unwrap() error { return e.err }
 
-func normalizeWatchEventStatus(eventType string) (string, bool) {
-	status, ok := architectWatchEventStatuses[strings.TrimSpace(eventType)]
-	return status, ok
-}
-
 func cmdTaskWatch(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("task watch")
 	group := fs.String("group", "", "任务组 ID")
-	once := fs.Bool("once", true, "单次等待模式，命中第一条目标事件后输出并退出")
+	once := fs.Bool("once", true, "单次等待模式，命中目标事件后输出并退出")
 	hub := fs.String("hub", "", "Hub 别名")
 	agent := fs.String("agent", "", "架构师身份 ID")
 	sinceSeq := fs.Int64("since-seq", 0, "起始事件序号")
-	timeout := fs.Int("timeout", defaultWatchTimeoutSec, "等待超时秒数（超时退出码 124）")
-	v3 := fs.Bool("v3", false, "使用 v3 持久事件流与 9 类语义唤醒事件")
-	reconnectGrace := fs.Int("reconnect-grace", watchDefaultReconnectGraceSec, "v3 持续断连宽限秒数（超宽限退出码 125）")
-	coalesce := fs.Int("coalesce", 0, "v3 语义事件聚合窗口秒数（0 兼容旧单事件模式，范围 0 或 1..30）")
+	timeout := fs.Int("timeout", 0, "可选：等待超时秒数（默认 0 无限安静等待，仅显式传入正数时启用超时）")
+	_ = fs.Bool("v3", true, "持久事件流与 9 类语义唤醒事件（始终启用）")
+	reconnectGrace := fs.Int("reconnect-grace", watchDefaultReconnectGraceSec, "持续断连宽限秒数（超宽限退出码 125）")
+	coalesce := fs.Int("coalesce", 0, "语义事件聚合窗口秒数（0 单事件模式，范围 0 或 1..30）")
 
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -157,8 +125,8 @@ func cmdTaskWatch(ctx context.Context, e *env, args []string) error {
 	if *sinceSeq < 0 {
 		return fmt.Errorf("--since-seq must be a non-negative integer")
 	}
-	if *timeout <= 0 {
-		return fmt.Errorf("--timeout must be a positive integer")
+	if *timeout < 0 {
+		return fmt.Errorf("--timeout must be a non-negative integer")
 	}
 	if *coalesce < 0 || *coalesce > watchMaxCoalesceSec {
 		return fmt.Errorf("--coalesce must be within 0..%d seconds", watchMaxCoalesceSec)
@@ -175,342 +143,20 @@ func cmdTaskWatch(ctx context.Context, e *env, args []string) error {
 		return fmt.Errorf("task watch requires architect role, got %q", target.Agent.Role)
 	}
 
-	return e.watchGroup(ctx, target, watchOptions{
+	return e.watchV3Group(ctx, target, watchOptions{
 		groupID:           strings.TrimSpace(*group),
 		once:              *once,
 		sinceSeq:          *sinceSeq,
 		timeoutSec:        *timeout,
-		v3:                *v3 || *coalesce > 0,
 		reconnectGraceSec: *reconnectGrace,
 		coalesceSec:       *coalesce,
 	})
 }
 
-func (e *env) watchGroup(ctx context.Context, target *hubTarget, opts watchOptions) error {
-	if opts.v3 {
-		return e.watchV3Group(ctx, target, opts)
-	}
-	watchCtx, cancel := context.WithTimeout(ctx, time.Duration(opts.timeoutSec)*time.Second)
-	defer cancel()
-
-	cursor := opts.sinceSeq
-	emitHit := func(ev watchEvent, status string) error {
-		groupID := strings.TrimSpace(ev.GroupID)
-		if groupID == "" {
-			groupID = opts.groupID
-		}
-		return printJSONLine(e.stdout, watchHit{
-			OK:        true,
-			GroupID:   groupID,
-			TaskID:    strings.TrimSpace(ev.TaskID),
-			EventType: strings.TrimSpace(ev.EventType),
-			Status:    status,
-			Seq:       ev.Seq,
-		})
-	}
-	emitTimeout := func() error {
-		_ = printJSONLine(e.stdout, map[string]any{
-			"ok":          false,
-			"group_id":    opts.groupID,
-			"status":      "timeout",
-			"since_seq":   opts.sinceSeq,
-			"timeout_sec": opts.timeoutSec,
-			"reason":      "no target event within the configured timeout",
-		})
-		return &exitError{code: watchExitTimeout, printed: true}
-	}
-	emitUnreachable := func(detail string) error {
-		if strings.TrimSpace(detail) == "" {
-			detail = "maesgate hub is unreachable"
-		}
-		_ = printJSONLine(e.stdout, map[string]any{
-			"ok":        false,
-			"group_id":  opts.groupID,
-			"status":    "server_unreachable",
-			"since_seq": opts.sinceSeq,
-			"reason":    detail,
-		})
-		return &exitError{code: watchExitUnreachable, printed: true}
-	}
-
-	// 1. Anti-race preflight against /api/v1/events/history.
-	var historyEvents []watchEvent
-	for attempt := 0; attempt < defaultWatchMaxRetries; attempt++ {
-		events, err := e.fetchGroupHistory(ctx, watchCtx, target, opts.groupID, cursor)
-		if err == nil {
-			historyEvents = events
-			break
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		var protoErr *watchProtocolError
-		if errors.As(err, &protoErr) {
-			return protoErr
-		}
-		var unreachErr *watchUnreachableError
-		if errors.As(err, &unreachErr) {
-			if attempt+1 >= defaultWatchMaxRetries {
-				return emitUnreachable(unreachErr.Error())
-			}
-			delay := defaultWatchRetryDelay << attempt
-			if !watchSleep(watchCtx, delay) {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return emitUnreachable(unreachErr.Error())
-			}
-			continue
-		}
-		if watchCtx.Err() != nil {
-			return emitTimeout()
-		}
-		return err
-	}
-
-	for _, ev := range historyEvents {
-		if ev.Seq <= cursor {
-			continue
-		}
-		cursor = ev.Seq
-		status, ok := normalizeWatchEventStatus(ev.EventType)
-		if !ok {
-			continue
-		}
-		if err := emitHit(ev, status); err != nil {
-			return err
-		}
-		if opts.once {
-			return nil
-		}
-	}
-
-	// 2. Subscribe to /api/v1/events/group SSE until a target event hits or timeout.
-	failures := 0
-	for {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if watchCtx.Err() != nil {
-			return emitTimeout()
-		}
-		connStart := time.Now()
-		err := e.consumeGroupSSE(ctx, watchCtx, target, opts.groupID, &cursor, func(ev watchEvent, status string) (bool, error) {
-			if err := emitHit(ev, status); err != nil {
-				return false, err
-			}
-			return opts.once, nil
-		})
-		if err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if errors.Is(err, context.DeadlineExceeded) || watchCtx.Err() != nil {
-			return emitTimeout()
-		}
-		var protoErr *watchProtocolError
-		if errors.As(err, &protoErr) {
-			return protoErr
-		}
-		var unreachErr *watchUnreachableError
-		if errors.As(err, &unreachErr) {
-			if time.Since(connStart) >= 5*time.Second {
-				failures = 0
-			}
-			failures++
-			if failures >= defaultWatchMaxRetries {
-				return emitUnreachable(unreachErr.Error())
-			}
-			delay := defaultWatchRetryDelay << (failures - 1)
-			if !watchSleep(watchCtx, delay) {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return emitTimeout()
-			}
-			continue
-		}
-		return err
-	}
-}
-
-func (e *env) fetchGroupHistory(parentCtx, watchCtx context.Context, target *hubTarget, groupID string, sinceSeq int64) ([]watchEvent, error) {
-	reqCtx, cancel := context.WithTimeout(watchCtx, watchHistoryReqTimeout)
-	defer cancel()
-
-	query := url.Values{}
-	query.Set("group_id", groupID)
-	query.Set("since_seq", strconv.FormatInt(sinceSeq, 10))
-	endpoint := strings.TrimRight(target.Hub.URL, "/") + "/api/v1/events/history?" + query.Encode()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, &watchProtocolError{err: err}
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(target.Credential.Token))
-
-	resp, err := e.client.Do(req)
-	if err != nil {
-		if parentCtx.Err() != nil {
-			return nil, parentCtx.Err()
-		}
-		return nil, &watchUnreachableError{err: err}
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		if parentCtx.Err() != nil {
-			return nil, parentCtx.Err()
-		}
-		return nil, &watchUnreachableError{err: err}
-	}
-	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-		return nil, &watchProtocolError{err: fmt.Errorf("GET /api/v1/events/history: HTTP %d: %s", resp.StatusCode, errorDetail(raw))}
-	}
-	if resp.StatusCode >= 500 {
-		return nil, &watchUnreachableError{err: fmt.Errorf("GET /api/v1/events/history: HTTP %d: %s", resp.StatusCode, errorDetail(raw))}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &watchProtocolError{err: fmt.Errorf("GET /api/v1/events/history: HTTP %d: %s", resp.StatusCode, errorDetail(raw))}
-	}
-	var payload struct {
-		Events []watchEvent `json:"events"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, &watchProtocolError{err: fmt.Errorf("GET /api/v1/events/history returned invalid JSON: %w", err)}
-	}
-	return payload.Events, nil
-}
-
-func (e *env) consumeGroupSSE(
-	parentCtx, watchCtx context.Context,
-	target *hubTarget,
-	groupID string,
-	cursor *int64,
-	onHit func(ev watchEvent, status string) (stop bool, err error),
-) error {
-	query := url.Values{}
-	query.Set("group_id", groupID)
-	query.Set("since_seq", strconv.FormatInt(*cursor, 10))
-	endpoint := strings.TrimRight(target.Hub.URL, "/") + "/api/v1/events/group?" + query.Encode()
-
-	req, err := http.NewRequestWithContext(watchCtx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return &watchProtocolError{err: err}
-	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(target.Credential.Token))
-	req.Header.Set("Accept", sseHeader)
-	req.Header.Set("Cache-Control", "no-cache")
-
-	resp, err := e.client.Do(req)
-	if err != nil {
-		if parentCtx.Err() != nil {
-			return parentCtx.Err()
-		}
-		if watchCtx.Err() != nil {
-			return watchCtx.Err()
-		}
-		return &watchUnreachableError{err: err}
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return &watchProtocolError{err: fmt.Errorf("GET /api/v1/events/group: HTTP %d: %s", resp.StatusCode, errorDetail(raw))}
-	}
-	if resp.StatusCode >= 500 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return &watchUnreachableError{err: fmt.Errorf("GET /api/v1/events/group: HTTP %d: %s", resp.StatusCode, errorDetail(raw))}
-	}
-	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return &watchProtocolError{err: fmt.Errorf("GET /api/v1/events/group: HTTP %d: %s", resp.StatusCode, errorDetail(raw))}
-	}
-
-	dispatchFrame := func(eventName string, dataLines []string) (bool, error) {
-		raw := strings.TrimSpace(strings.Join(dataLines, "\n"))
-		if raw == "" || raw == "[DONE]" {
-			return false, nil
-		}
-		var ev watchEvent
-		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
-			return false, nil
-		}
-		if strings.TrimSpace(ev.EventType) == "" && strings.TrimSpace(eventName) != "" {
-			ev.EventType = strings.TrimSpace(eventName)
-		}
-		if ev.Seq <= *cursor {
-			return false, nil
-		}
-		*cursor = ev.Seq
-		status, ok := normalizeWatchEventStatus(ev.EventType)
-		if !ok {
-			return false, nil
-		}
-		return onHit(ev, status)
-	}
-
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	var eventName string
-	var dataLines []string
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if line == "" {
-			if len(dataLines) > 0 {
-				stop, err := dispatchFrame(eventName, dataLines)
-				eventName = ""
-				dataLines = dataLines[:0]
-				if err != nil {
-					return err
-				}
-				if stop {
-					return nil
-				}
-			} else {
-				eventName = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(line, ":") {
-			continue
-		}
-		if strings.HasPrefix(line, "event:") {
-			eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
-		}
-		if strings.HasPrefix(line, "data:") {
-			val := strings.TrimPrefix(line, "data:")
-			val = strings.TrimPrefix(val, " ")
-			dataLines = append(dataLines, val)
-		}
-	}
-	if len(dataLines) > 0 {
-		stop, err := dispatchFrame(eventName, dataLines)
-		if err != nil {
-			return err
-		}
-		if stop {
-			return nil
-		}
-	}
-	if parentCtx.Err() != nil {
-		return parentCtx.Err()
-	}
-	if watchCtx.Err() != nil {
-		return watchCtx.Err()
-	}
-	if err := scanner.Err(); err != nil {
-		return &watchUnreachableError{err: err}
-	}
-	return &watchUnreachableError{err: errors.New("event stream closed before target event")}
-}
-
 func watchSleep(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
@@ -521,11 +167,7 @@ func watchSleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// v3 persistent event stream watch (docs/ARCHITECTURE.md §6.3)
-// ---------------------------------------------------------------------------
-
-// watchV3Hit is the JSON line emitted when v3 semantic wakeup events arrive.
+// watchV3Hit is the JSON line emitted when semantic wakeup events arrive.
 type watchV3Hit struct {
 	OK           bool                    `json:"ok"`
 	GroupID      string                  `json:"group_id"`
@@ -540,7 +182,13 @@ type watchV3Hit struct {
 }
 
 func (e *env) watchV3Group(ctx context.Context, target *hubTarget, opts watchOptions) error {
-	watchCtx, cancel := context.WithTimeout(ctx, time.Duration(opts.timeoutSec)*time.Second)
+	watchCtx := ctx
+	var cancel context.CancelFunc
+	if opts.timeoutSec > 0 {
+		watchCtx, cancel = context.WithTimeout(ctx, time.Duration(opts.timeoutSec)*time.Second)
+	} else {
+		watchCtx, cancel = context.WithCancel(ctx)
+	}
 	defer cancel()
 
 	grace := time.Duration(opts.reconnectGraceSec) * time.Second
@@ -563,8 +211,6 @@ func (e *env) watchV3Group(ctx context.Context, target *hubTarget, opts watchOpt
 			"timeout_sec": opts.timeoutSec,
 			"reason":      reason,
 		})
-		// v3 mode never wakes the architect on an empty timeout: exit 0 with
-		// wakeup=false so scripts can re-arm on the same since_seq.
 		return nil
 	}
 	emitUnreachable := func(detail string) error {
@@ -593,8 +239,6 @@ func (e *env) watchV3Group(ctx context.Context, target *hubTarget, opts watchOpt
 		return &exitError{code: 1, err: err}
 	}
 
-	// collectIngest consumes events newer than cursor into pending, updating
-	// the cursor and the coalesce window start.
 	collectIngest := func(events []watchEvent, now time.Time) int64 {
 		added := int64(0)
 		for _, ev := range events {
@@ -680,7 +324,6 @@ func (e *env) watchV3Group(ctx context.Context, target *hubTarget, opts watchOpt
 			return ctx.Err()
 		}
 		if watchCtx.Err() != nil {
-			// Emit any events still inside the coalesce window before idle exit.
 			if len(pending) > 0 {
 				return emitPending()
 			}
@@ -701,7 +344,6 @@ func (e *env) watchV3Group(ctx context.Context, target *hubTarget, opts watchOpt
 				return emitPending()
 			}
 			if len(pending) > 0 {
-				// Wait inside the coalesce window, keeping the cursor fresh.
 				remaining := time.Until(windowDeadline)
 				if remaining > 0 {
 					wait := remaining
@@ -717,9 +359,7 @@ func (e *env) watchV3Group(ctx context.Context, target *hubTarget, opts watchOpt
 				}
 				continue
 			}
-			// 2. Subscribe to the v3 SSE stream until an event arrives or the
-			// server timeout closes the stream; stream close is a transient
-			// reconnect handled silently inside the grace window.
+			// 2. Subscribe to the push-based v3 SSE stream until an event arrives.
 			streamErr := e.consumeV3GroupSSE(ctx, watchCtx, target, opts.groupID, &cursor, func(ev watchEvent) error {
 				ev.GroupID = firstNonEmptyString(ev.GroupID, opts.groupID)
 				collectIngest([]watchEvent{ev}, time.Now())
@@ -740,8 +380,6 @@ func (e *env) watchV3Group(ctx context.Context, target *hubTarget, opts watchOpt
 			}
 			err = streamErr
 		}
-		// Transient failure: silently retry with exponential backoff until the
-		// continuous disconnect exceeds --reconnect-grace (or the timeout hits).
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -843,9 +481,8 @@ func (e *env) fetchV3GroupEvents(parentCtx, watchCtx context.Context, target *hu
 	return payload.Events, nil
 }
 
-// consumeV3GroupSSE streams the v3 SSE endpoint and dispatches each group event.
-// A clean stream return (server timeout) is nil so the caller reconnects
-// silently with the updated cursor.
+// consumeV3GroupSSE streams the push-based v3 SSE endpoint with keepalives
+// (no artificial 10s server disconnect).
 func (e *env) consumeV3GroupSSE(
 	parentCtx, watchCtx context.Context,
 	target *hubTarget,
@@ -856,7 +493,6 @@ func (e *env) consumeV3GroupSSE(
 	query := url.Values{}
 	query.Set("since_seq", strconv.FormatInt(*cursor, 10))
 	query.Set("stream", "1")
-	query.Set("timeout_ms", "10000")
 	endpoint := strings.TrimRight(target.Hub.URL, "/") + "/api/v1/v3/groups/" + url.PathEscape(groupID) + "/events?" + query.Encode()
 	req, err := http.NewRequestWithContext(watchCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -943,6 +579,5 @@ func (e *env) consumeV3GroupSSE(
 	if err := scanner.Err(); err != nil {
 		return &watchUnreachableError{err: err}
 	}
-	// Server timeout closed the stream cleanly: caller reconnects with cursor.
 	return nil
 }

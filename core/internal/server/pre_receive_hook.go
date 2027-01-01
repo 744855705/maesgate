@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	clusterauth "github.com/744855705/maesgate/core/internal/auth"
 	"github.com/744855705/maesgate/core/internal/daemon"
 	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/mgit"
@@ -33,10 +32,10 @@ type pendingHookCredential struct {
 	newSHA       string
 }
 
-// RunPreReceiveHook 实现 `maesgate git hook pre-receive` 的全部 ACL 逻辑：
-//   - 默认无 v3 标记时走 v2 规则（任务分支归属 + merge_grant 保护 base），保持旧行为 100% 兼容；
-//   - 检测到 v3 Ref（group/merged/wave/repair）或 MAESGATE_GIT_CREDENTIAL_ID / MAESGATE_GIT_V3_MODE=1 /
-//     architect 角色节点时，走 v3 全 Ref 权限矩阵 + 一次性审批凭据校验/幂等消费 + 服务端 diff 重算硬校验。
+// RunPreReceiveHook 无条件执行 MaesGate 全 Ref 级权限矩阵（docs/ARCHITECTURE.md §5.2）：
+// 服务端强制校验 Node Token 角色、一次性审批凭据与 (session_id, lease_epoch) 绑定、
+// 并在裸仓 quarantine 环境重算 diff 强制检验 approved_scope、敏感黑名单与非测试文件约束。
+// 不再保留任何旧版 v2 旁路或客户端模式开关。
 func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 	getenv := opts.Getenv
 	if getenv == nil {
@@ -62,20 +61,14 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 	if err != nil {
 		return err
 	}
-	authSvc := clusterauth.NewService(dbStore)
+
 	repoID := hookRepoID(getenv)
 	role := strings.TrimSpace(getenv(mgit.EnvRole))
-	groupID := strings.TrimSpace(getenv(mgit.EnvGroupID))
-	taskID := strings.TrimSpace(getenv(mgit.EnvTaskID))
 	nodeID := strings.TrimSpace(getenv(mgit.EnvNodeID))
 	agentID := strings.TrimSpace(getenv(EnvGitAgentID))
-	grant := strings.TrimSpace(getenv(EnvMergeGrant))
-	mergeTaskID := strings.TrimSpace(getenv(EnvMergeTaskID))
-
 	credentialID := strings.TrimSpace(getenv(EnvGitCredentialID))
 	v3SessionID := strings.TrimSpace(getenv(EnvGitSessionID))
 	leaseEpochRaw := strings.TrimSpace(getenv(EnvGitLeaseEpoch))
-	v3Mode := strings.TrimSpace(getenv(EnvGitV3Mode))
 	leaseEpochExplicit := leaseEpochRaw != ""
 	var leaseEpoch int64
 	if leaseEpochExplicit {
@@ -84,9 +77,8 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 			return fmt.Errorf("%w: invalid MAESGATE_GIT_LEASE_EPOCH %q", mgit.ErrCredentialInvalid, leaseEpochRaw)
 		}
 	}
-	v3EnvEnabled := credentialID != "" || v3Mode == "1" || strings.EqualFold(v3Mode, "true") || role == "architect"
 
-	v3Evaluator := &v3PreReceiveEvaluator{
+	evaluator := &v3PreReceiveEvaluator{
 		ctx:                ctx,
 		dbStore:            dbStore,
 		gitStore:           gitStore,
@@ -100,12 +92,6 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 		leaseEpochExplicit: leaseEpochExplicit,
 	}
 
-	type pendingGrant struct {
-		mergeTaskID string
-		grant       string
-	}
-	grantsToConsume := make([]pendingGrant, 0, 1)
-	seenTasks := make(map[string]struct{})
 	credsToConsume := make([]pendingHookCredential, 0, 1)
 	seenCreds := make(map[string]struct{})
 
@@ -124,84 +110,16 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 		lines++
 		oldSHA, newSHA, ref := fields[0], fields[1], fields[2]
 
-		kind := mgit.ClassifyManagedRef(ref)
-		lineIsV3 := v3EnvEnabled || kind == mgit.RefKindGroup || kind == mgit.RefKindMerged ||
-			kind == mgit.RefKindWave || kind == mgit.RefKindRepair
-		if lineIsV3 {
-			pending, err := v3Evaluator.evaluateLine(ref, oldSHA, newSHA)
-			if err != nil {
-				return err
-			}
-			if pending.credentialID != "" {
-				key := pending.credentialID + "\x00" + pending.ref + "\x00" + pending.newSHA
-				if _, dup := seenCreds[key]; !dup {
-					seenCreds[key] = struct{}{}
-					credsToConsume = append(credsToConsume, pending)
-				}
-			}
-			continue
-		}
-
-		input := mgit.RefUpdateInput{
-			Ref:     ref,
-			OldSHA:  oldSHA,
-			NewSHA:  newSHA,
-			GroupID: groupID,
-			TaskID:  taskID,
-			Role:    role,
-		}
-		if refGroup, _, isTask := mgit.ParseTaskRef(ref); isTask {
-			expectedRepoID := managedRepoID("", refGroup)
-			if repoID == "" || repoID != expectedRepoID {
-				return fmt.Errorf("task ref %s belongs to repository %s, not push repository %s", ref, expectedRepoID, repoID)
-			}
-		} else {
-			if _, isBase := mgit.ParseBaseRef(ref); isBase && repoID == "" {
-				return fmt.Errorf("missing repository id for protected base ref %s", ref)
-			}
-			if grant != "" && mergeTaskID != "" {
-				if repoID == "" {
-					return fmt.Errorf("missing repository id for merge grant ref %s", ref)
-				}
-				mergeTask, err := dbStore.GetMergeTask(ctx, mergeTaskID)
-				if err != nil {
-					return fmt.Errorf("merge grant task %s: %w", mergeTaskID, err)
-				}
-				if mergeTaskClosed(mergeTask.Status) {
-					return fmt.Errorf("merge task %s is already %s", mergeTaskID, mergeTask.Status)
-				}
-				mergeRepoID := managedRepoID(mergeTask.ProjectID, mergeTask.GroupID)
-				if mergeRepoID != repoID {
-					return fmt.Errorf("merge task %s repository %s does not match push repository %s", mergeTaskID, mergeRepoID, repoID)
-				}
-				if !nodeExecutorIDMatches(db.AgentNode{NodeID: nodeID, AgentID: agentID}, mergeTask.ExecutorID) {
-					return fmt.Errorf("merge task %s is bound to executor %s, not pushing node %s", mergeTaskID, mergeTask.ExecutorID, firstNonEmpty(agentID, nodeID))
-				}
-				targetRef := normalizeBranchRef(mergeTask.TargetBaseBranch)
-				if targetRef == "" {
-					targetRef = normalizeBranchRef(mgit.GroupBaseRef(mergeTask.GroupID))
-				}
-				if targetRef != ref {
-					return fmt.Errorf("merge task %s target branch %s does not match pushed ref %s", mergeTaskID, targetRef, ref)
-				}
-				input.MergeGrantValid = true
-				input.MergeGrantGroup = mergeTask.GroupID
-				input.MergeGrantRef = targetRef
-				expectedBaseTip := firstNonEmpty(strings.TrimSpace(mergeTask.ExpectedBaseTip), strings.TrimSpace(mergeTask.TaskBaseCommit))
-				headCommit := strings.TrimSpace(mergeTask.HeadCommit)
-				if expectedBaseTip == "" || headCommit == "" {
-					return fmt.Errorf("merge task %s is missing expected base tip or head commit lineage", mergeTaskID)
-				}
-				input.ExpectedBaseTip = expectedBaseTip
-				input.HeadCommit = headCommit
-				if _, seen := seenTasks[mergeTaskID]; !seen {
-					seenTasks[mergeTaskID] = struct{}{}
-					grantsToConsume = append(grantsToConsume, pendingGrant{mergeTaskID: mergeTaskID, grant: grant})
-				}
-			}
-		}
-		if err := gitStore.EvaluateRefUpdate(ctx, repoID, input); err != nil {
+		pending, err := evaluator.evaluateLine(ref, oldSHA, newSHA)
+		if err != nil {
 			return err
+		}
+		if pending.credentialID != "" {
+			key := pending.credentialID + "\x00" + pending.ref + "\x00" + pending.newSHA
+			if _, dup := seenCreds[key]; !dup {
+				seenCreds[key] = struct{}{}
+				credsToConsume = append(credsToConsume, pending)
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -215,25 +133,10 @@ func RunPreReceiveHook(ctx context.Context, opts PreReceiveHookOptions) error {
 			return fmt.Errorf("%w: consume credential for %s: %v", mgit.ErrCredentialInvalid, pending.ref, err)
 		}
 	}
-	for _, pending := range grantsToConsume {
-		ok, err := authSvc.ConsumeMergeGrant(ctx, pending.mergeTaskID, pending.grant)
-		if err != nil {
-			return fmt.Errorf("consume merge grant for %s: %w", pending.mergeTaskID, err)
-		}
-		if !ok {
-			return fmt.Errorf("merge grant for %s is invalid or already consumed", pending.mergeTaskID)
-		}
-		if _, err := dbStore.DB().ExecContext(ctx,
-			`UPDATE merge_tasks SET status = 'pushing', updated_at = ?
-			 WHERE merge_task_id = ? AND status NOT IN ('merged','conflict','failed','cancelled')`,
-			model.Now(), pending.mergeTaskID); err != nil {
-			return fmt.Errorf("mark merge task %s pushing: %w", pending.mergeTaskID, err)
-		}
-	}
 	return nil
 }
 
-// v3PreReceiveEvaluator 承担 v3 路径的 DB 凭据校验与 diff 矩阵评估，
+// v3PreReceiveEvaluator 承担全 Ref 权限矩阵的 DB 凭据校验与 diff 评估，
 // 凭据实际消费延迟到全部 ref 行校验通过之后统一执行。
 type v3PreReceiveEvaluator struct {
 	ctx                context.Context
@@ -251,7 +154,7 @@ type v3PreReceiveEvaluator struct {
 
 func (e *v3PreReceiveEvaluator) evaluateLine(ref, oldSHA, newSHA string) (pendingHookCredential, error) {
 	if e.repoID == "" {
-		return pendingHookCredential{}, fmt.Errorf("missing repository id for v3 ref %s", ref)
+		return pendingHookCredential{}, fmt.Errorf("missing repository id for ref %s", ref)
 	}
 	kind := mgit.ClassifyManagedRef(ref)
 	v3in := mgit.V3RefUpdateInput{

@@ -25,18 +25,23 @@ type gitSnapshotter struct{}
 // NewGitSnapshotter 构造默认 Git 快照器。
 func NewGitSnapshotter() GitSnapshotter { return gitSnapshotter{} }
 
-// helperTaskPathPrefix 是留痕与任务包目录；该目录内变化不视为工作区污染。
-const helperTaskPathPrefix = ".tasks/"
+// helperIgnoredPrefixes 是运行时局部留痕/工作树目录；这些目录内变化不视为工作区污染。
+var helperIgnoredPrefixes = []string{".worktrace/", ".worktrees/"}
 
-// Capture 采样 git HEAD 与除 .tasks/ 之外的工作区变更指纹。
+// Capture 采样 git HEAD 与除运行时留痕目录之外的工作区变更指纹。
 //
-// 非 git 目录不视为错误：返回空快照，允许 Helper 在无 git 的工作区继续工作。
+// 纯多机模式下 dir 可能只存在于远端执行器机器，本地 Hub 上不存在或非 git 目录时
+// 不视为错误：直接返回空快照，交由远端执行器回传 workspace_mutated 判定。
 func (gitSnapshotter) Capture(ctx context.Context, dir string) (*model.HelperSnapshot, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return nil, errors.New("helper: snapshot dir must not be empty")
 	}
 	snap := &model.HelperSnapshot{Files: []string{}}
+	info, statErr := os.Stat(dir)
+	if statErr != nil || !info.IsDir() {
+		return snap, nil
+	}
 	if out, err := gitOutput(ctx, dir, "rev-parse", "HEAD"); err == nil {
 		snap.Head = strings.TrimSpace(string(out))
 	}
@@ -52,7 +57,7 @@ func (gitSnapshotter) Capture(ctx context.Context, dir string) (*model.HelperSna
 	return snap, nil
 }
 
-// DiffStatus 对比前后快照：忽略 .tasks/ 路径，其余文件集合或脏指纹变化即视为污染。
+// DiffStatus 对比前后快照：忽略 .worktrace/ 与 .worktrees/，其余文件集合或脏指纹变化即视为污染。
 func (gitSnapshotter) DiffStatus(before, after *model.HelperSnapshot) bool {
 	if before == nil || after == nil {
 		return false
@@ -92,13 +97,13 @@ func parsePorcelainZ(raw []byte) []string {
 	return files
 }
 
-// filterMaesGatePaths 排除 .tasks/ 自身及其中文件，返回去重排序后的路径。
+// filterMaesGatePaths 排除 .worktrace/ 与 .worktrees/ 自身及其中文件，返回去重排序后的路径。
 func filterMaesGatePaths(files []string) []string {
 	seen := make(map[string]struct{}, len(files))
 	out := make([]string, 0, len(files))
 	for _, file := range files {
 		path := strings.TrimSpace(file)
-		if path == "" || path == ".tasks" || strings.HasPrefix(path, helperTaskPathPrefix) {
+		if path == "" || isHelperIgnoredPath(path) {
 			continue
 		}
 		if _, dup := seen[path]; dup {
@@ -111,6 +116,18 @@ func filterMaesGatePaths(files []string) []string {
 	return out
 }
 
+func isHelperIgnoredPath(path string) bool {
+	if path == ".worktrace" || path == ".worktrees" {
+		return true
+	}
+	for _, prefix := range helperIgnoredPrefixes {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // snapshotFingerprint 汇总文件列表与已跟踪文件 diff，识别同一脏文件内容再次被改动。
 func snapshotFingerprint(ctx context.Context, dir string, files []string) string {
 	h := sha256.New()
@@ -118,7 +135,7 @@ func snapshotFingerprint(ctx context.Context, dir string, files []string) string
 		_, _ = h.Write([]byte(file))
 		_, _ = h.Write([]byte{0})
 	}
-	if diff, err := gitOutput(ctx, dir, "diff", "--no-ext-diff", "--binary", "--", ".", ":(exclude).tasks"); err == nil {
+	if diff, err := gitOutput(ctx, dir, "diff", "--no-ext-diff", "--binary", "--", ".", ":(exclude).worktrace", ":(exclude).worktrees"); err == nil {
 		_, _ = h.Write(diff)
 	}
 	if len(files) == 0 {
