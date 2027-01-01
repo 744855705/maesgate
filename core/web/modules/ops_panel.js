@@ -332,13 +332,74 @@
     bindEvents();
   }
 
+  var CLEANUP_STATUS_LABELS = { pending: "待重试", acked: "已确认", failed: "失败" };
+
+  function cleanupJobId(job) {
+    var item = job || {};
+    if (typeof item.job_id === "string" && item.job_id) { return item.job_id; }
+    var gid = String(item.group_id == null ? "" : item.group_id);
+    var nid = String(item.node_id == null ? "" : item.node_id);
+    if (!gid && !nid) { return ""; }
+    return gid + ":" + nid;
+  }
+
+  function renderCleanupQueue(container, jobs, handlers) {
+    if (!container) { return; }
+    var list = Array.isArray(jobs) ? jobs.slice() : [];
+    var h = handlers || {};
+    if (!list.length) {
+      container.innerHTML = '<p class="muted cleanup-queue-empty">暂无离线清理队列作业。</p>';
+      return;
+    }
+    var parts = ['<div class="cleanup-queue">'];
+    list.forEach(function (job) {
+      var item = job || {};
+      var jobId = cleanupJobId(item);
+      var status = String(item.status || "");
+      var statusLabel = CLEANUP_STATUS_LABELS[status] || status || "未知";
+      parts.push('<div class="cleanup-job-card" data-cleanup-job="' + escapeHtml(jobId) + '" data-cleanup-status="' + escapeHtml(status) + '">');
+      parts.push('<div class="cleanup-job-head">');
+      parts.push('<span class="cleanup-job-group">' + escapeHtml(String(item.group_id || "")) + '</span>');
+      parts.push('<span class="cleanup-job-node">节点 ' + escapeHtml(String(item.node_id || "")) + '</span>');
+      parts.push('<span class="cleanup-job-status">' + escapeHtml(statusLabel) + '</span>');
+      parts.push('</div>');
+      parts.push('<div class="cleanup-job-meta">');
+      parts.push('<span class="cleanup-job-attempts">重试次数 ' + escapeHtml(Number(item.attempts) || 0) + '</span>');
+      parts.push('<span class="cleanup-job-target">清理目标 .worktrees/' + escapeHtml(String(item.group_id || "")) + '/</span>');
+      if (item.next_retry_at) {
+        parts.push('<span class="cleanup-job-next-retry">下次重试 ' + escapeHtml(String(item.next_retry_at)) + '</span>');
+      }
+      parts.push('</div>');
+      if (item.last_error) {
+        parts.push('<div class="cleanup-job-error">' + escapeHtml(String(item.last_error)) + '</div>');
+      }
+      parts.push('<div class="cleanup-job-actions">');
+      parts.push('<button type="button" class="btn btn-sm cleanup-job-retry" data-cleanup-retry="' + escapeHtml(jobId) + '">重试</button>');
+      parts.push('</div>');
+      parts.push('</div>');
+    });
+    parts.push('</div>');
+    container.innerHTML = parts.join("");
+    var buttons = container.querySelectorAll("button[data-cleanup-retry]");
+    Array.prototype.forEach.call(buttons, function (button) {
+      button.addEventListener("click", function () {
+        var jobId = button.getAttribute("data-cleanup-retry");
+        if (typeof h.onRetry === "function") {
+          h.onRetry(jobId);
+        }
+      });
+    });
+  }
+
   root.opsPanel = {
     init: init,
     load: loadOps,
     reload: loadOps,
     renderShellHooks: renderShellHooks,
-    collectShellHooks: collectShellHooks
+    collectShellHooks: collectShellHooks,
+    renderCleanupQueue: renderCleanupQueue
   };
   root.renderShellHooks = renderShellHooks;
   root.collectShellHooks = collectShellHooks;
+  root.renderCleanupQueue = renderCleanupQueue;
 })();
