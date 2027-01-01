@@ -130,6 +130,7 @@ function mountRuntime(t, adapter, config) {
     reconnectBaseMs: 10,
     reconnectMaxMs: 20,
     heartbeatMs: 60_000,
+    preClaim: false,
     ...config,
   });
   t.after(() => runtime.dispose());

@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  buildManagedSessionPrompt,
   createBridgeRuntime,
+  normalizePreClaimContext,
+  resolveManagedSessionMode,
   resolveTokenPath,
   validateAdapter,
 } from '../src/index.js';
@@ -200,6 +203,7 @@ function mountRuntime(t, adapter, config = {}) {
     reconnectBaseMs: 10,
     reconnectMaxMs: 20,
     heartbeatMs: 5000,
+    preClaim: false,
     ...config,
   });
   t.after(() => runtime.dispose());
@@ -764,6 +768,7 @@ test('registerExecutor reports git_identity and launch_session forwards temporar
     {
       serverUrl: `http://127.0.0.1:${port}`,
       tokenPath,
+      preClaim: false,
       gitIdentity: { configured: true, name: 'Remote Dev', email: 'remote@dev.io', source: 'git_config' },
     },
   );
@@ -859,6 +864,7 @@ test('readToken rejects JSON credentials whose agent_id does not match adapter.i
     {
       serverUrl: `http://127.0.0.1:${port}`,
       tokenPath,
+      preClaim: false,
       reconnectBaseMs: 50,
       reconnectMaxMs: 100,
       logger: { warn: (msg) => warnings.push(msg), info() {}, debug() {}, error() {} },
@@ -922,6 +928,7 @@ test('launcher 403 executor_mismatch logs an explicit warning without deleting t
     {
       serverUrl: `http://127.0.0.1:${port}`,
       tokenPath,
+      preClaim: false,
       reconnectBaseMs: 50,
       reconnectMaxMs: 100,
       logger: { warn: (msg) => warnings.push(msg), info() {}, debug() {}, error() {} },
@@ -984,7 +991,7 @@ test('archive_session detaches managed session and invokes adapter.archiveSessio
       archiveSession: async (req) => { archived.push(req); return true; },
       subscribeEvents: () => () => {},
     },
-    { serverUrl: `http://127.0.0.1:${port}`, tokenPath },
+    { serverUrl: `http://127.0.0.1:${port}`, tokenPath, preClaim: false },
   );
   runtime.start();
   try {
@@ -1073,7 +1080,7 @@ test('duplicate launch_session frames for the same taskId only open a single ses
       cancelTurn: async () => true,
       subscribeEvents: () => () => {},
     },
-    { serverUrl: `http://127.0.0.1:${port}`, tokenPath },
+    { serverUrl: `http://127.0.0.1:${port}`, tokenPath, preClaim: false },
   );
   runtime.start();
   try {
@@ -1108,4 +1115,296 @@ test('duplicate launch_session frames for the same taskId only open a single ses
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tokenDir, { recursive: true, force: true });
   }
+});
+
+function makePreClaimRunner(claimBody, calls = []) {
+  const handler = async (args) => {
+    calls.push(args);
+    if (args[0] === 'hub' && args[1] === 'list') {
+      return { ok: true, body: { ok: true, default_hub: 'local', hubs: [{ alias: 'local', is_default: true }] } };
+    }
+    if (args[0] === 'agents') {
+      return { ok: true, body: { ok: true, agents: [{ agent_id: 'dsh-exec-test', host: 'mock', role: 'executor', hubs: [{ alias: 'local', authorized: true }] }] } };
+    }
+    if (args[0] === 'task' && args[1] === 'claim') {
+      if (typeof claimBody === 'function') return claimBody(args);
+      return { ok: true, body: claimBody };
+    }
+    if (args[0] === 'task' && args[1] === 'task-info') {
+      const result = typeof claimBody === 'function' ? await claimBody(args) : { ok: true, body: claimBody };
+      return result;
+    }
+    return { ok: false, error: 'unexpected command: ' + args.join(' ') };
+  };
+  return handler;
+}
+
+test('pre-claim: local maesgate-agent claim injects full task spec into the first prompt', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const mock = await createMaesGateMock(t);
+  const { adapter, calls } = makeAdapter({ id: 'dsh-exec-test', sessionId: 'sess-preclaim-1' });
+  const cliCalls = [];
+  const claimPayload = {
+    ok: true,
+    task_id: 'T-PRE',
+    status: 'planning',
+    worktree_path: '/tmp/repo/.worktrees/T-PRE',
+    task: {
+      task_id: 'T-PRE',
+      group_id: 'G-PRE',
+      title: 'Pre Claim Task',
+      executor: 'dsh-exec-test',
+      coding_profile: 'standard',
+      effective_base_commit: 'base-sha-1',
+      notes: '契约锚点：零外部 npm 依赖',
+      lease_epoch: 4,
+    },
+    overview: { purpose: '实现预 claim', goal: '开窗即注入完整规格', impact_scope: '仅 3 个 Node 包' },
+    task_md: { content: '契约锚点内容' },
+  };
+  mountRuntime(t, adapter, {
+    serverUrl: mock.baseUrl,
+    tokenPath,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'dsh-exec-test',
+    agentRunner: makePreClaimRunner(claimPayload, cliCalls),
+  });
+  assert.ok(await waitFor(() => mock.state.live.size === 1 && mock.state.tasksFetches === 1));
+
+  for (const res of mock.state.live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'T-PRE',
+      group_id: 'G-PRE',
+      title: 'Pre Claim Task',
+      repo_path: '/tmp/repo',
+      worktree_path: '/tmp/repo/.worktrees/T-PRE',
+      prompt: '原提示词',
+    });
+  }
+  assert.ok(await waitFor(() => calls.create.length === 1));
+  const claimCall = cliCalls.find((args) => args[0] === 'task' && args[1] === 'claim');
+  assert.ok(claimCall, 'pre-claim must invoke maesgate-agent task claim');
+  assert.deepEqual(claimCall.slice(0, 6), ['task', 'claim', 'T-PRE', '--hub', 'local', '--agent']);
+  assert.ok(claimCall.includes('dsh-exec-test'));
+  const promptText = calls.create[0].prompt;
+  assert.ok(promptText.startsWith('原提示词'), 'server prompt must stay verbatim first');
+  for (const expected of ['G-PRE', '实现预 claim', '开窗即注入完整规格', '仅 3 个 Node 包', 'standard', 'base-sha-1', '契约锚点内容']) {
+    assert.ok(promptText.includes(expected), 'pre-claim prompt should include ' + expected);
+  }
+  assert.ok(!promptText.includes('.tasks/'), 'prompt must not mention shared task dir');
+  assert.ok(!promptText.includes('workspace continue'), 'prompt must not expose workspace continue');
+  assert.ok(!promptText.includes('workspace init'), 'prompt must not expose workspace init');
+  assert.equal(calls.create[0].worktreePath, '/tmp/repo/.worktrees/T-PRE', 'local code path stays unchanged');
+});
+
+test('pre-claim: infrastructure failure degrades to the server prompt without blocking launch', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const mock = await createMaesGateMock(t);
+  const { adapter, calls } = makeAdapter({ id: 'dsh-exec-test', sessionId: 'sess-fallback' });
+  mountRuntime(t, adapter, {
+    serverUrl: mock.baseUrl,
+    tokenPath,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'dsh-exec-test',
+    agentRunner: async (args) => {
+      if (args[0] === 'task') return { ok: false, error: 'hub unreachable' };
+      return { ok: true, body: { ok: true, default_hub: 'local', hubs: [{ alias: 'local' }] } };
+    },
+  });
+  assert.ok(await waitFor(() => mock.state.live.size === 1 && mock.state.tasksFetches === 1));
+  for (const res of mock.state.live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'T-FALLBACK',
+      group_id: 'G-FALLBACK',
+      title: 'Fallback',
+      repo_path: '/tmp/repo',
+      worktree_path: '/tmp/repo/.worktrees/T-FALLBACK',
+      prompt: '降级原提示词',
+    });
+  }
+  assert.ok(await waitFor(() => calls.create.length === 1));
+  assert.equal(calls.create[0].prompt, '降级原提示词', 'failed pre-claim must keep the server prompt verbatim');
+});
+
+test('lease epoch: superseded instructions are dropped and the stale managed session is cleaned up', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const mock = await createMaesGateMock(t);
+  const disposed = [];
+  const { adapter, calls } = makeAdapter({
+    id: 'dsh-exec-test',
+    sessionId: 'sess-lease',
+    disposeSession: async (req) => { disposed.push(req); },
+  });
+  mountRuntime(t, adapter, {
+    serverUrl: mock.baseUrl,
+    tokenPath,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'dsh-exec-test',
+    agentRunner: makePreClaimRunner({ ok: true, task: { task_id: 'T-LEASE', group_id: 'G-LEASE', lease_epoch: 5 } }),
+  });
+  assert.ok(await waitFor(() => mock.state.live.size === 1 && mock.state.tasksFetches === 1));
+  for (const res of mock.state.live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'T-LEASE',
+      group_id: 'G-LEASE',
+      title: 'Lease',
+      repo_path: '/tmp/repo',
+      worktree_path: '/tmp/repo/.worktrees/T-LEASE',
+      prompt: 'go',
+    });
+  }
+  assert.ok(await waitFor(() => calls.create.length === 1 && calls.managed.length === 1));
+  assert.equal(mock.state.boundBodies[0].lease_epoch, 5, 'session-bound must carry the pre-claim lease_epoch');
+
+  // A wake carrying an older epoch is superseded and must be dropped entirely.
+  for (const res of mock.state.live) {
+    writeSseEvent(res, 'wake_session', {
+      task_id: 'T-LEASE',
+      session_id: 'sess-lease',
+      lease_epoch: 3,
+      interrupt: true,
+      message: 'stale adjustment',
+    });
+  }
+  await delay(150);
+  assert.equal(calls.send.length, 0, 'stale epoch wake must be dropped');
+  assert.equal(calls.cancel.length, 0, 'stale epoch wake must not cancel the turn');
+  assert.equal(disposed.length, 1, 'stale epoch instruction must clean local managed state');
+  assert.equal(disposed[0].sessionId, 'sess-lease');
+});
+
+test('interrupt: send --interrupt keeps the task in_progress and carries no manual_hold transition', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const mock = await createMaesGateMock(t);
+  const { adapter, calls } = makeAdapter({ id: 'dsh-exec-test', sessionId: 'sess-int' });
+  mountRuntime(t, adapter, {
+    serverUrl: mock.baseUrl,
+    tokenPath,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'dsh-exec-test',
+    agentRunner: makePreClaimRunner({ ok: true, task: { task_id: 'T-INT', group_id: 'G-INT', lease_epoch: 2 } }),
+  });
+  assert.ok(await waitFor(() => mock.state.live.size === 1 && mock.state.tasksFetches === 1));
+  for (const res of mock.state.live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'T-INT',
+      group_id: 'G-INT',
+      title: 'Interrupt',
+      repo_path: '/tmp/repo',
+      worktree_path: '/tmp/repo/.worktrees/T-INT',
+      prompt: 'run',
+    });
+  }
+  assert.ok(await waitFor(() => calls.create.length === 1 && calls.managed.length === 1));
+  for (const res of mock.state.live) {
+    writeSseEvent(res, 'wake_session', {
+      task_id: 'T-INT',
+      session_id: 'sess-int',
+      lease_epoch: 2,
+      status: 'in_progress',
+      interrupt: true,
+      message: '急停修正',
+    });
+  }
+  assert.ok(await waitFor(() => calls.send.length === 1));
+  assert.ok(calls.order.indexOf('cancel') >= 0 && calls.order.indexOf('send') > calls.order.indexOf('cancel'),
+    'interrupt must cancel before delivering correction');
+  await delay(120);
+  const lastReport = mock.state.stateReports[mock.state.stateReports.length - 1];
+  assert.equal(lastReport.runtime_status, 'running', 'interrupt keeps the managed session running, never manual_hold');
+  assert.ok(mock.state.stateReports.every((report) => report.runtime_status !== 'manual_hold'));
+});
+
+test('session modes: wave_conflict and stage_repair inject their approval ids and CLI guidance', () => {
+  const conflictPrompt = buildManagedSessionPrompt({
+    basePrompt: 'base',
+    mode: 'wave_conflict',
+    hubAlias: 'local',
+    agentId: 'a1',
+    claim: {
+      task_id: 'W1',
+      group_id: 'G1',
+      conflict_approval_id: 'capr-1',
+      lease_epoch: 7,
+    },
+  });
+  assert.ok(conflictPrompt.includes('conflict_approval_id=capr-1'));
+  assert.ok(conflictPrompt.includes('wave-conflict-begin'));
+  assert.ok(conflictPrompt.includes('wave-conflict-finish'));
+  assert.ok(conflictPrompt.includes('wave_conflict'));
+
+  const repairPrompt = buildManagedSessionPrompt({
+    basePrompt: 'base',
+    mode: 'stage_repair',
+    hubAlias: 'local',
+    agentId: 'a1',
+    claim: {
+      task_id: 'R1',
+      group_id: 'G1',
+      repair_approval_id: 'rapr-2',
+      lease_epoch: 8,
+    },
+  });
+  assert.ok(repairPrompt.includes('repair_approval_id=rapr-2'));
+  assert.ok(repairPrompt.includes('submit-verify'));
+  assert.ok(repairPrompt.includes('--repair'));
+  assert.ok(repairPrompt.includes('严禁修改测试文件'));
+
+  const taskPrompt = buildManagedSessionPrompt({
+    basePrompt: 'base',
+    mode: 'task',
+    hubAlias: 'local',
+    agentId: 'a1',
+    claim: { task_id: 'T1', group_id: 'G1' },
+  });
+  for (const prompt of [conflictPrompt, repairPrompt, taskPrompt]) {
+    assert.ok(!prompt.includes('.tasks/'));
+    assert.ok(!prompt.includes('workspace continue'));
+    assert.ok(!prompt.includes('workspace init'));
+  }
+});
+
+test('pre-claim payload helpers normalize context and resolve modes without external calls', () => {
+  const ctx = normalizePreClaimContext({
+    task_id: 'T1',
+    task: { group_id: 'G1', coding_profile: 'standard', effective_base_commit: 'abc', lease_epoch: 3, worktree_path: '/abs/wt' },
+    overview: { purpose: 'P', goal: 'G', impact_scope: 'I' },
+    task_md: { content: 'CT' },
+  });
+  assert.deepEqual(
+    {
+      task_id: ctx.task_id,
+      group_id: ctx.group_id,
+      coding_profile: ctx.coding_profile,
+      wave_base: ctx.wave_base,
+      purpose: ctx.purpose,
+      goal: ctx.goal,
+      impact_scope: ctx.impact_scope,
+      contract: ctx.contract,
+      lease_epoch: ctx.lease_epoch,
+    },
+    {
+      task_id: 'T1',
+      group_id: 'G1',
+      coding_profile: 'standard',
+      wave_base: 'abc',
+      purpose: 'P',
+      goal: 'G',
+      impact_scope: 'I',
+      contract: 'CT',
+      lease_epoch: 3,
+    },
+  );
+  assert.equal(resolveManagedSessionMode({ session_mode: 'wave_conflict' }), 'wave_conflict');
+  assert.equal(resolveManagedSessionMode({ repair_approval_id: 'rapr-1' }), 'stage_repair');
+  assert.equal(resolveManagedSessionMode({ session_mode: 'task' }), 'task');
+  assert.equal(resolveManagedSessionMode({}), 'task');
 });

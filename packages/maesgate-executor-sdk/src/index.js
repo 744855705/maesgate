@@ -7,7 +7,7 @@
  *
  * Runtime dependencies: Node >= 20 built-ins only.
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,21 +15,29 @@ import path from 'node:path';
 
 import {
   MAX_HELPER_CALLBACK_BYTES,
+  MANAGED_SESSION_MODES,
   archiveHelperSession,
   buildHelperPrompt,
+  buildManagedSessionPrompt,
   formatHelperSessionTitle,
   isSensitivePath,
   normalizeHelperResult,
+  normalizePreClaimContext,
+  resolveManagedSessionMode,
   validateHelperExecutor,
   validateHelperSessionArchiver,
 } from './helper.js';
 
 export {
+  MANAGED_SESSION_MODES,
   archiveHelperSession,
   buildHelperPrompt,
+  buildManagedSessionPrompt,
   formatHelperSessionTitle,
   isSensitivePath,
   normalizeHelperResult,
+  normalizePreClaimContext,
+  resolveManagedSessionMode,
   validateHelperExecutor,
   validateHelperSessionArchiver,
 };
@@ -49,6 +57,55 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_BACKOFF_EXPONENT = 20;
 const MAX_EXCERPT_CHARS = 600;
 const TERMINAL_TASK_STATUSES = new Set(['done', 'cancelled']);
+const DEFAULT_AGENT_BIN = 'maesgate-agent';
+const DEFAULT_AGENT_TIMEOUT_MS = 15_000;
+
+/**
+ * Create a pluggable local `maesgate-agent` CLI runner.
+ * Zero external dependencies: spawns the local binary with Node's child_process.
+ * The returned runner resolves (never throws) to `{ ok, body, error }` so the
+ * runtime can degrade to the server-provided prompt on infrastructure failure.
+ */
+export function createAgentCliRunner(options = {}) {
+  const cfg = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const bin = readString(cfg.bin) ?? DEFAULT_AGENT_BIN;
+  const argsPrefix = Array.isArray(cfg.argsPrefix) ? cfg.argsPrefix.filter((v) => typeof v === 'string') : [];
+  const timeoutMs = positiveInteger(cfg.timeoutMs, DEFAULT_AGENT_TIMEOUT_MS);
+  return async function runAgentCli(args = [], runnerOptions = {}) {
+    const argv = [
+      ...argsPrefix,
+      ...(Array.isArray(args) ? args.filter((v) => typeof v === 'string') : []),
+    ];
+    const timeout = positiveInteger(runnerOptions?.timeoutMs, timeoutMs);
+    return new Promise((resolve) => {
+      execFile(
+        bin,
+        argv,
+        { encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024, env: runnerOptions?.env ?? process.env },
+        (err, stdout, stderr) => {
+          if (err) {
+            resolve({
+              ok: false,
+              error: describeError(err),
+              stderr: typeof stderr === 'string' ? stderr.trim() : '',
+            });
+            return;
+          }
+          const text = typeof stdout === 'string' ? stdout.trim() : '';
+          if (!text) {
+            resolve({ ok: true, body: null });
+            return;
+          }
+          try {
+            resolve({ ok: true, body: JSON.parse(text) });
+          } catch (parseErr) {
+            resolve({ ok: false, error: 'invalid JSON from maesgate-agent: ' + describeError(parseErr) });
+          }
+        },
+      );
+    });
+  };
+}
 
 /**
  * Probe the executor host's git commit identity (user.name / user.email) from
@@ -157,6 +214,160 @@ export function createBridgeRuntime(adapter, config = {}) {
   const helperMaxConcurrency = runtimeConfig.helperMaxConcurrency;
   const helperRuns = new Map();
   const activeHelperTasks = new Set();
+  const taskLeases = new Map();
+  const sessionLeases = new Map();
+  let agentCliConfig = null;
+
+  function leaseForTask(taskId) {
+    return taskId ? taskLeases.get(taskId) : undefined;
+  }
+
+  function leaseForSession(sessionId) {
+    const taskId = sessionId ? managedSessions.get(sessionId) : undefined;
+    if (taskId) return taskLeases.get(taskId);
+    return sessionId ? sessionLeases.get(sessionId) : undefined;
+  }
+
+  function noteLease(taskId, sessionId, rawEpoch) {
+    if (!taskId && !sessionId) return undefined;
+    const epoch = normalizePositiveEpoch(rawEpoch);
+    const keyTask = taskId || (sessionId ? managedSessions.get(sessionId) : undefined);
+    let record = taskId ? taskLeases.get(taskId) : undefined;
+    if (!record && keyTask) record = taskLeases.get(keyTask);
+    if (!record) record = { taskId: keyTask || '', sessionId: sessionId || '', leaseEpoch: 0 };
+    if (keyTask && !record.taskId) record.taskId = keyTask;
+    if (sessionId && !record.sessionId) record.sessionId = sessionId;
+    if (epoch > record.leaseEpoch) record.leaseEpoch = epoch;
+    if (record.taskId) taskLeases.set(record.taskId, record);
+    if (record.sessionId) sessionLeases.set(record.sessionId, record);
+    return record;
+  }
+
+  function clearLease(taskId, sessionId) {
+    if (taskId) taskLeases.delete(taskId);
+    if (sessionId) sessionLeases.delete(sessionId);
+  }
+
+  function readFrameEpoch(payload) {
+    if (!payload || typeof payload !== 'object') return 0;
+    return normalizePositiveEpoch(payload.lease_epoch ?? payload.leaseEpoch);
+  }
+
+  /**
+   * Reject a control frame whose lease_epoch predates the task's current lease.
+   * A superseded instruction must never re-open or steer a managed session.
+   */
+  function isStaleEpochFrame(payload, sessionId, taskId) {
+    const epoch = readFrameEpoch(payload);
+    if (!(epoch > 0)) return false;
+    const record = (taskId ? taskLeases.get(taskId) : undefined) ?? (sessionId ? leaseForSession(sessionId) : undefined);
+    if (!record || !(record.leaseEpoch > 0)) return false;
+    if (epoch < record.leaseEpoch) {
+      log.warn(
+        `[maesgate-bridge] dropped superseded instruction for ${taskId || sessionId} `
+        + `(lease_epoch ${epoch} < current ${record.leaseEpoch})`,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  function discardManagedSession(sessionId) {
+    if (!sessionId) return;
+    const taskId = managedSessions.get(sessionId);
+    unmarkManaged(sessionId);
+    clearLease(taskId, sessionId);
+    if (typeof adapter.disposeSession === 'function') {
+      try {
+        const result = adapter.disposeSession({ sessionId, stopActivity: true });
+        if (result && typeof result.then === 'function') {
+          result.catch((err) => log.debug(`[maesgate-bridge] disposeSession(${sessionId}) for stale lease failed (${describeError(err)})`));
+        }
+      } catch (err) {
+        log.debug(`[maesgate-bridge] disposeSession(${sessionId}) for stale lease failed (${describeError(err)})`);
+      }
+    }
+  }
+
+  async function resolveAgentCliIdentity() {
+    if (agentCliConfig) return agentCliConfig;
+    const runner = runtimeConfig.agentRunner;
+    if (typeof runner !== 'function') return null;
+    let hubAlias = readString(runtimeConfig.hubAlias) ?? '';
+    let agentId = readString(runtimeConfig.agentId) ?? '';
+    if (!hubAlias) {
+      const listed = await runner(['hub', 'list']);
+      const body = listed?.ok ? listed.body : null;
+      const hubs = Array.isArray(body?.hubs) ? body.hubs : [];
+      const chosen = readString(body?.default_hub)
+        ?? readString(hubs.find((item) => item && item.is_default === true)?.alias)
+        ?? readString(hubs[0]?.alias)
+        ?? '';
+      hubAlias = chosen;
+    }
+    if (!agentId) {
+      const listed = await runner(['agents']);
+      const body = listed?.ok ? listed.body : null;
+      const agents = Array.isArray(body?.agents) ? body.agents : [];
+      const kind = readString(adapter.kind) ?? '';
+      const candidates = agents.filter((item) => item && readString(item.role) === 'executor'
+        && (!kind || readString(item.host) === kind || String(readString(item.host) ?? '').startsWith(kind)));
+      const authorized = candidates.find((item) => Array.isArray(item.hubs)
+        && item.hubs.some((hub) => hub && hub.authorized === true && (!hubAlias || hub.alias === hubAlias)))
+        ?? candidates[0];
+      agentId = readString(authorized?.agent_id) ?? '';
+      if (!hubAlias && Array.isArray(authorized?.hubs)) {
+        hubAlias = readString(authorized.hubs.find((hub) => hub && hub.authorized === true)?.alias) ?? '';
+      }
+    }
+    if (!hubAlias || !agentId) {
+      log.warn('[maesgate-bridge] maesgate-agent pre-claim skipped: unresolved --hub/--agent identity');
+      agentCliConfig = null;
+      return null;
+    }
+    agentCliConfig = { hubAlias, agentId };
+    return agentCliConfig;
+  }
+
+  async function runAgentCliTask(command, taskId, extraArgs = []) {
+    const runner = runtimeConfig.agentRunner;
+    if (typeof runner !== 'function' || !taskId) return { ok: false, error: 'agent runner unavailable' };
+    const identity = await resolveAgentCliIdentity();
+    if (!identity) return { ok: false, error: 'agent identity unavailable' };
+    const args = ['task', command, taskId, '--hub', identity.hubAlias, '--agent', identity.agentId, ...extraArgs];
+    const result = await runner(args);
+    if (!result || typeof result !== 'object') return { ok: false, error: 'agent runner returned no result' };
+    if (result.ok === false) return { ok: false, error: readString(result.error) ?? 'agent CLI failed' };
+    return { ok: true, body: result.body ?? null };
+  }
+
+  async function preClaimTask(taskId, payload) {
+    if (runtimeConfig.preClaim === false) return null;
+    if (typeof runtimeConfig.agentRunner !== 'function' || !taskId) return null;
+    const extra = ['--executor', adapter.id];
+    const sessionId = readString(payload?.session_id);
+    if (sessionId) extra.push('--session', sessionId);
+    let claimed = await runAgentCliTask('claim', taskId, extra);
+    if (!claimed.ok) {
+      const info = await runAgentCliTask('task-info', taskId);
+      if (info.ok) claimed = info;
+    }
+    if (!claimed.ok) {
+      log.warn(`[maesgate-bridge] pre-claim for ${taskId} skipped (${claimed.error}); using server prompt`);
+      return null;
+    }
+    const context = normalizePreClaimContext(claimed.body ?? {});
+    if (readString(payload?.conflict_approval_id ?? payload?.conflictApprovalId) && !context.conflict_approval_id) {
+      context.conflict_approval_id = readString(payload?.conflict_approval_id ?? payload?.conflictApprovalId) ?? '';
+    }
+    if (readString(payload?.repair_approval_id ?? payload?.repairApprovalId) && !context.repair_approval_id) {
+      context.repair_approval_id = readString(payload?.repair_approval_id ?? payload?.repairApprovalId) ?? '';
+    }
+    if (context.task_id && !readString(payload?.task_id)) context.task_id = taskId;
+    const epoch = normalizePositiveEpoch(context.lease_epoch);
+    if (epoch > 0) noteLease(context.task_id || taskId, '', epoch);
+    return context;
+  }
 
   function readToken() {
     try {
@@ -454,6 +665,8 @@ export function createBridgeRuntime(adapter, config = {}) {
       last_assistant_excerpt: state.excerpt,
       last_error: state.lastError,
     };
+    const lease = lifetimeLeasePayload(sessionId);
+    if (lease.lease_epoch > 0) payload.lease_epoch = lease.lease_epoch;
     if (state.usage) {
       payload.usage = {
         input_tokens: state.usage.inputTokens,
@@ -474,6 +687,16 @@ export function createBridgeRuntime(adapter, config = {}) {
     });
     stateQueues.set(sessionId, next);
     return next;
+  }
+
+  /** Attach the current single-active lease epoch to telemetry and heartbeat payloads. */
+  function lifetimeLeasePayload(sessionId) {
+    const record = leaseForSession(sessionId);
+    const taskId = managedSessions.get(sessionId);
+    return {
+      task_id: taskId || record?.taskId || '',
+      lease_epoch: record?.leaseEpoch ?? 0,
+    };
   }
 
   function ensureHeartbeat() {
@@ -841,6 +1064,7 @@ export function createBridgeRuntime(adapter, config = {}) {
       log.warn('[maesgate-bridge] launch_session ignored: task_id or worktree_path missing');
       return;
     }
+    if (isStaleEpochFrame(payload, '', taskId)) return;
     if (launchingTasks.has(taskId)) {
       log.debug(`[maesgate-bridge] launch_session for ${taskId} skipped: launch already in flight`);
       return;
@@ -851,6 +1075,24 @@ export function createBridgeRuntime(adapter, config = {}) {
     }
     launchingTasks.add(taskId);
     try {
+      const preClaim = await preClaimTask(taskId, payload);
+      if (stopped) return;
+      if (preClaim && isStaleEpochFrame({ lease_epoch: normalizePositiveEpoch(preClaim.lease_epoch) }, '', taskId)) {
+        return;
+      }
+      const sessionMode = resolveManagedSessionMode(payload);
+      const mergedContext = preClaim
+        ? { ...preClaim, ...stripEmptyContextValues(payload) }
+        : normalizePreClaimContext(payload);
+      const injectedPrompt = preClaim || sessionMode !== MANAGED_SESSION_MODES.task
+        ? buildManagedSessionPrompt({
+          basePrompt: prompt,
+          claim: mergedContext,
+          mode: sessionMode,
+          hubAlias: agentCliConfig?.hubAlias ?? runtimeConfig.hubAlias,
+          agentId: agentCliConfig?.agentId ?? runtimeConfig.agentId,
+        })
+        : prompt;
       const lease = await request(
         'POST',
         `/api/v1/tasks/${encodeURIComponent(taskId)}/launch-lease`,
@@ -871,7 +1113,7 @@ export function createBridgeRuntime(adapter, config = {}) {
           title,
           repoPath: readString(payload?.repo_path) ?? worktreePath,
           worktreePath,
-          prompt,
+          prompt: injectedPrompt,
         };
         const targetModel = readString(payload?.target_model);
         const targetProvider = readString(payload?.target_model_provider);
@@ -888,18 +1130,23 @@ export function createBridgeRuntime(adapter, config = {}) {
         log.warn(`[maesgate-bridge] adapter.createSession for ${taskId} failed (${describeError(err)}), sibling conversation not opened`);
         return;
       }
-      const sessionId = readString(created?.sessionId);
-      if (!sessionId) {
-        log.warn(`[maesgate-bridge] adapter.createSession returned no sessionId for ${taskId}`);
-        return;
-      }
-      if (stopped) return;
+    const sessionId = readString(created?.sessionId);
+    if (!sessionId) {
+      log.warn(`[maesgate-bridge] adapter.createSession returned no sessionId for ${taskId}`);
+      return;
+    }
+    if (stopped) return;
 
-      const managedChanged = setManagedSession(sessionId, taskId);
-      await request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/session-bound`, {
-        session_id: sessionId,
-        instance_id: instanceId,
-      });
+    const managedChanged = setManagedSession(sessionId, taskId);
+    const leaseRecord = noteLease(taskId, sessionId, preClaim?.lease_epoch);
+    if (leaseRecord && !preClaim?.lease_epoch) {
+      const frameEpoch = readFrameEpoch(payload);
+      if (frameEpoch > 0) leaseRecord.leaseEpoch = frameEpoch;
+    }
+      const boundPayload = { session_id: sessionId, instance_id: instanceId };
+      const boundEpoch = leaseRecord?.leaseEpoch ?? 0;
+      if (boundEpoch > 0) boundPayload.lease_epoch = boundEpoch;
+      await request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/session-bound`, boundPayload);
       if (managedChanged && !stopped) notifyManaged(sessionId, taskId);
     } finally {
       launchingTasks.delete(taskId);
@@ -914,10 +1161,15 @@ export function createBridgeRuntime(adapter, config = {}) {
       log.warn('[maesgate-bridge] wake_session ignored: session_id or message missing');
       return;
     }
+    if (isStaleEpochFrame(payload, sessionId, taskId)) {
+      discardManagedSession(sessionId);
+      return;
+    }
     if (taskId && !managedSessions.has(sessionId)) markManaged(sessionId, taskId);
     if (!managedSessions.has(sessionId)) {
       log.warn(`[maesgate-bridge] wake_session for ${sessionId} has no task_id; approval forwarding stays off`);
     }
+    noteLease(taskId || managedSessions.get(sessionId) || '', sessionId, readFrameEpoch(payload));
     if (payload?.interrupt === true) {
       // Architect explicitly judged the active turn is deadlocked/stuck: force-abort the current
       // turn first; a cold/already-idle session is tolerated so the follow-up prompt still delivers.
@@ -948,6 +1200,7 @@ export function createBridgeRuntime(adapter, config = {}) {
       log.warn('[maesgate-bridge] cancel_session ignored: session_id missing');
       return;
     }
+    if (isStaleEpochFrame(payload, sessionId, readString(payload?.task_id))) return;
     try {
       await adapter.cancelTurn({ sessionId });
     } catch (err) {
@@ -971,6 +1224,7 @@ export function createBridgeRuntime(adapter, config = {}) {
       log.warn('[maesgate-bridge] archive_session ignored: session_id missing');
       return;
     }
+    if (isStaleEpochFrame(payload, sessionId, readString(payload?.task_id))) return;
     const stopActivity = payload?.stop_activity === true;
     if (stopActivity) {
       try {
@@ -980,6 +1234,7 @@ export function createBridgeRuntime(adapter, config = {}) {
       }
     }
     unmarkManaged(sessionId);
+    clearLease('', sessionId);
     const req = {
       sessionId,
       groupId: readString(payload?.group_id) ?? readString(payload?.groupId) ?? '',
@@ -1515,6 +1770,10 @@ function normalizeRuntimeConfig(config, adapter) {
     instanceId: readString(raw.instanceId) ?? randomUUID(),
     helperExecutor,
     helperMaxConcurrency: positiveInteger(raw.helperMaxConcurrency, 3),
+    hubAlias: readString(raw.hubAlias),
+    agentId: readString(raw.agentId),
+    preClaim: raw.preClaim !== false,
+    agentRunner: typeof raw.agentRunner === 'function' ? raw.agentRunner : createAgentCliRunner(raw.agentCli),
   };
 }
 
@@ -1607,6 +1866,28 @@ function normalizeUsageEvent(event) {
     outputTokens: output ?? 0,
     cachedInputTokens: cached ?? 0,
   };
+}
+
+function normalizePositiveEpoch(value) {
+  const raw = readString(value);
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.trunc(parsed);
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.trunc(value);
+  return 0;
+}
+
+/** Keep only non-empty payload fields so pre-claim context is never blanked by missing SSE fields. */
+function stripEmptyContextValues(payload) {
+  const source = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+  const out = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === 'string' && !value.trim()) continue;
+    if (value === null || value === undefined) continue;
+    out[key] = value;
+  }
+  return out;
 }
 
 async function drain(response) {

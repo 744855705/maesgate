@@ -631,6 +631,7 @@ test('startCodexBridge: defaults to CodexHelperExecutor, reports capabilities.he
     transport: raw.transport,
     reconnectBaseMs: 10,
     reconnectMaxMs: 20,
+    preClaim: false,
     heartbeatMs: 5000,
   });
   t.after(async () => { await bridge.dispose(); });
@@ -683,6 +684,7 @@ test('startCodexBridge: custom helperExecutor wins and enableHelper=false disabl
     helperExecutor: custom,
     reconnectBaseMs: 10,
     reconnectMaxMs: 20,
+    preClaim: false,
     heartbeatMs: 5000,
   });
   t.after(async () => { await bridge.dispose(); });
@@ -713,6 +715,7 @@ test('startCodexBridge: custom helperExecutor wins and enableHelper=false disabl
     enableHelper: false,
     reconnectBaseMs: 10,
     reconnectMaxMs: 20,
+    preClaim: false,
     heartbeatMs: 5000,
   });
   t.after(async () => { await bridge2.dispose(); });
