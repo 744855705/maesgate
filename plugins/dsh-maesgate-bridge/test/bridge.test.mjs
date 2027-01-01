@@ -202,7 +202,7 @@ function tempTokenDir(t) {
 
 /** Mounts the bridge and guarantees disposal even when an assertion fails mid-test. */
 async function mountBridge(t, ctx, config) {
-  await apply(ctx, config);
+  await apply(ctx, { preClaim: false, ...(config || {}) });
   t.after(() => ctx.dispose());
   return ctx;
 }
@@ -1617,4 +1617,222 @@ test('ensureWorkspaceSessionAttached attaches only when session is not yet accou
   const second = await ensureWorkspaceSessionAttached(registry, ws, 'sess-100', noopLog);
   assert.equal(second, true);
   assert.deepEqual(attached, ['sess-100']);
+});
+
+function createPreClaimAgentRunner(claimBody, calls = []) {
+  return async (args) => {
+    calls.push(args);
+    if (args[0] === 'hub' && args[1] === 'list') {
+      return { ok: true, body: { ok: true, default_hub: 'local', hubs: [{ alias: 'local', is_default: true }] } };
+    }
+    if (args[0] === 'agents') {
+      return { ok: true, body: { ok: true, agents: [{ agent_id: 'dsh-web', host: 'dsh', role: 'executor', hubs: [{ alias: 'local', authorized: true }] }] } };
+    }
+    if (args[0] === 'task') return { ok: true, body: claimBody };
+    return { ok: false, error: 'unexpected command' };
+  };
+}
+
+test('pre-claim: DSH bridge injects task spec into the first prompt and keeps modes clean', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const server = await createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  const cliCalls = [];
+  await mountBridge(t, host.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'dsh-web',
+    agentRunner: createPreClaimAgentRunner({
+      ok: true,
+      task_id: 'G-PRE-T1',
+      task: {
+        task_id: 'G-PRE-T1',
+        group_id: 'G-PRE',
+        title: 'Bridge Pre Claim',
+        executor: 'dsh-web',
+        coding_profile: 'standard',
+        effective_base_commit: 'sha-pre',
+        lease_epoch: 6,
+      },
+      overview: { purpose: '桥接预 claim', goal: '开窗即注入', impact_scope: '3 个包' },
+      task_md: { content: '契约锚点 X' },
+    }, cliCalls),
+  });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+  for (const res of live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'G-PRE-T1',
+      group_id: 'G-PRE',
+      title: 'Bridge Pre Claim',
+      worktree_path: '/tmp/wt-pre',
+      prompt: '服务端原提示词',
+    });
+  }
+  assert.ok(await waitFor(() => host.state.prompts.length === 1, { timeout: 3000 }));
+  const promptText = host.state.prompts[0].content[0].text;
+  for (const expected of ['服务端原提示词', '桥接预 claim', '开窗即注入', '3 个包', 'standard', 'sha-pre', '契约锚点 X']) {
+    assert.ok(promptText.includes(expected), 'DSH pre-claim prompt should include ' + expected);
+  }
+  assert.ok(!promptText.includes('.tasks/'), 'DSH prompt must not reference legacy shared task dir');
+  assert.ok(!promptText.includes('workspace continue'));
+  assert.ok(!promptText.includes('workspace init'));
+  assert.ok(cliCalls.some((args) => args[0] === 'task' && args[1] === 'claim'));
+});
+
+test('pre-claim: DSH wave_conflict and stage_repair launch payloads inject their approval guidance', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const server = await createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'dsh-web',
+    agentRunner: createPreClaimAgentRunner({ ok: true, task: { task_id: 'W1', group_id: 'G1', lease_epoch: 3 } }),
+  });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+  for (const res of live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'W-CONFLICT',
+      group_id: 'G-CONFLICT',
+      session_mode: 'wave_conflict',
+      conflict_approval_id: 'capr-dsh-1',
+      worktree_path: '/tmp/wt-conflict',
+      prompt: 'resolve conflict',
+    });
+  }
+  assert.ok(await waitFor(() => host.state.prompts.length === 1, { timeout: 3000 }));
+  const conflictPrompt = host.state.prompts[0].content[0].text;
+  assert.ok(conflictPrompt.includes('conflict_approval_id=capr-dsh-1'));
+  assert.ok(conflictPrompt.includes('wave-conflict-begin'));
+  assert.ok(conflictPrompt.includes('wave-conflict-finish'));
+
+  for (const res of live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'R-REPAIR',
+      group_id: 'G-REPAIR',
+      session_mode: 'stage_repair',
+      repair_approval_id: 'rapr-dsh-2',
+      worktree_path: '/tmp/wt-repair',
+      prompt: 'repair stage',
+    });
+  }
+  assert.ok(await waitFor(() => host.state.prompts.length === 2, { timeout: 3000 }));
+  const repairPrompt = host.state.prompts[1].content[0].text;
+  assert.ok(repairPrompt.includes('repair_approval_id=rapr-dsh-2'));
+  assert.ok(repairPrompt.includes('submit-verify'));
+  assert.ok(repairPrompt.includes('--repair'));
+  assert.ok(repairPrompt.includes('严禁修改测试文件'));
+});
+
+test('lease epoch: DSH bridge drops superseded wake instructions and detaches stale sessions', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const server = await createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'dsh-web',
+    agentRunner: createPreClaimAgentRunner({ ok: true, task: { task_id: 'T-LEASE', group_id: 'G-LEASE', lease_epoch: 9 } }),
+  });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+  for (const res of live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'T-LEASE',
+      group_id: 'G-LEASE',
+      title: 'Lease',
+      worktree_path: '/tmp/wt-lease',
+      prompt: 'go',
+    });
+  }
+  assert.ok(await waitFor(() => host.state.prompts.length === 1, { timeout: 3000 }));
+  const sessionId = host.state.createdSessions[0].sessionId;
+  for (const res of live) {
+    writeSseEvent(res, 'wake_session', {
+      task_id: 'T-LEASE',
+      session_id: sessionId,
+      lease_epoch: 4,
+      message: '旧租约指令',
+    });
+  }
+  await delay(150);
+  assert.equal(host.state.prompts.length, 1, 'stale epoch wake must be dropped');
+  assert.ok(host.logs.some((entry) => entry.level === 'warn' && /superseded instruction/.test(entry.message)),
+    'dropping a superseded instruction must be logged');
+  // A current-epoch wake still reaches the managed session after the stale cleanup.
+  for (const res of live) {
+    writeSseEvent(res, 'wake_session', {
+      task_id: 'T-LEASE',
+      session_id: sessionId,
+      lease_epoch: 9,
+      message: '当前租约指令',
+    });
+  }
+  assert.ok(await waitFor(() => host.state.prompts.length === 2, { timeout: 3000 }));
+  assert.equal(host.state.prompts[1].content[0].text, '当前租约指令');
 });

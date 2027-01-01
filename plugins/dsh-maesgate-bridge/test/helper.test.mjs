@@ -486,6 +486,7 @@ test('bridge apply wires DSHHelperExecutor into runtime and routes helper hooks'
     tokenPath,
     reconnectBaseMs: 10,
     reconnectMaxMs: 20,
+    preClaim: false,
   });
   t.after(() => host.ctx.dispose());
   assert.ok(await waitFor(() => server.state.sse && server.state.registrations.length >= 1));

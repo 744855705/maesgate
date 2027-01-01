@@ -151,6 +151,7 @@ function startRuntime(t, harness, adapter, config) {
     tokenPath: harness.tokenPath,
     reconnectBaseMs: 10,
     reconnectMaxMs: 20,
+    preClaim: false,
     ...config,
   });
   runtime.start();

@@ -496,3 +496,175 @@ function uniqueStrings(value) {
   }
   return out;
 }
+
+/** Session modes supported by managed bridge prompt injection. */
+export const MANAGED_SESSION_MODES = Object.freeze({
+  task: 'task',
+  waveConflict: 'wave_conflict',
+  stageRepair: 'stage_repair',
+});
+
+/** Resolve the managed session mode from a launch/wake payload. */
+export function resolveManagedSessionMode(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const candidates = [
+    source.session_mode,
+    source.sessionMode,
+    source.mode,
+    source.kind,
+    source.invocation,
+    source.launch_kind,
+  ];
+  for (const candidate of candidates) {
+    const value = readText(candidate).trim().toLowerCase();
+    if (!value) continue;
+    if (value === 'wave_conflict' || value === 'wave-conflict' || value === 'conflict') return MANAGED_SESSION_MODES.waveConflict;
+    if (value === 'stage_repair' || value === 'stage-repair' || value === 'repair') return MANAGED_SESSION_MODES.stageRepair;
+    if (value === 'task' || value === 'normal' || value === 'execution') return MANAGED_SESSION_MODES.task;
+  }
+  // Derive from credential markers when the server omits an explicit mode.
+  if (readText(source.conflict_approval_id ?? source.conflictApprovalId).trim()) return MANAGED_SESSION_MODES.waveConflict;
+  if (readText(source.repair_approval_id ?? source.repairApprovalId).trim()) return MANAGED_SESSION_MODES.stageRepair;
+  return MANAGED_SESSION_MODES.task;
+}
+
+/**
+ * Normalize the payload returned by `maesgate-agent task claim` / `task-info`
+ * into a compact, prompt-injectable execution context.
+ */
+export function normalizePreClaimContext(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const taskSource = source.task && typeof source.task === 'object' && !Array.isArray(source.task) ? source.task : {};
+  const overview = source.overview && typeof source.overview === 'object' && !Array.isArray(source.overview) ? source.overview : {};
+  const taskMd = source.task_md && typeof source.task_md === 'object' && !Array.isArray(source.task_md) ? source.task_md : {};
+  const pick = (...values) => {
+    for (const value of values) {
+      const text = readText(value).trim();
+      if (text) return text;
+    }
+    return '';
+  };
+  const taskId = pick(source.task_id, source.taskId, taskSource.task_id);
+  const groupId = pick(source.group_id, source.groupId, taskSource.group_id);
+  const waveBase = pick(
+    source.wave_base,
+    source.wave_base_sha,
+    source.waveBase,
+    taskSource.wave_base,
+    taskSource.wave_base_sha,
+    source.effective_base_commit,
+    taskSource.effective_base_commit,
+    source.base_commit,
+  );
+  return {
+    task_id: taskId,
+    group_id: groupId,
+    title: pick(source.title, taskSource.title),
+    status: pick(source.status, taskSource.status),
+    executor: pick(source.executor, taskSource.executor, source.executor_id),
+    target_executor: pick(source.target_executor, taskSource.target_executor),
+    branch_name: pick(source.branch_name, taskSource.branch_name),
+    worktree_path: pick(source.worktree_path, taskSource.worktree_path),
+    effective_base_commit: pick(source.effective_base_commit, taskSource.effective_base_commit, source.base_commit),
+    wave_base: waveBase,
+    coding_profile: pick(source.coding_profile, taskSource.coding_profile),
+    purpose: pick(overview.purpose, source.purpose, taskSource.purpose),
+    goal: pick(overview.goal, source.goal, taskSource.goal),
+    impact_scope: pick(overview.impact_scope, source.impact_scope, taskSource.impact_scope),
+    contract: pick(
+      source.contract,
+      source.contract_anchor,
+      source.contract_anchors,
+      taskMd.content,
+      taskSource.notes,
+      source.notes,
+    ),
+    approval_id: pick(source.approval_id, taskSource.approval_id),
+    conflict_approval_id: pick(source.conflict_approval_id, source.conflictApprovalId),
+    repair_approval_id: pick(source.repair_approval_id, source.repairApprovalId),
+    session_id: pick(source.session_id, taskSource.session_id),
+    lease_epoch: normalizeLeaseEpoch(pick(source.lease_epoch, taskSource.lease_epoch)),
+  };
+}
+
+function normalizeLeaseEpoch(value) {
+  const raw = readText(value).trim();
+  if (!raw) return 0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 0;
+}
+
+/**
+ * Build the first-turn prompt injected by bridge plugins for managed sessions.
+ * The original server prompt stays verbatim, followed by a structured pre-claim
+ * context block and mode-specific guidance (task / wave_conflict / stage_repair).
+ */
+export function buildManagedSessionPrompt({ basePrompt, claim, mode, hubAlias, agentId } = {}) {
+  const rawPrompt = sanitizeManagedPrompt(readText(basePrompt));
+  const context = normalizePreClaimContext(claim);
+  const resolvedMode = mode === MANAGED_SESSION_MODES.waveConflict || mode === MANAGED_SESSION_MODES.stageRepair
+    ? mode
+    : MANAGED_SESSION_MODES.task;
+  const hubFlag = readText(hubAlias).trim();
+  const agentFlag = readText(agentId).trim();
+  const cliHint = `${hubFlag ? ` --hub ${hubFlag}` : ''}${agentFlag ? ` --agent ${agentFlag}` : ''}`;
+  const lines = [];
+  if (rawPrompt.trim()) lines.push(rawPrompt.trim());
+  lines.push(
+    '',
+    '【MaesGate 预 claim 上下文】',
+    '以下规格由本机 `maesgate-agent` 幂等预 claim 提取，是本任务的权威执行上下文；纯 API + Managed Git，不读取任何共享任务目录文件。',
+  );
+  if (context.task_id) lines.push(`task_id=${context.task_id}`);
+  if (context.group_id) lines.push(`group_id=${context.group_id}`);
+  if (context.title) lines.push(`title=${context.title}`);
+  if (context.status) lines.push(`status=${context.status}`);
+  if (context.executor) lines.push(`executor=${context.executor}`);
+  if (context.branch_name) lines.push(`branch_name=${context.branch_name}`);
+  if (context.effective_base_commit) lines.push(`effective_base_commit=${context.effective_base_commit}`);
+  if (context.wave_base) lines.push(`wave_base=${context.wave_base}`);
+  if (context.coding_profile) lines.push(`coding_profile=${context.coding_profile}`);
+  if (context.purpose) lines.push('', '【任务目的 purpose】', context.purpose);
+  if (context.goal) lines.push('', '【任务目标 goal】', context.goal);
+  if (context.impact_scope) lines.push('', '【影响面 impact_scope】', context.impact_scope);
+  if (context.contract) lines.push('', '【契约锚点】', context.contract);
+  lines.push('', '【会话模式】');
+  if (resolvedMode === MANAGED_SESSION_MODES.waveConflict) {
+    if (context.conflict_approval_id) lines.push(`conflict_approval_id=${context.conflict_approval_id}`);
+    lines.push(
+      '本会话为 wave_conflict 冲突解决会话：只允许在 Wave 批准的 scope 并集内解决同 Wave 提交冲突，严禁触碰测试文件与测试运行器/构建测试配置。',
+      `流程：先执行 \`maesgate-agent git wave-conflict-begin${cliHint} --group <gid> --stage <sid> --wave <n> --wave-base <sha> --commits <csv> --dir <隔离目录>\` 拉取冲突会话；修复并复跑双方测试后执行 \`maesgate-agent git wave-conflict-finish${cliHint} --group <gid> --stage <sid> --wave <n> --wave-base <sha> --scope <csv> --commands <csv> --approval-id ${context.conflict_approval_id || '<conflict_approval_id>'} --session <本会话ID> --lease-epoch ${context.lease_epoch || '<lease_epoch>'} --dir <隔离目录>\` 推送临时引用。`,
+      '冲突解决上限 2 次；超限或范围越界立即回传并等待架构师裁决。',
+    );
+  } else if (resolvedMode === MANAGED_SESSION_MODES.stageRepair) {
+    if (context.repair_approval_id) lines.push(`repair_approval_id=${context.repair_approval_id}`);
+    lines.push(
+      '本会话为 stage_repair 自动修复会话：仅允许修改非测试业务文件白名单，严禁修改测试文件、测试运行器或构建测试配置。',
+      `收尾：执行 \`maesgate-agent task submit-verify <任务ID>${cliHint} --repair --approval-id ${context.repair_approval_id || '<repair_approval_id>'} --report <交付报告路径> --summary <验证与改动摘要>\` 上报修复结果。`,
+      '若需修改白名单外文件或任何测试/配置，立刻回报 scope_exceeded 与所需文件清单，不要越界修改。',
+    );
+  } else {
+    lines.push(
+      '本会话为常规执行任务：先只读规划并提交计划，获批前绝不修改代码。',
+      `流程：\`maesgate-agent task task-info ${context.task_id || '<task_id>'}${cliHint}\` → \`maesgate-agent task claim ${context.task_id || '<task_id>'}${cliHint} --executor ${context.executor || '<executor>'} --session <本会话ID>\` → 只读规划 → \`maesgate-agent task submit-plan ${context.task_id || '<task_id>'}${cliHint} --files <csv> --commands <csv> --summary <摘要> --rollback <回滚方式>\` → 获批后 \`maesgate-agent task start-execution ${context.task_id || '<task_id>'}${cliHint} --approval-id <approval_id>\` → 隔离 worktree 施工 → 提交并 \`maesgate-agent git push${cliHint} --task ${context.task_id || '<task_id>'} --group ${context.group_id || '<group_id>'} --dir <隔离目录>\` → \`maesgate-agent task submit-verify ${context.task_id || '<task_id>'}${cliHint} --report <交付报告路径> --summary <验证与改动摘要>\`。`,
+    );
+  }
+  lines.push('', '【纪律】所有任务与 Git 交互一律经本机 `maesgate-agent` CLI；任务规格以 Hub API 与 Managed Git 为准，不读取或写入任何共享任务目录文件。');
+  return sanitizeManagedPrompt(lines.join('\n').trim());
+}
+
+const MANAGED_PROMPT_FORBIDDEN_TOKENS = [
+  `.tasks${'/'} -> 共享任务目录`,
+  `workspace ${'continue'} -> 人类管理员专用命令`,
+  `workspace ${'init'} -> 本机人工 bootstrap 命令`,
+];
+
+function sanitizeManagedPrompt(text) {
+  let out = readText(text);
+  for (const entry of MANAGED_PROMPT_FORBIDDEN_TOKENS) {
+    const [token, replacement] = entry.split(' -> ');
+    if (!token) continue;
+    out = out.split(token).join(replacement || '');
+  }
+  return out;
+}

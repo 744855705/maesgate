@@ -263,7 +263,84 @@ export interface BridgeRuntimeConfig {
   helperMaxConcurrency?: number;
   /** Optional explicit git identity snapshot reported on executor registration (auto-detected when omitted). */
   gitIdentity?: ExecutorGitIdentity | null;
+  /** Local hub alias passed to `maesgate-agent` for pre-claim context injection. */
+  hubAlias?: string;
+  /** Local agent id passed to `maesgate-agent` for pre-claim context injection. */
+  agentId?: string;
+  /** Set false to skip local `maesgate-agent` pre-claim and keep the server prompt verbatim. Default: true. */
+  preClaim?: boolean;
+  /** Options for the built-in local `maesgate-agent` CLI runner (binary, timeout, env). */
+  agentCli?: AgentCliRunnerOptions;
+  /** Pluggable local `maesgate-agent` runner; overrides agentCli for offline unit tests. */
+  agentRunner?: AgentCliRunner;
 }
+
+/** Options for the built-in local `maesgate-agent` CLI runner. */
+export interface AgentCliRunnerOptions {
+  /** Executable invoked for CLI calls. Default: maesgate-agent. */
+  bin?: string;
+  /** Leading arguments prepended to every CLI call. */
+  argsPrefix?: string[];
+  /** Per-call timeout in milliseconds. Default: 15000. */
+  timeoutMs?: number;
+}
+
+/** Result of one local `maesgate-agent` CLI invocation. */
+export interface AgentCliResult {
+  ok: boolean;
+  body?: unknown;
+  error?: string;
+  stderr?: string;
+}
+
+/** Pluggable local `maesgate-agent` CLI invoker used for idempotent pre-claim. */
+export type AgentCliRunner = (args: string[], options?: { timeoutMs?: number }) => Promise<AgentCliResult>;
+
+/** Session modes supported by managed bridge prompt injection. */
+export const MANAGED_SESSION_MODES: Readonly<{
+  task: 'task';
+  waveConflict: 'wave_conflict';
+  stageRepair: 'stage_repair';
+}>;
+
+/** Compact execution context extracted from `maesgate-agent task claim` / `task-info`. */
+export interface PreClaimContext {
+  task_id: string;
+  group_id: string;
+  title: string;
+  status: string;
+  executor: string;
+  target_executor: string;
+  branch_name: string;
+  worktree_path: string;
+  effective_base_commit: string;
+  wave_base: string;
+  coding_profile: string;
+  purpose: string;
+  goal: string;
+  impact_scope: string;
+  contract: string;
+  approval_id: string;
+  conflict_approval_id: string;
+  repair_approval_id: string;
+  session_id: string;
+  lease_epoch: number;
+}
+
+/** Normalize raw pre-claim payload into a compact prompt context. */
+export function normalizePreClaimContext(raw: unknown): PreClaimContext;
+
+/** Resolve the managed session mode (task / wave_conflict / stage_repair) from a launch payload. */
+export function resolveManagedSessionMode(raw: unknown): 'task' | 'wave_conflict' | 'stage_repair';
+
+/** Build the first-turn prompt with pre-claim context and mode-specific guidance. */
+export function buildManagedSessionPrompt(options?: {
+  basePrompt?: string;
+  claim?: unknown;
+  mode?: 'task' | 'wave_conflict' | 'stage_repair' | string;
+  hubAlias?: string;
+  agentId?: string;
+}): string;
 
 export interface BridgeHttpResult {
   ok: boolean;
@@ -298,6 +375,9 @@ export function validateAdapter(adapter: unknown): ExecutorAdapter;
 
 /** Create the generic MaesGate bridge runtime backed by one ExecutorAdapter. */
 export function createBridgeRuntime(adapter: ExecutorAdapter, config?: BridgeRuntimeConfig): BridgeRuntime;
+
+/** Create a pluggable local `maesgate-agent` CLI runner (Node built-ins only, never throws). */
+export function createAgentCliRunner(options?: AgentCliRunnerOptions): AgentCliRunner;
 
 /** Expand ~ and rebase the default ~/.maesgate root onto MAESGATE_HOME. */
 export function resolveTokenPath(rawPath?: string, env?: Record<string, string | undefined>): string;
