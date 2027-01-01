@@ -7,12 +7,16 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/744855705/maesgate/core/internal/daemon"
 )
@@ -69,15 +73,17 @@ func NewWithArchitect(role Role, baseURL, token, architect string, in io.Reader,
 		return nil, fmt.Errorf("mcp: unsupported role %q (want architect or executor)", role)
 	}
 	client := daemon.NewClient(baseURL, token)
-	if trimmed := strings.TrimSpace(architect); trimmed != "" {
-		base := http.DefaultTransport
-		if client.HTTP == nil {
-			client.HTTP = &http.Client{}
-		} else if client.HTTP.Transport != nil {
-			base = client.HTTP.Transport
-		}
-		client.HTTP.Transport = &architectTransport{base: base, architect: trimmed}
+	base := http.DefaultTransport
+	if client.HTTP == nil {
+		client.HTTP = &http.Client{}
+	} else if client.HTTP.Transport != nil {
+		base = client.HTTP.Transport
 	}
+	var transport http.RoundTripper = &requestIDTransport{base: base}
+	if trimmed := strings.TrimSpace(architect); trimmed != "" {
+		transport = &architectTransport{base: transport, architect: trimmed}
+	}
+	client.HTTP.Transport = transport
 	server := &Server{
 		role:   role,
 		client: client,
@@ -85,8 +91,9 @@ func NewWithArchitect(role Role, baseURL, token, architect string, in io.Reader,
 		out:    out,
 	}
 	server.tools = append(server.tools, server.architectTools()...)
+	server.tools = append(server.tools, server.v3ArchitectTools()...)
 	if role == RoleExecutor {
-		server.tools = server.executorTools()
+		server.tools = append(server.executorTools(), server.v3ExecutorTools()...)
 	}
 	return server, nil
 }
@@ -105,6 +112,41 @@ func (t *architectTransport) RoundTrip(req *http.Request) (*http.Response, error
 		base = http.DefaultTransport
 	}
 	return base.RoundTrip(clone)
+}
+
+// requestIDTransport 为每个写请求自动附带 X-Request-Id 幂等键（已显式指定则保留）。
+type requestIDTransport struct {
+	base http.RoundTripper
+}
+
+func (t *requestIDTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if isMCPMutatingMethod(req.Method) && strings.TrimSpace(clone.Header.Get("X-Request-Id")) == "" {
+		clone.Header.Set("X-Request-Id", newMCPRequestID())
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
+}
+
+func isMCPMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+// newMCPRequestID 生成 16 字节随机 hex 幂等键。
+func newMCPRequestID() string {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("mcp-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf)
 }
 
 // Tools 返回当前角色暴露的工具名（供 CLI 自检与测试断言）。
@@ -313,4 +355,76 @@ func (s *Server) requiredString(name, value string) error {
 // pathEscape 对 URL 路径段做最小必要转义（ID 只含字母数字与连字符，但仍统一走此函数）。
 func pathEscape(value string) string {
 	return strings.ReplaceAll(strings.TrimSpace(value), " ", "%20")
+}
+
+// callWithHeaders 在角色令牌基础上附加自定义请求头（如 X-Request-Id）发起一次
+// Hub HTTP 调用，并反序列化 2xx JSON 响应。
+func (s *Server) callWithHeaders(ctx context.Context, method, path string, body any, headers map[string]string, timeout time.Duration) (any, error) {
+	return s.doMCPCall(ctx, method, path, body, headers, timeout, true)
+}
+
+// callAdminWithHeaders 发起人工管理员端点调用：不带 Node Token，只带 headers。
+func (s *Server) callAdminWithHeaders(ctx context.Context, method, path string, body any, headers map[string]string, timeout time.Duration) (any, error) {
+	return s.doMCPCall(ctx, method, path, body, headers, timeout, false)
+}
+
+func (s *Server) doMCPCall(ctx context.Context, method, path string, body any, headers map[string]string, timeout time.Duration, withToken bool) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("mcp: encode request: %w", err)
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, method, strings.TrimRight(s.client.BaseURL, "/")+path, reader)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: build request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if reader != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if withToken && s.client.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+s.client.Token)
+	}
+	for key, value := range headers {
+		if strings.TrimSpace(value) != "" {
+			req.Header.Set(key, value)
+		}
+	}
+	httpClient := s.client.HTTP
+	if httpClient == nil {
+		httpClient = &http.Client{}
+	}
+	clientCopy := *httpClient
+	clientCopy.Timeout = timeout
+	resp, err := clientCopy.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, fmt.Errorf("mcp: read response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &daemon.APIError{Status: resp.StatusCode, Body: string(raw)}
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return map[string]any{}, nil
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("mcp: decode response: %w", err)
+	}
+	return out, nil
 }

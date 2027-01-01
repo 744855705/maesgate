@@ -92,6 +92,7 @@ const usage = `maesgate-agent — MaesGate 节点客户端（每台架构师/执
 type env struct {
 	stdout   io.Writer
 	stderr   io.Writer
+	stdin    io.Reader
 	client   *http.Client
 	store    *agentcli.Store
 	version  string
@@ -126,17 +127,23 @@ func main() {
 
 // run is the testable command dispatcher.
 func run(args []string, stdout, stderr io.Writer) int {
+	e := newEnv(stdout, stderr)
+	e.stdin = os.Stdin
+	return runWithEnv(context.Background(), e, args)
+}
+
+// runWithEnv is the testable dispatcher that allows injecting stdin and env.
+func runWithEnv(ctx context.Context, e *env, args []string) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(e.stderr, usage)
 		return 2
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
-		fmt.Fprint(stdout, usage)
+		fmt.Fprint(e.stdout, usage)
 		return 0
 	}
-	e := newEnv(stdout, stderr)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	var err error
@@ -165,11 +172,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdHub(ctx, e, args[1:])
 	case "workspace":
 		err = cmdWorkspace(ctx, e, args[1:])
+	case "helper":
+		err = cmdHelper(ctx, e, args[1:])
 	case "git":
 		err = cmdGit(ctx, e, args[1:])
 	default:
-		fmt.Fprintf(stderr, "unknown command %q\n\n", args[0])
-		fmt.Fprint(stderr, usage)
+		fmt.Fprintf(e.stderr, "unknown command %q\n\n", args[0])
+		fmt.Fprint(e.stderr, usage)
 		return 2
 	}
 	if err != nil {
