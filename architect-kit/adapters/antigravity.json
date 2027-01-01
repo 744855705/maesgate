@@ -15,7 +15,7 @@
     "strategy": "manual_merge",
     "server_name": "maesgate",
     "format": "json",
-    "snippet": "{\n  \"mcpServers\": {\n    \"maesgate\": {\n      \"command\": \"maesgate\",\n      \"args\": [\"mcp\", \"--role\", \"architect\", \"--architect\", \"antigravity\"]\n    }\n  }\n}"
+    "snippet": "{\n  \"mcpServers\": {\n    \"maesgate\": {\n      \"command\": \"maesgate-agent\",\n      \"args\": [\"mcp\", \"--hub\", \"<hub-alias>\", \"--agent\", \"antigravity\"]\n    }\n  }\n}"
   },
-  "notes": "原生 /maesgate 插件入口随 plugins/antigravity 整体挂载；核心协议同步自 architect-kit/core（见 plugins/antigravity/skills/maesgate/SKILL.md 与 references/verify-loop.md）。"
+  "notes": "原生 /maesgate 插件入口随 plugins/antigravity 整体挂载（含 skills/maesgate、skills/worktrace、skills/code-advice 与 rules/AGENTS.md）；核心协议同步自 architect-kit/core（见 plugins/antigravity/skills/maesgate/SKILL.md 与 references/verify-loop.md）。事件循环使用单条阻塞 maesgate-agent task watch --group <GroupID> --once --since-seq <N> --reconnect-grace 300 --coalesce 10 --hub <hub-alias> --agent antigravity。"
 }
