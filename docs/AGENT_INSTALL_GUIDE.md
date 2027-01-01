@@ -1,6 +1,6 @@
 # MaesGate 自动化安装指南（AI Agent & 人类通用）
 
-> 适用对象：**空白环境全新安装**（若本机曾安装过旧版 TaskHub 1.x 或 TaskHub 2.0，请先按 [TASKHUB_UNINSTALL_GUIDE.md](./TASKHUB_UNINSTALL_GUIDE.md) 彻底卸载，再执行本指南）。
+> 适用对象：**空白环境全新安装**（若本机曾安装过旧版 TaskHub V1 请先按 [TASKHUB_UNINSTALL_GUIDE.md](./TASKHUB_UNINSTALL_GUIDE.md) 彻底卸载；若曾安装过旧版 MaesGate V2 请先按 [MAESGATE_V2_UNINSTALL_GUIDE.md](./MAESGATE_V2_UNINSTALL_GUIDE.md) 彻底卸载并清零，再执行本指南）。
 > 架构原则：**服务端**（`maesgate`）与**节点端**（`maesgate-agent`）物理拆包；本地与远端走同一套认证与 API 链路；严禁调用任何外部 shell 安装脚本，所有安装动作均由原生二进制子命令完成。
 
 ---
