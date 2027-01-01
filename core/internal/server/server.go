@@ -166,21 +166,21 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		opts:         opts,
-		store:        store,
-		engine:       dag.NewEngine(store),
-		git:          gitwt.NewManager(),
-		notifier:     notifier,
-		hub:          newHub(),
-		leases:       newLeaseStore(),
-		logger:       logger,
-		started:      time.Now(),
-		cfg:          cfg,
-		gitOverrides: make(map[string]gitwt.GitIdentity),
-		authSvc:      authSvc,
-		mgitStore:    mgitStore,
-		loginLimiter: clusterauth.NewRateLimiter(10, time.Minute),
-		nodeLimiter:  clusterauth.NewRateLimiter(60, time.Minute),
+		opts:            opts,
+		store:           store,
+		engine:          dag.NewEngine(store),
+		git:             gitwt.NewManager(),
+		notifier:        notifier,
+		hub:             newHub(),
+		leases:          newLeaseStore(),
+		logger:          logger,
+		started:         time.Now(),
+		cfg:             cfg,
+		gitOverrides:    make(map[string]gitwt.GitIdentity),
+		authSvc:         authSvc,
+		mgitStore:       mgitStore,
+		loginLimiter:    clusterauth.NewRateLimiter(10, time.Minute),
+		nodeLimiter:     clusterauth.NewRateLimiter(60, time.Minute),
 		pendingNodes:    newPendingNodeRegistry(),
 		mergeLocks:      make(map[string]*sync.Mutex),
 		dispatchedTasks: make(map[string]struct{}),
@@ -214,6 +214,20 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s.helper = helperBroker
+	// v3 分阶段 Helper 路由适配器：建组后（groupID 非空）继承大组创建时选定的默认执行器与模型/推理强度，
+	// 强制只读规则由 Broker 内部保证；建组前（groupID 为空）Broker 不会查询此适配器。
+	s.helper.SetGroupRouteLookup(helper.GroupRouteLookupFunc(func(ctx context.Context, groupID string) (*helper.GroupRoute, error) {
+		g, err := s.engine.GetGroup(ctx, strings.TrimSpace(groupID))
+		if err != nil {
+			return nil, err
+		}
+		return &helper.GroupRoute{
+			DefaultExecutor:        g.DefaultExecutor,
+			DefaultModel:           g.DefaultModel,
+			DefaultModelProvider:   g.DefaultModelProvider,
+			DefaultReasoningEffort: g.DefaultReasoningEffort,
+		}, nil
+	}))
 	if err := s.seedEventCursor(context.Background()); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -447,6 +461,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/themes", s.handleThemesList)
 	mux.HandleFunc("GET /themes/{id}/{path...}", s.handleThemeAsset)
 	mux.HandleFunc("/", s.handleIndex)
+	s.registerV3Routes(mux)
 	s.mux = mux
 }
 

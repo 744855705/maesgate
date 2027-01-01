@@ -25,6 +25,10 @@ const (
 	CodeBaseBranchMismatch          = "base_branch_mismatch"
 	CodeBaseCommitUnreachable       = "base_commit_unreachable"
 	CodeBaseBranchMissingBaseCommit = "base_branch_missing_base_commit"
+	CodeTopLevelMismatch            = "workspace_toplevel_mismatch"
+	CodeRemoteURLMismatch           = "remote_url_mismatch"
+	CodeRemoteRequiredForFallback   = "remote_required_for_fallback"
+	CodeWorkspaceNotGitRepo         = "workspace_not_git_repo"
 )
 
 // PreflightResult is the outcome of a K1/K2/K3 preflight evaluation.
@@ -127,6 +131,98 @@ func EvaluateK2(req K2Request) PreflightResult {
 		return failPreflight(CodeBaseBranchMissingBaseCommit, "base branch %q does not contain task base commit %q", req.BaseBranch, req.BaseCommit)
 	}
 	return res
+}
+
+// WorkspaceMatchRequest carries the node-reported workspace facts and the
+// expectations recorded by the Hub for de-pathified workspace matching (§4.1).
+type WorkspaceMatchRequest struct {
+	// Node-reported workspace facts.
+	FolderExists    bool   `json:"folder_exists"`
+	IsGitRepo       bool   `json:"is_git_repo"`
+	WorkspaceRoot   string `json:"workspace_root"`
+	RepoTopLevel    string `json:"repo_toplevel"`
+	FolderName      string `json:"folder_name"`
+	RemoteURL       string `json:"remote_url,omitempty"`
+	NodeRemoteURL   string `json:"node_remote_url,omitempty"`
+	HasRemote       bool   `json:"has_remote"`
+	IsShallow       bool   `json:"is_shallow"`
+	IsEmptyRepo     bool   `json:"is_empty_repo"`
+	RootCommitCount int    `json:"root_commit_count"`
+	RepoFingerprint string `json:"repo_fingerprint,omitempty"`
+
+	// Hub-recorded expectations. BaseCommit fields are accepted for caller
+	// convenience and deliberately never gated: the baseline is pulled from Hub.
+	ExpectedFolder      string `json:"expected_folder,omitempty"`
+	ExpectedRemoteURL   string `json:"expected_remote_url,omitempty"`
+	ExpectedFingerprint string `json:"expected_fingerprint,omitempty"`
+	BaseCommit          string `json:"base_commit,omitempty"`
+	BaseCommitReachable bool   `json:"base_commit_reachable,omitempty"`
+}
+
+// EvaluateWorkspaceMatch enforces the §4.1 workspace identity rules:
+// directory exists, Git repository present (otherwise NeedsInit=true and OK=false
+// so a human initializes it), --show-toplevel matches the workspace root, folder
+// basename matches, and sanitized/normalized remotes match. Only a repository
+// with no remote on either side, non-shallow, non-empty and with exactly one root
+// commit may fall back to comparing repo_fingerprint. Local base_commit presence
+// is never required.
+func EvaluateWorkspaceMatch(req WorkspaceMatchRequest) PreflightResult {
+	if !req.FolderExists {
+		res := failPreflight(CodeWorkspaceFolderMissing, "workspace folder does not exist on the node")
+		return res
+	}
+	if !req.IsGitRepo {
+		res := failPreflight(CodeWorkspaceNotGitRepo, "workspace folder is not a Git repository; please initialize it manually and continue")
+		res.NeedsInit = true
+		return res
+	}
+	if req.WorkspaceRoot == "" || req.RepoTopLevel == "" ||
+		normalizeWorkspacePath(req.WorkspaceRoot) != normalizeWorkspacePath(req.RepoTopLevel) {
+		return failPreflight(CodeTopLevelMismatch, "repository top-level %q does not match workspace root %q",
+			normalizeWorkspacePath(req.RepoTopLevel), normalizeWorkspacePath(req.WorkspaceRoot))
+	}
+	if req.ExpectedFolder != "" {
+		actual := folderBase(req.FolderName)
+		expected := folderBase(req.ExpectedFolder)
+		if actual == "" || actual != expected {
+			return failPreflight(CodeFolderNameMismatch, "workspace folder %q does not match expected folder %q", req.FolderName, req.ExpectedFolder)
+		}
+	}
+
+	nodeRemote := strings.TrimSpace(req.RemoteURL)
+	if nodeRemote == "" {
+		nodeRemote = strings.TrimSpace(req.NodeRemoteURL)
+	}
+	expectedRemoteNorm := NormalizeRemoteURL(req.ExpectedRemoteURL)
+	nodeRemoteNorm := NormalizeRemoteURL(nodeRemote)
+	if req.ExpectedRemoteURL != "" || req.HasRemote {
+		if expectedRemoteNorm == "" || nodeRemoteNorm == "" || expectedRemoteNorm != nodeRemoteNorm {
+			return failPreflight(CodeRemoteURLMismatch, "remote URL %q does not match expected remote URL %q", nodeRemoteNorm, expectedRemoteNorm)
+		}
+		return PreflightResult{OK: true}
+	}
+
+	// Remote-free fallback: only non-shallow, non-empty, single-root repositories.
+	if req.IsShallow || req.IsEmptyRepo || req.RootCommitCount != 1 {
+		return failPreflight(CodeRemoteRequiredForFallback, "remote-free repository requires non-shallow, non-empty, single-root history for fingerprint fallback")
+	}
+	if req.ExpectedFingerprint == "" || req.RepoFingerprint == "" || req.ExpectedFingerprint != req.RepoFingerprint {
+		return failPreflight(CodeRepoFingerprintMismatch, "repo fingerprint %q does not match expected fingerprint", req.RepoFingerprint)
+	}
+	return PreflightResult{OK: true}
+}
+
+func normalizeWorkspacePath(p string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	if s == "" {
+		return ""
+	}
+	if windowsDrivePattern.MatchString(s) {
+		// Windows filesystems are case-insensitive; git rev-parse and shell pwd
+		// may report different casing for the same drive path.
+		s = strings.ToLower(s)
+	}
+	return path.Clean(s)
 }
 
 // K3Request carries the push/merge-time checks. Ancestry booleans are computed
@@ -286,13 +382,48 @@ func matchPathPattern(file, pattern string) bool {
 	return file == pattern || strings.HasPrefix(file, pattern+"/")
 }
 
+// SanitizeRemoteURL strips userinfo credentials (username, password, PAT) from
+// HTTP/HTTPS/SSH/git+ssh/git URLs and SCP-style remotes (user:token@host:path)
+// while keeping the remote structure intact. Its output never contains userinfo
+// secrets and is safe to log or store before normalization.
+func SanitizeRemoteURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		if u, err := url.Parse(s); err == nil && u.Host != "" {
+			u.User = nil
+			return u.String()
+		}
+		// Fallback for malformed URLs: strip userinfo from the authority part.
+		rest := s[idx+3:]
+		authority := rest
+		sep := len(rest)
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			sep = i
+		}
+		authority = rest[:sep]
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			return s[:idx+3] + authority[at+1:] + rest[sep:]
+		}
+		return s
+	}
+	// SCP-style remote: everything before the last '@' (without '/') is userinfo.
+	if at := strings.LastIndexByte(s, '@'); at >= 0 && !strings.ContainsAny(s[:at], "/\\") {
+		return s[at+1:]
+	}
+	return s
+}
+
 // NormalizeRemoteURL canonicalizes a Git remote URL so the same repository
 // reached through git@host:org/repo.git, ssh://, https://, HTTP, with embedded
 // credentials, a trailing slash or a .git suffix produces one stable string.
+// Credentials are stripped via SanitizeRemoteURL before any canonicalization.
 // The host is lowercased; repository paths keep their case. Local paths are
 // cleaned in place.
 func NormalizeRemoteURL(raw string) string {
-	s := strings.TrimSpace(raw)
+	s := SanitizeRemoteURL(raw)
 	if s == "" {
 		return ""
 	}

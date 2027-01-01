@@ -380,6 +380,110 @@ func TestValidateSessionRenewalPreservesOriginalTTL(t *testing.T) {
 	}
 }
 
+// TestAdminSessionSlidingRenewalThirtyDays 覆盖 30 天默认长会话：第 10/15 天活跃续满 30 天、1 分钟写库节流、
+// 中途重登顺延 30 天，以及过期/已吊销会话拒绝续期。
+func TestAdminSessionSlidingRenewalThirtyDays(t *testing.T) {
+	ctx := context.Background()
+	svc, store, _ := openTestService(t)
+	base := time.Now().UTC().Truncate(time.Second)
+	svc.now = func() time.Time { return base }
+	key, err := svc.InitAdminKey(ctx, "sliding-30d-admin-key")
+	if err != nil {
+		t.Fatalf("InitAdminKey: %v", err)
+	}
+	sess, err := svc.LoginAdmin(ctx, key, 0)
+	if err != nil {
+		t.Fatalf("LoginAdmin: %v", err)
+	}
+	wantTTLSeconds := int64(DefaultSessionTTL / time.Second)
+	if sess.TTLSeconds != wantTTLSeconds {
+		t.Fatalf("TTLSeconds = %d, want %d", sess.TTLSeconds, wantTTLSeconds)
+	}
+	if wantExp := base.Add(DefaultSessionTTL).Format(time.RFC3339Nano); sess.ExpiresAt != wantExp {
+		t.Fatalf("default login ExpiresAt = %s, want %s", sess.ExpiresAt, wantExp)
+	}
+
+	// ① 刚创建的全新会话（30s 内）不触发续期写库。
+	svc.now = func() time.Time { return base.Add(30 * time.Second) }
+	got, renewed, err := svc.ValidateSessionWithRenewal(ctx, sess.SessionID)
+	if err != nil || renewed {
+		t.Fatalf("fresh session (<1m) renewed=%v err=%v, want false/nil", renewed, err)
+	}
+	if got.ExpiresAt != sess.ExpiresAt {
+		t.Fatalf("fresh session ExpiresAt changed to %s, want %s", got.ExpiresAt, sess.ExpiresAt)
+	}
+
+	// ② 第 10 天活跃访问顺延满 30 天。
+	day10 := base.Add(10 * 24 * time.Hour)
+	svc.now = func() time.Time { return day10 }
+	got, renewed, err = svc.ValidateSessionWithRenewal(ctx, sess.SessionID)
+	if err != nil || !renewed {
+		t.Fatalf("day-10 renewal renewed=%v err=%v, want true/nil", renewed, err)
+	}
+	if wantExp := day10.Add(DefaultSessionTTL).Format(time.RFC3339Nano); got.ExpiresAt != wantExp {
+		t.Fatalf("day-10 ExpiresAt = %s, want %s", got.ExpiresAt, wantExp)
+	}
+	stored, err := store.GetAuthSession(ctx, sess.SessionID)
+	if err != nil || stored.ExpiresAt != got.ExpiresAt || stored.TTLSeconds != wantTTLSeconds {
+		t.Fatalf("persisted session after day-10 = (%+v, %v), want ExpiresAt=%s TTL=%d", stored, err, got.ExpiresAt, wantTTLSeconds)
+	}
+
+	// ② 第 15 天活跃访问继续顺延满 30 天（按当前时间 + 原始 TTL，不累积漂移）。
+	day15 := base.Add(15 * 24 * time.Hour)
+	svc.now = func() time.Time { return day15 }
+	got, renewed, err = svc.ValidateSessionWithRenewal(ctx, sess.SessionID)
+	if err != nil || !renewed {
+		t.Fatalf("day-15 renewal renewed=%v err=%v, want true/nil", renewed, err)
+	}
+	if wantExp := day15.Add(DefaultSessionTTL).Format(time.RFC3339Nano); got.ExpiresAt != wantExp {
+		t.Fatalf("day-15 ExpiresAt = %s, want %s (no drift)", got.ExpiresAt, wantExp)
+	}
+
+	// ③ 1 分钟内连续访问不重复触发 renewed 写库；达到 1 分钟边界即再次顺延。
+	svc.now = func() time.Time { return day15.Add(59 * time.Second) }
+	got, renewed, err = svc.ValidateSessionWithRenewal(ctx, sess.SessionID)
+	if err != nil || renewed {
+		t.Fatalf("59s after renewal renewed=%v err=%v, want false/nil", renewed, err)
+	}
+	if wantExp := day15.Add(DefaultSessionTTL).Format(time.RFC3339Nano); got.ExpiresAt != wantExp {
+		t.Fatalf("throttled ExpiresAt = %s, want %s", got.ExpiresAt, wantExp)
+	}
+	svc.now = func() time.Time { return day15.Add(time.Minute) }
+	got, renewed, err = svc.ValidateSessionWithRenewal(ctx, sess.SessionID)
+	if err != nil || !renewed {
+		t.Fatalf("at 1m boundary renewed=%v err=%v, want true/nil", renewed, err)
+	}
+	if wantExp := day15.Add(time.Minute).Add(DefaultSessionTTL).Format(time.RFC3339Nano); got.ExpiresAt != wantExp {
+		t.Fatalf("1m boundary ExpiresAt = %s, want %s", got.ExpiresAt, wantExp)
+	}
+
+	// ④ 中途重新登录按 DefaultSessionTTL 签发新会话并顺延 30 天。
+	reloginAt := base.Add(20 * 24 * time.Hour)
+	svc.now = func() time.Time { return reloginAt }
+	reSess, err := svc.LoginAdmin(ctx, key, DefaultSessionTTL)
+	if err != nil {
+		t.Fatalf("re-login LoginAdmin: %v", err)
+	}
+	if reSess.SessionID == sess.SessionID {
+		t.Fatalf("re-login should issue a new session_id")
+	}
+	if wantExp := reloginAt.Add(DefaultSessionTTL).Format(time.RFC3339Nano); reSess.ExpiresAt != wantExp {
+		t.Fatalf("re-login ExpiresAt = %s, want %s", reSess.ExpiresAt, wantExp)
+	}
+
+	// ⑤ 已吊销与已过期会话拒绝续期。
+	if err := svc.RevokeSession(ctx, sess.SessionID); err != nil {
+		t.Fatalf("RevokeSession: %v", err)
+	}
+	if _, renewed, err := svc.ValidateSessionWithRenewal(ctx, sess.SessionID); !errors.Is(err, ErrSessionExpired) || renewed {
+		t.Fatalf("revoked session renewed=%v err=%v, want ErrSessionExpired/false", renewed, err)
+	}
+	svc.now = func() time.Time { return reloginAt.Add(DefaultSessionTTL + time.Second) }
+	if _, renewed, err := svc.ValidateSessionWithRenewal(ctx, reSess.SessionID); !errors.Is(err, ErrSessionExpired) || renewed {
+		t.Fatalf("expired session renewed=%v err=%v, want ErrSessionExpired/false", renewed, err)
+	}
+}
+
 // TestRegisterNodeHelloAuthorizedEmptyAgentIDFrozen 覆盖 P1-10：已授权节点的空 agent_id 不可被 hello 写入。
 func TestRegisterNodeHelloAuthorizedEmptyAgentIDFrozen(t *testing.T) {
 	ctx := context.Background()

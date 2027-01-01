@@ -129,6 +129,28 @@ type KindPolicy struct {
 	MaxTimeout     time.Duration
 }
 
+// GroupRoute 描述大组创建时绑定的默认执行器与模型路由（docs/ARCHITECTURE.md §2.1 #3）。
+type GroupRoute struct {
+	DefaultExecutor        string `json:"default_executor"`
+	DefaultModel           string `json:"default_model"`
+	DefaultModelProvider   string `json:"default_model_provider"`
+	DefaultReasoningEffort string `json:"default_reasoning_effort"`
+}
+
+// GroupRouteLookup 是可选的大组默认路由查询接口。
+// 当 Helper 请求携带 GroupID 且调用方未显式覆盖全部路由参数时，Broker 通过它继承大组绑定路由。
+type GroupRouteLookup interface {
+	LookupGroupRoute(ctx context.Context, groupID string) (*GroupRoute, error)
+}
+
+// GroupRouteLookupFunc 允许用闭包快速适配 GroupRouteLookup。
+type GroupRouteLookupFunc func(ctx context.Context, groupID string) (*GroupRoute, error)
+
+// LookupGroupRoute 实现 GroupRouteLookup 接口。
+func (f GroupRouteLookupFunc) LookupGroupRoute(ctx context.Context, groupID string) (*GroupRoute, error) {
+	return f(ctx, groupID)
+}
+
 // Options 是构造 Broker 所需的全部依赖与可调参数。
 type Options struct {
 	Store         Store
@@ -143,6 +165,10 @@ type Options struct {
 	// ArtifactRetentionDays / ArtifactMaxKeep 控制留痕自动清理（默认 30 天 / 200 份）。
 	ArtifactRetentionDays int
 	ArtifactMaxKeep       int
+
+	// GroupRouteLookup 可选：仅在请求携带非空 GroupID 且路由参数未完全显式覆盖时用于继承大组默认模型。
+	// 未携带 GroupID 的建组前独立调研永不查询该接口，仍强制要求显式选定路由。
+	GroupRouteLookup GroupRouteLookup
 }
 
 // Broker 持有 Helper 调用的进程内协调状态（等待认领、等待完成、并发槽位）。
@@ -162,6 +188,8 @@ type Broker struct {
 	mu      sync.Mutex
 	waiters map[string]*runWaiter
 	active  map[string]int
+
+	groupRouteLookup GroupRouteLookup
 }
 
 // runWaiter 是一次运行的内存等待句柄；所有字段都在 Broker.mu 保护下读写。
@@ -246,7 +274,61 @@ func NewBroker(opts Options) (*Broker, error) {
 		artifactMaxKeep:       artifactMaxKeep,
 		waiters:               make(map[string]*runWaiter),
 		active:                make(map[string]int),
+		groupRouteLookup:      opts.GroupRouteLookup,
 	}, nil
+}
+
+// SetGroupRouteLookup 动态绑定或替换可选的大组默认路由查询器（传 nil 可解除绑定）。
+func (b *Broker) SetGroupRouteLookup(lookup GroupRouteLookup) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.groupRouteLookup = lookup
+}
+
+func (b *Broker) getGroupRouteLookup() GroupRouteLookup {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.groupRouteLookup
+}
+
+// inheritGroupRoute 为组内请求补齐未显式指定的路由字段；显式传入的非空字段优先保留。
+func (b *Broker) inheritGroupRoute(ctx context.Context, req *model.HelperRunRequest) error {
+	if req == nil || strings.TrimSpace(req.GroupID) == "" {
+		return nil
+	}
+	lookup := b.getGroupRouteLookup()
+	if lookup == nil {
+		return nil
+	}
+	gr, err := lookup.LookupGroupRoute(ctx, strings.TrimSpace(req.GroupID))
+	if err != nil {
+		return NewError(model.HelperErrNotConfigured, fmt.Sprintf("lookup default route of group %q: %v", req.GroupID, err))
+	}
+	if gr == nil {
+		return nil
+	}
+	if req.ExecutorID == "" {
+		req.ExecutorID = strings.TrimSpace(gr.DefaultExecutor)
+	}
+	groupModel := strings.TrimSpace(gr.DefaultModel)
+	if req.ModelID == "" {
+		req.ModelID = groupModel
+		if req.Provider == "" {
+			req.Provider = strings.TrimSpace(gr.DefaultModelProvider)
+		}
+	} else if req.Provider == "" && groupModel != "" && req.ModelID == groupModel {
+		req.Provider = strings.TrimSpace(gr.DefaultModelProvider)
+	}
+	if req.ReasoningEffort == "" {
+		req.ReasoningEffort = strings.TrimSpace(gr.DefaultReasoningEffort)
+	}
+	return nil
 }
 
 // NormalizeArchitectID 规范化架构师身份：去空白转小写，空则落到 default。
@@ -334,8 +416,9 @@ func (b *Broker) ReadArtifact(repoPath, relDir, relPath string) ([]byte, error) 
 	return b.artifacts.ReadArtifact(repoPath, relDir, relPath)
 }
 
-// Run 执行一次同步 Helper 调用：强制校验本次显式传入的执行器/模型/推理强度（绝不使用默认或持久化路由）、
-// 经 MaesGate 派发 SSE、等待认领与回传、落盘并返回紧凑结果。
+// Run 执行一次同步 Helper 调用，按阶段选择路由并下发 SSE、等待认领与回传、落盘并返回紧凑结果：
+//   - 建大组前（GroupID 为空）：强制要求本次显式传入 ExecutorID/ModelID/ReasoningEffort，不使用默认或持久化路由；
+//   - 建大组后（GroupID 非空）：未显式覆盖的路由字段继承大组默认配置，并强制锁定只读模式（readonly、无 push 凭据）。
 func (b *Broker) Run(ctx context.Context, architectID string, req model.HelperRunRequest) (*model.HelperRunResponse, error) {
 	if b == nil || b.store == nil || b.executors == nil || b.dispatcher == nil {
 		return nil, errors.New("helper: broker is not initialized")
@@ -352,6 +435,7 @@ func (b *Broker) Run(ctx context.Context, architectID string, req model.HelperRu
 	req.Prompt = strings.TrimSpace(req.Prompt)
 	req.RepoPath = strings.TrimSpace(req.RepoPath)
 	req.WorktreePath = strings.TrimSpace(req.WorktreePath)
+	req.GroupID = strings.TrimSpace(req.GroupID)
 	if req.Prompt == "" {
 		return nil, NewError(model.HelperErrRunner, "prompt is required")
 	}
@@ -359,16 +443,31 @@ func (b *Broker) Run(ctx context.Context, architectID string, req model.HelperRu
 	if !ok {
 		return nil, NewError(model.HelperErrRunner, fmt.Sprintf("unsupported helper kind %q", req.Kind))
 	}
+	inGroup := req.GroupID != ""
+	if inGroup {
+		if err := b.inheritGroupRoute(ctx, &req); err != nil {
+			return nil, err
+		}
+	}
 	if req.ExecutorID == "" || req.ModelID == "" || req.ReasoningEffort == "" {
 		candidates, listErr := b.helperCandidates(ctx)
 		if listErr != nil {
 			candidates = []Candidate{}
 		}
+		msg := "executor_id, model_id and reasoning_effort must be explicitly selected before calling helper"
+		if inGroup {
+			msg = "group helper route is incomplete: bind GroupRouteLookup or pass explicit executor_id, model_id and reasoning_effort"
+		}
 		return nil, &Error{
 			Code:       model.HelperErrNotConfigured,
-			Message:    "executor_id, model_id and reasoning_effort must be explicitly selected before calling helper",
+			Message:    msg,
 			Candidates: candidates,
 		}
+	}
+	if inGroup {
+		// 组内辅助与 Stage 二阶 helper_review 强制只读：覆盖 test/triage 默认的 test 模式，
+		// SSE payload、run 记录与 prompt 参数统一使用 readonly，且不附加任何写工具或 push 凭据。
+		policy.ExecMode = model.HelperExecModeReadonly
 	}
 	route := &model.HelperRoute{
 		ArchitectID:     arch,

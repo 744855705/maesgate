@@ -103,6 +103,100 @@ func (s *Store) GroupMetrics(ctx context.Context, groupID string) (*model.GroupM
 	return &metrics, nil
 }
 
+// V3GroupMetricsSnapshot 是四层大组省额度指标与既有 GroupMetrics 的综合视图。
+// 嵌入 *model.GroupMetrics 保持原有字段平铺兼容，不修改 model 包既有结构。
+type V3GroupMetricsSnapshot struct {
+	*model.GroupMetrics
+	ArchitectWakeups     int64 `json:"architect_wakeups"`
+	ApprovalRounds       int64 `json:"approval_rounds"`
+	EstimatedInputTokens int64 `json:"estimated_input_tokens"`
+	Gate1Rounds          int64 `json:"gate1_rounds"`
+	Gate2Rounds          int64 `json:"gate2_rounds"`
+	LastGroupSeq         int64 `json:"last_group_seq"`
+}
+
+// V3 省额度统计口径常量：
+//   - ArchitectWakeups 仅统计架构设计 §6.3 定义的九类语义唤醒事件，
+//     纯人工工作区预检失败（workspace_preflight_failed）与内部过程事件绝不计入；
+//   - ApprovalRounds = Gate 1 批审轮次（plan_batch_approved）+ Gate 2 Wave 审批轮次（wave_approved）。
+var (
+	v3ArchitectWakeupEvents = map[string]bool{
+		"plan_batch_ready":       true,
+		"wave_ready_for_review":  true,
+		"architect_task_ready":   true,
+		"stage_verifying_ready":  true,
+		"stage_verify_escalated": true,
+		"wave_exception":         true,
+		"wave_merge_escalated":   true,
+		"executor_question":      true,
+		"task_failed_escalated":  true,
+	}
+)
+
+// GroupV3Metrics 返回大组省额度指标（架构师唤醒次数、审批轮次、估算输入 Token）与既有指标。
+// EstimatedInputTokens 采用确定性无模型口径：组内任务规格字段与 group_events payload 总字节数
+// 向上取整按 4 字节折算 Token，再叠加任务已上报记录的 input_tokens。
+func (s *Store) GroupV3Metrics(ctx context.Context, groupID string) (*V3GroupMetricsSnapshot, error) {
+	base, err := s.GroupMetrics(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	out := &V3GroupMetricsSnapshot{GroupMetrics: base}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT event_type, COUNT(*), COALESCE(SUM(LENGTH(payload_json)), 0) FROM group_events WHERE group_id = ? GROUP BY event_type`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("db: v3 group event metrics of %s: %w", groupID, err)
+	}
+	var eventBytes int64
+	for rows.Next() {
+		var (
+			evType string
+			count  int64
+			bytesN int64
+		)
+		if err := rows.Scan(&evType, &count, &bytesN); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("db: scan v3 group event metrics of %s: %w", groupID, err)
+		}
+		eventBytes += bytesN
+		if v3ArchitectWakeupEvents[evType] {
+			out.ArchitectWakeups += count
+		}
+		switch evType {
+		case "plan_batch_approved":
+			out.Gate1Rounds += count
+		case "wave_approved":
+			out.Gate2Rounds += count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("db: iterate v3 group event metrics of %s: %w", groupID, err)
+	}
+	_ = rows.Close()
+	out.ApprovalRounds = out.Gate1Rounds + out.Gate2Rounds
+
+	var maxSeq sql.NullInt64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT MAX(group_seq) FROM group_events WHERE group_id = ?`, groupID).Scan(&maxSeq); err != nil {
+		return nil, fmt.Errorf("db: max group_seq of %s: %w", groupID, err)
+	}
+	if maxSeq.Valid {
+		out.LastGroupSeq = maxSeq.Int64
+	}
+
+	var specBytes, recordedInputTokens int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(LENGTH(title) + LENGTH(purpose) + LENGTH(goal) + LENGTH(notes) + LENGTH(impact_scope) + LENGTH(approved_scope_json) + LENGTH(coding_profile)), 0),
+		        COALESCE(SUM(input_tokens), 0)
+		   FROM tasks WHERE group_id = ?`, groupID).Scan(&specBytes, &recordedInputTokens); err != nil {
+		return nil, fmt.Errorf("db: task input estimate of %s: %w", groupID, err)
+	}
+	out.EstimatedInputTokens = (eventBytes+specBytes+3)/4 + recordedInputTokens
+	return out, nil
+}
+
 // listTaskMetrics 读取组内任务的基础度量列（不在此处计算阶段耗时，避免占用单连接）。
 func (s *Store) listTaskMetrics(ctx context.Context, groupID string) ([]model.TaskMetrics, error) {
 	rows, err := s.db.QueryContext(ctx,
