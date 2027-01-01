@@ -77,6 +77,15 @@ func (s *Server) registerV3Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/architect-begin", architectGuard(idemp("v3.task.architect_begin", s.handleV3ArchitectBegin)))
 	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/architect-finish", architectGuard(idemp("v3.task.architect_finish", s.handleV3ArchitectFinish)))
 	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/architect-abort", architectGuard(idemp("v3.task.architect_abort", s.handleV3ArchitectAbort)))
+	// 双端实时状态与执行器控制（nudge / trigger-continue 受单活租约去重保护）。
+	mux.HandleFunc("GET /api/v1/v3/presence", anyGuard(s.handleV3GlobalPresence))
+	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/presence", anyGuard(s.handleV3GroupPresence))
+	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/nudge", architectGuard(idemp("v3.task.nudge", s.handleV3TaskNudge)))
+	mux.HandleFunc("POST /api/v1/v3/tasks/{tid}/trigger-continue", architectGuard(idemp("v3.task.trigger_continue", s.handleV3TaskTriggerContinue)))
+
+	// 架构师本地收口面板与离线清理队列可视化/重试。
+	mux.HandleFunc("POST /api/v1/v3/groups/{gid}/architect-probe", architectGuard(idemp("v3.group.architect_probe", s.handleV3ArchitectProbe)))
+	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/landing-panel", anyGuard(s.handleV3LandingPanel))
 
 	// 工作区预检与仅限人工管理员的「继续」闭环
 	mux.HandleFunc("POST /api/v1/v3/waves/{wid}/preflight", anyGuard(idemp("v3.wave.preflight", s.handleV3WavePreflight)))
@@ -87,6 +96,8 @@ func (s *Server) registerV3Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/pending-actions", anyGuard(s.handleV3PendingActions))
 	mux.HandleFunc("GET /api/v1/v3/cleanup-jobs", anyGuard(s.handleV3ListCleanupJobs))
 	mux.HandleFunc("POST /api/v1/v3/cleanup-jobs/{gid}/ack", anyGuard(idemp("v3.cleanup.ack", s.handleV3AckCleanupJobs)))
+	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/cleanup-jobs", anyGuard(s.handleV3GroupCleanupJobs))
+	mux.HandleFunc("POST /api/v1/v3/cleanup-jobs/{job_id}/retry", architectGuard(idemp("v3.cleanup.retry", s.handleV3RetryCleanupJob)))
 	mux.HandleFunc("GET /api/v1/v3/groups/{gid}/metrics", anyGuard(s.handleV3GroupMetrics))
 }
 
@@ -353,6 +364,9 @@ func (s *Server) v3CheckGroup(w http.ResponseWriter, r *http.Request, gid string
 	if err != nil {
 		s.v3WriteErr(w, err)
 		return nil, false
+	}
+	if p, ok := principalOf(r); ok && (p.admin || p.role == RoleArchitect) {
+		s.hub.touchArchitectSeen(gid, time.Now().UTC())
 	}
 	return g, true
 }
@@ -1808,6 +1822,9 @@ func (s *Server) handleV3GroupEvents(w http.ResponseWriter, r *http.Request) {
 		wantsSSE = true
 	}
 	if !wantsSSE {
+		if p, ok := principalOf(r); ok && (p.admin || p.role == RoleArchitect) {
+			s.hub.touchArchitectSeen(gid, time.Now().UTC())
+		}
 		events, err := s.store.ListGroupEventsSince(ctx, gid, sinceSeq, limit)
 		if err != nil {
 			s.v3WriteErr(w, err)
@@ -1842,6 +1859,11 @@ func (s *Server) handleV3GroupEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
+	if p, ok := principalOf(r); ok && (p.admin || p.role == RoleArchitect) {
+		s.hub.addGroupWatcher(gid)
+		s.hub.touchArchitectSeen(gid, time.Now().UTC())
+		defer s.hub.removeGroupWatcher(gid)
+	}
 	cursor := sinceSeq
 	sent := 0
 	for {
@@ -2002,20 +2024,24 @@ func (s *Server) handleV3ListCleanupJobs(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer func() { _ = rows.Close() }()
-	jobs := []model.CleanupJob{}
+	type cleanupJobListItem struct {
+		model.CleanupJob
+		JobID string `json:"job_id"`
+	}
+	items := []cleanupJobListItem{}
 	for rows.Next() {
 		var j model.CleanupJob
 		if err := rows.Scan(&j.GroupID, &j.NodeID, &j.Signature, &j.Status, &j.Attempts, &j.NextRetryAt, &j.LastError, &j.AckedAt, &j.CreatedAt, &j.UpdatedAt); err != nil {
 			s.v3WriteErr(w, err)
 			return
 		}
-		jobs = append(jobs, j)
+		items = append(items, cleanupJobListItem{CleanupJob: j, JobID: v3pCleanupJobID(j.GroupID, j.NodeID)})
 	}
 	if err := rows.Err(); err != nil {
 		s.v3WriteErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "jobs": jobs})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "jobs": items})
 }
 
 func (s *Server) handleV3AckCleanupJobs(w http.ResponseWriter, r *http.Request) {
@@ -2069,6 +2095,25 @@ func (s *Server) handleV3GroupMetrics(w http.ResponseWriter, r *http.Request) {
 		s.v3WriteErr(w, err)
 		return
 	}
+	snap, _ := s.engine.GetV3GroupSnapshot(r.Context(), gid)
+	executorTasks, architectTasks := 0, 0
+	autoFixAttempts := 0
+	if snap != nil {
+		for _, t := range snap.Tasks {
+			if t.AssigneeRole == model.AssigneeRoleArchitect {
+				architectTasks++
+			} else {
+				executorTasks++
+			}
+		}
+		for _, st := range snap.Stages {
+			autoFixAttempts += st.AutoFixAttempts
+		}
+	}
+	executorTaskRatio := 0.0
+	if total := executorTasks + architectTasks; total > 0 {
+		executorTaskRatio = float64(executorTasks) / float64(total)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                     true,
 		"metrics":                m,
@@ -2077,5 +2122,9 @@ func (s *Server) handleV3GroupMetrics(w http.ResponseWriter, r *http.Request) {
 		"estimated_input_tokens": m.EstimatedInputTokens,
 		"gate1_rounds":           m.Gate1Rounds,
 		"gate2_rounds":           m.Gate2Rounds,
+		"executor_tasks":         executorTasks,
+		"architect_tasks":        architectTasks,
+		"executor_task_ratio":    executorTaskRatio,
+		"auto_fix_attempts":      autoFixAttempts,
 	})
 }
