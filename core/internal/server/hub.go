@@ -43,13 +43,85 @@ type hub struct {
 	channels map[string]map[*subscriber]struct{}
 	watchers map[string]int
 	lastSeq  int64
+	// groupWatchers 记录每个大组上活跃的架构师 watch/SSE 连接数（presence connected_watching）。
+	groupWatchers map[string]int
+	// architectSeen 记录架构师最近一次 API/watch 交互时间（presence active，90 秒窗口）。
+	architectSeen map[string]time.Time
 }
 
 func newHub() *hub {
 	return &hub{
-		channels: make(map[string]map[*subscriber]struct{}),
-		watchers: make(map[string]int),
+		channels:      make(map[string]map[*subscriber]struct{}),
+		watchers:      make(map[string]int),
+		groupWatchers: make(map[string]int),
+		architectSeen: make(map[string]time.Time),
 	}
+}
+
+// addGroupWatcher / removeGroupWatcher 维护大组级架构师 watch 连接计数。
+func (h *hub) addGroupWatcher(groupID string) {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.groupWatchers[groupID]++
+}
+
+func (h *hub) removeGroupWatcher(groupID string) {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.groupWatchers[groupID] <= 1 {
+		delete(h.groupWatchers, groupID)
+		return
+	}
+	h.groupWatchers[groupID]--
+}
+
+func (h *hub) groupWatcherCount(groupID string) int {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.groupWatchers[groupID]
+}
+
+// touchArchitectSeen 记录架构师在大组上的最近交互时间。
+func (h *hub) touchArchitectSeen(groupID string, at time.Time) {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	if prev, ok := h.architectSeen[groupID]; !ok || at.After(prev) {
+		h.architectSeen[groupID] = at.UTC()
+	}
+}
+
+// lastArchitectSeen 返回该大组架构师最近一次交互的 RFC3339Nano 时间戳。
+func (h *hub) lastArchitectSeen(groupID string) string {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	at, ok := h.architectSeen[groupID]
+	if !ok || at.IsZero() {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 // subscribe 注册一个订阅者；帧缓冲满时由 publish 侧丢弃而不是阻塞写事务。
