@@ -1406,6 +1406,11 @@ func cmdTask(ctx context.Context, e *env, args []string) error {
 		return e.resolveTarget(strings.TrimSpace(*hub), strings.TrimSpace(*agent), true)
 	}
 	switch sub {
+	case "diff", "metrics", "executors", "pending-actions", "reassign-executor",
+		"add-stage", "delete-stage", "delete-group", "abandon-group", "start-stage",
+		"seal-stage", "reject-stage", "add-task", "approve-wave", "resolve-escalation",
+		"hold", "release", "cancel", "ask", "answer", "issues", "session-state":
+		return cmdTaskV3(ctx, e, sub, rest)
 	case "watch":
 		return cmdTaskWatch(ctx, e, rest)
 	case "run-stage-checks":
@@ -1419,33 +1424,7 @@ func cmdTask(ctx context.Context, e *env, args []string) error {
 	case "architect-abort":
 		return cmdTaskArchitectAbort(ctx, e, rest)
 	case "create-group":
-		fs := newCommand("task create-group")
-		hub := fs.String("hub", "", "Hub 别名")
-		agent := fs.String("agent", "", "身份 ID")
-		file := fs.String("file", "", "任务组 JSON 文件")
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return err
-		}
-		if len(pos) > 0 {
-			return fmt.Errorf("create-group does not accept positional arguments")
-		}
-		if err := requireString("file", *file); err != nil {
-			return err
-		}
-		target, err := resolve(hub, agent, pos)
-		if err != nil {
-			return err
-		}
-		payload, err := readJSONFile(*file)
-		if err != nil {
-			return err
-		}
-		result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/groups", payload)
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
+		return cmdTaskV3CreateGroup(ctx, e, rest)
 	case "list-groups":
 		fs := newCommand("task list-groups")
 		hub := fs.String("hub", "", "Hub 别名")
@@ -1533,6 +1512,9 @@ func cmdTask(ctx context.Context, e *env, args []string) error {
 	case "submit-plan":
 		return cmdTaskSubmitPlan(ctx, e, rest)
 	case "approve-plan", "reject-plan":
+		if sub == "approve-plan" {
+			return cmdTaskV3ApprovePlan(ctx, e, rest)
+		}
 		fs := newCommand("task " + sub)
 		hub := fs.String("hub", "", "Hub 别名")
 		agent := fs.String("agent", "", "身份 ID")
@@ -1805,44 +1787,7 @@ func cmdTask(ctx context.Context, e *env, args []string) error {
 		}
 		return printJSON(e.stdout, result)
 	case "send":
-		fs := newCommand("task send")
-		hub := fs.String("hub", "", "Hub 别名")
-		agent := fs.String("agent", "", "身份 ID")
-		message := fs.String("message", "", "消息正文")
-		file := fs.String("file", "", "从文件读取正文")
-		mode := fs.String("mode", "", "投递模式")
-		interrupt := fs.Bool("interrupt", false, "先强制中止当前回合")
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return err
-		}
-		if err := requirePositional(pos, 1, "maesgate-agent task send <task-id> --hub <alias> --agent <agent-id> --message <text>"); err != nil {
-			return err
-		}
-		body := strings.TrimSpace(*message)
-		if trimmed := strings.TrimSpace(*file); trimmed != "" {
-			raw, err := os.ReadFile(trimmed)
-			if err != nil {
-				return err
-			}
-			body = string(raw)
-		}
-		if body == "" {
-			return fmt.Errorf("--message or --file is required")
-		}
-		target, err := resolve(hub, agent, pos)
-		if err != nil {
-			return err
-		}
-		payload := map[string]any{"message": body, "interrupt": *interrupt}
-		if trimmed := strings.TrimSpace(*mode); trimmed != "" {
-			payload["mode"] = trimmed
-		}
-		result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/message", payload)
-		if err != nil {
-			return err
-		}
-		return printJSON(e.stdout, result)
+		return cmdTaskV3Send(ctx, e, rest)
 	case "intervene":
 		fs := newCommand("task intervene")
 		hub := fs.String("hub", "", "Hub 别名")
@@ -2013,6 +1958,10 @@ func cmdWorkspace(ctx context.Context, e *env, args []string) error {
 		return cmdWorkspaceSync(ctx, e, rest)
 	case "preflight":
 		return cmdWorkspacePreflight(ctx, e, rest)
+	case "status-probe":
+		return cmdWorkspaceStatusProbe(e, rest)
+	case "continue":
+		return cmdWorkspaceContinue(ctx, e, rest)
 	default:
 		return fmt.Errorf("unknown workspace subcommand %q", sub)
 	}
