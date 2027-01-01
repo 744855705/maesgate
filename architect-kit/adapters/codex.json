@@ -15,7 +15,7 @@
     "strategy": "manual_merge",
     "server_name": "maesgate",
     "format": "toml",
-    "snippet": "[mcp_servers.maesgate]\ncommand = \"maesgate\"\nargs = [\"mcp\", \"--role\", \"architect\", \"--architect\", \"codex\"]\n"
+    "snippet": "[mcp_servers.maesgate]\ncommand = \"maesgate-agent\"\nargs = [\"mcp\", \"--hub\", \"<hub-alias>\", \"--agent\", \"codex\"]\n"
   },
-  "notes": "Codex 无后台 watch 唤醒能力，采用同步监听：分段前台 maesgate watch-group 后执行 maesgate pending-actions --architect codex 一键续办；技能挂载到 ~/.codex/skills/maesgate，MCP 片段追加到 ~/.codex/config.toml。"
+  "notes": "Codex 无后台 watch 唤醒能力，采用同步监听：分段前台 maesgate-agent task watch --group <GroupID> --once --since-seq <N> --reconnect-grace 300 --coalesce 10 --hub <hub-alias> --agent codex，处理完事件后用返回 seq 续挂；仅在首次接管、掉线恢复或怀疑漏事件时用 maesgate-agent task pending-actions --hub <hub-alias> --agent codex 一次性补收（严禁循环轮询）。技能挂载到 ~/.codex/skills/maesgate，MCP 片段追加到 ~/.codex/config.toml。"
 }

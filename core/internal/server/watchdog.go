@@ -356,6 +356,9 @@ func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntim
 			since := laterTime(heartbeat, s.started)
 			if now.Sub(since) >= cfg.bridgeSilenceTimeout {
 				reason := fmt.Sprintf("桥接心跳超过 %s 未更新（last_heartbeat_at=%s），标记会话失联", cfg.bridgeSilenceTimeout, state.LastHeartbeatAt)
+				// 暂态掉线：仅更新实时 presence 并发布 UI 侧 presence_updated 帧，
+				// 绝不写入架构师语义唤醒事件（session_stalled 也不是语义唤醒清单成员）。
+				s.publishPresenceUpdated(task.GroupID, "transient_offline")
 				s.stallSession(ctx, task, reason, true)
 				return
 			}

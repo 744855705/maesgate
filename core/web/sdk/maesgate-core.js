@@ -12,7 +12,17 @@
     "task_escalated", "task_cancelled", "wake_session", "launch_session", "cancel_session",
     "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated",
     "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "session_discarded", "session_archived", "executor_question", "question_answered",
-    "merge_task_created", "merge_task_dispatched", "merge_task_merged", "merge_task_conflict", "merge_task_failed", "task_branch_deleted"
+    "merge_task_created", "merge_task_dispatched", "merge_task_merged", "merge_task_conflict", "merge_task_failed", "task_branch_deleted",
+    "presence_updated", "group_event", "group_merged", "group_ready_to_merge",
+    "stage_added", "stage_deleted", "stage_started", "stage_verifying", "stage_waves_added",
+    "stage_verifying_ready", "stage_verify_escalated", "stage_auto_fix_group_advanced",
+    "wave_started", "wave_approved", "wave_merging", "wave_merged_for_review", "wave_conflict",
+    "wave_merge_escalated", "wave_rework_requested", "wave_escalation_resolved", "wave_executor_reassigned",
+    "wave_ready_for_review", "wave_exception", "wave_group_cas", "wave_group_ref_advanced",
+    "wave_no_commits", "wave_ref_invalidated", "wave_ref_missing",
+    "architect_task_began", "architect_task_finished", "architect_abort_reassigned", "architect_task_ready",
+    "architect_task_group_ref_advanced", "workspace_preflight_failed", "workspace_preflight_continued",
+    "plan_batch_ready", "task_failed_escalated"
   ];
   var DEFAULT_SSE_URL = "/api/v1/events/ui";
   var REFRESH_DEBOUNCE_MS = 240;
@@ -77,6 +87,7 @@
       groups: [], groupRecoveries: {}, tasks: [], observers: [], executors: [], executorsError: "",
       nodes: [], helperRuns: [], health: null, config: null,
       groupDetails: {}, groupDiffs: {}, groupMetrics: {}, taskDetails: {},
+      groupV3: {}, presence: {}, landingPanels: {}, cleanupJobs: [],
       sse: { status: "closed", url: eventsUrl, retryCount: 0, lastEventAt: "", lastError: "" },
       loading: false, lastEvent: null, lastAction: null, lastError: ""
     };
@@ -120,6 +131,10 @@
           groupDetails: internal.groupDetails,
           groupDiffs: internal.groupDiffs,
           groupMetrics: internal.groupMetrics,
+          groupV3: internal.groupV3,
+          presence: internal.presence,
+          landingPanels: internal.landingPanels,
+          cleanupJobs: internal.cleanupJobs,
           taskDetails: internal.taskDetails,
           sse: sseSnapshot(),
           loading: internal.loading,
@@ -308,6 +323,10 @@
       sseRetryCount = 0;
       internal.sse.retryCount = 0;
       internal.lastEvent = { name: name, data: data, at: internal.sse.lastEventAt };
+      if (name === "presence_updated" && data && typeof data === "object" && data.group_id) {
+        internal.presence = Object.assign({}, internal.presence);
+        internal.presence[String(data.group_id)] = data;
+      }
       sseHandlers.slice().forEach(function (entry) {
         if (entry.name !== "*" && entry.name !== name) { return; }
         try {
@@ -1020,6 +1039,167 @@
       return api("/api/v1/recover", { method: "POST", body: {} });
     }
 
+    var requestSeq = 0;
+
+    function nextRequestId() {
+      requestSeq += 1;
+      return "ui-" + Date.now().toString(36) + "-" + requestSeq.toString(36);
+    }
+
+    function v3Write(path, body) {
+      var headers = {};
+      headers["X-Request-Id"] = nextRequestId();
+      return api(path, { method: "POST", body: body || {}, headers: headers });
+    }
+
+    async function v3GetGroup(groupId) {
+      var id = requireId(groupId, "groupId");
+      var payload = await api("/api/v1/v3/groups/" + encodeId(id));
+      internal.groupV3 = Object.assign({}, internal.groupV3);
+      internal.groupV3[id] = payload;
+      emitState();
+      return payload;
+    }
+
+    async function v3GetPresence(groupId) {
+      var id = requireId(groupId, "groupId");
+      var payload = await api("/api/v1/v3/groups/" + encodeId(id) + "/presence");
+      internal.presence = Object.assign({}, internal.presence);
+      internal.presence[id] = payload;
+      emitState();
+      return payload;
+    }
+
+    async function v3GetLandingPanel(groupId) {
+      var id = requireId(groupId, "groupId");
+      var payload = await api("/api/v1/v3/groups/" + encodeId(id) + "/landing-panel");
+      internal.landingPanels = Object.assign({}, internal.landingPanels);
+      internal.landingPanels[id] = payload;
+      emitState();
+      return payload;
+    }
+
+    async function v3GetMetrics(groupId) {
+      var id = requireId(groupId, "groupId");
+      var payload = await api("/api/v1/v3/groups/" + encodeId(id) + "/metrics");
+      internal.groupMetrics = Object.assign({}, internal.groupMetrics);
+      internal.groupMetrics[id] = payload;
+      emitState();
+      return payload;
+    }
+
+    async function v3GetCleanupJobs(groupId) {
+      var path = "/api/v1/v3/cleanup-jobs";
+      var id = groupId === undefined || groupId === null ? "" : String(groupId).trim();
+      if (id) { path = "/api/v1/v3/groups/" + encodeId(id) + "/cleanup-jobs"; }
+      var payload = await api(path);
+      internal.cleanupJobs = payload && Array.isArray(payload.jobs) ? payload.jobs : [];
+      emitState();
+      return payload;
+    }
+
+    async function v3RetryCleanupJob(jobId) {
+      var id = requireId(jobId, "jobId");
+      var payload = await v3Write("/api/v1/v3/cleanup-jobs/" + encodeId(id) + "/retry", {});
+      internal.lastAction = { jobId: id, action: "cleanup-jobs/retry", ok: true, at: new Date().toISOString() };
+      emitState();
+      return payload;
+    }
+
+    async function v3ContinueWorkspace(waveId) {
+      var id = requireId(waveId, "waveId");
+      var payload = await v3Write("/api/v1/v3/waves/" + encodeId(id) + "/workspace/continue", {});
+      internal.lastAction = { waveId: id, action: "workspace/continue", ok: true, at: new Date().toISOString() };
+      emitState();
+      return payload;
+    }
+
+    async function v3MergeGroup(groupId, options) {
+      var id = requireId(groupId, "groupId");
+      var body = {};
+      if (options && typeof options === "object" && Array.isArray(options.node_ids)) {
+        body.node_ids = options.node_ids;
+      }
+      var payload = await v3Write("/api/v1/v3/groups/" + encodeId(id) + "/merge", body);
+      internal.lastAction = { groupId: id, action: "v3/merge", ok: true, at: new Date().toISOString() };
+      emitState();
+      return payload;
+    }
+
+    async function v3AbandonGroup(groupId, reason, options) {
+      var id = requireId(groupId, "groupId");
+      var body = { reason: String(reason == null ? "" : reason) };
+      if (options && typeof options === "object" && Array.isArray(options.node_ids)) {
+        body.node_ids = options.node_ids;
+      }
+      var payload = await v3Write("/api/v1/v3/groups/" + encodeId(id) + "/abandon", body);
+      internal.lastAction = { groupId: id, action: "v3/abandon", ok: true, at: new Date().toISOString() };
+      emitState();
+      return payload;
+    }
+
+    async function v3NudgeTask(taskId) {
+      var id = requireId(taskId, "taskId");
+      var payload = await v3Write("/api/v1/v3/tasks/" + encodeId(id) + "/nudge", {});
+      internal.lastAction = { taskId: id, action: "v3/nudge", ok: true, at: new Date().toISOString() };
+      emitState();
+      return payload;
+    }
+
+    async function v3TriggerContinueTask(taskId) {
+      var id = requireId(taskId, "taskId");
+      var payload = await v3Write("/api/v1/v3/tasks/" + encodeId(id) + "/trigger-continue", {});
+      internal.lastAction = { taskId: id, action: "v3/trigger-continue", ok: true, at: new Date().toISOString() };
+      emitState();
+      return payload;
+    }
+
+    async function v3ReassignWaveExecutor(waveId, executor) {
+      var id = requireId(waveId, "waveId");
+      var body = {};
+      if (typeof executor === "string") {
+        body.new_executor = requireId(executor, "executor");
+      } else if (executor && typeof executor === "object") {
+        var target = executor.new_executor || executor.executor || executor.executor_id || executor.wave_executor;
+        body.new_executor = requireId(target, "executor");
+        if (typeof executor.update_group_default === "boolean") {
+          body.update_group_default = executor.update_group_default;
+        }
+      } else {
+        throw new Error("executor 不能为空");
+      }
+      var payload = await v3Write("/api/v1/v3/waves/" + encodeId(id) + "/reassign-executor", body);
+      internal.lastAction = { waveId: id, action: "v3/reassign-executor", ok: true, at: new Date().toISOString() };
+      emitState();
+      return payload;
+    }
+
+    async function v3SealStage(stageId, payload) {
+      var id = requireId(stageId, "stageId");
+      var body = payload && typeof payload === "object" ? payload : {};
+      var result = await v3Write("/api/v1/v3/stages/" + encodeId(id) + "/seal", body);
+      internal.lastAction = { stageId: id, action: "v3/seal", ok: true, at: new Date().toISOString() };
+      emitState();
+      return result;
+    }
+
+    async function v3RejectStage(stageId, reason) {
+      var id = requireId(stageId, "stageId");
+      var result = await v3Write("/api/v1/v3/stages/" + encodeId(id) + "/reject", { reason: String(reason == null ? "" : reason) });
+      internal.lastAction = { stageId: id, action: "v3/reject", ok: true, at: new Date().toISOString() };
+      emitState();
+      return result;
+    }
+
+    async function v3ResolveWaveEscalation(waveId, payload) {
+      var id = requireId(waveId, "waveId");
+      var body = payload && typeof payload === "object" ? payload : {};
+      var result = await v3Write("/api/v1/v3/waves/" + encodeId(id) + "/resolve-escalation", body);
+      internal.lastAction = { waveId: id, action: "v3/resolve-escalation", ok: true, at: new Date().toISOString() };
+      emitState();
+      return result;
+    }
+
     function themeManagerRef() { return root.MaesGateThemeManager || null; }
 
     function getTheme() {
@@ -1114,7 +1294,24 @@
       deleteGroup: deleteGroup,
       startGroup: startGroup,
       mergeGroup: mergeGroup,
-      recover: recover
+      recover: recover,
+      v3: {
+        getGroup: v3GetGroup,
+        getPresence: v3GetPresence,
+        getLandingPanel: v3GetLandingPanel,
+        getMetrics: v3GetMetrics,
+        getCleanupJobs: v3GetCleanupJobs,
+        retryCleanupJob: v3RetryCleanupJob,
+        continueWorkspace: v3ContinueWorkspace,
+        mergeGroup: v3MergeGroup,
+        abandonGroup: v3AbandonGroup,
+        nudgeTask: v3NudgeTask,
+        triggerContinueTask: v3TriggerContinueTask,
+        reassignWaveExecutor: v3ReassignWaveExecutor,
+        sealStage: v3SealStage,
+        rejectStage: v3RejectStage,
+        resolveEscalation: v3ResolveWaveEscalation
+      }
     };
     return core;
   }

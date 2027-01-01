@@ -82,6 +82,11 @@ export function startCodexBridge(options = {}) {
     instanceId: raw.instanceId,
     env: raw.env,
     helperExecutor,
+    preClaim: raw.preClaim,
+    hubAlias: raw.hubAlias,
+    agentId: raw.agentId,
+    agentCli: raw.agentCli,
+    agentRunner: raw.agentRunner,
   });
   const stop = runtime.start();
   let disposePromise = null;

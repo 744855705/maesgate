@@ -70,7 +70,11 @@
       container.innerHTML = '<p class="muted">暂无任务组度量数据。</p>';
       return;
     }
-    var html = '<div class="metrics-grid">' +
+    var html = "";
+    if (hasV3Metrics(metrics)) {
+      html += renderV3SavingsKpis(metrics);
+    }
+    html += '<div class="metrics-grid">' +
       metricCard("任务完成率",
         (Number(metrics.total_tasks) || 0) > 0
           ? (Math.round(((Number(metrics.done_tasks) || 0) * 1000) / (Number(metrics.total_tasks) || 1)) / 10) + "%"
@@ -133,5 +137,70 @@
     container.innerHTML = html;
   }
 
+  function toNumber(value) {
+    var num = Number(value);
+    return isFinite(num) ? num : 0;
+  }
+
+  function hasV3Metrics(metrics) {
+    return !!metrics && (
+      metrics.architect_wakeups !== undefined ||
+      metrics.approval_rounds !== undefined ||
+      metrics.estimated_input_tokens !== undefined
+    );
+  }
+
+  function actorSplit(metrics) {
+    var tasks = Array.isArray(metrics.tasks) ? metrics.tasks : [];
+    var executorTasks = metrics.executor_tasks;
+    var architectTasks = metrics.architect_tasks;
+    if (executorTasks === undefined || executorTasks === null) {
+      executorTasks = 0;
+      architectTasks = 0;
+      tasks.forEach(function (task) {
+        if (String((task || {}).assignee_role || "") === "architect") {
+          architectTasks += 1;
+        } else {
+          executorTasks += 1;
+        }
+      });
+    }
+    executorTasks = toNumber(executorTasks);
+    architectTasks = toNumber(architectTasks);
+    var ratio = metrics.executor_task_ratio;
+    if (ratio === undefined || ratio === null) {
+      var total = executorTasks + architectTasks;
+      ratio = total > 0 ? executorTasks / total : 0;
+    }
+    return { executor: executorTasks, architect: architectTasks, ratio: toNumber(ratio) };
+  }
+
+  function autoFixSummary(metrics) {
+    if (metrics.auto_fix_attempts !== undefined && metrics.auto_fix_attempts !== null) {
+      return toNumber(metrics.auto_fix_attempts) + " 次";
+    }
+    var stages = Array.isArray(metrics.stages) ? metrics.stages : [];
+    var attempts = 0;
+    stages.forEach(function (stage) {
+      attempts += toNumber((stage || {}).auto_fix_attempts);
+    });
+    return stages.length ? attempts + " 次" : "—";
+  }
+
+  function renderV3SavingsKpis(metrics) {
+    var split = actorSplit(metrics);
+    var html = '<div class="metrics-v3-kpis" data-v3-metrics="savings">';
+    html += metricCard("架构师唤醒次数", formatNumber(metrics.architect_wakeups), "仅统计九类语义唤醒事件", "metric-card-v3-wakeups");
+    html += metricCard("审批轮次", formatNumber(metrics.approval_rounds),
+      "Gate 1 " + formatNumber(metrics.gate1_rounds) + " 轮 / Gate 2 " + formatNumber(metrics.gate2_rounds) + " 轮", "metric-card-v3-approvals");
+    html += metricCard("估算输入 Token", formatNumber(metrics.estimated_input_tokens), "0 Token 确定性口径估算省额度", "metric-card-v3-tokens");
+    html += metricCard("执行器任务占比", formatPercent(split.ratio),
+      "执行器 " + split.executor + " 个 / 架构师 " + split.architect + " 个", "metric-card-v3-split");
+    html += metricCard("自动修复统计", autoFixSummary(metrics), "验收未过自动归因修复次数", "metric-card-v3-autofix");
+    html += '</div>';
+    return html;
+  }
+
   root.renderGroupMetrics = renderGroupMetrics;
+  root.renderV3SavingsKpis = renderV3SavingsKpis;
 })();

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -12,6 +13,11 @@ const (
 	pushTaskIDHeader      = "X-Maesgate-Task-Id"
 	pushMergeTaskIDHeader = "X-Maesgate-Merge-Task-Id"
 	pushMergeGrantHeader  = "X-Maesgate-Merge-Grant"
+	// v3 optional headers bound to the one-time approval credential.
+	pushCredentialIDHeader = "X-Maesgate-Credential-Id"
+	pushSessionIDHeader    = "X-Maesgate-Session-Id"
+	pushLeaseEpochHeader   = "X-Maesgate-Lease-Epoch"
+	pushV3ModeHeader       = "X-Maesgate-V3-Mode"
 )
 
 // ErrInvalidPushHeader reports a malformed or incomplete data-plane push
@@ -26,14 +32,26 @@ type PushHeaders struct {
 	TaskID      string
 	MergeTaskID string
 	MergeGrant  string
+	// v3 optional headers (docs/ARCHITECTURE.md §5.2、§6.1.2 #5).
+	CredentialID string
+	SessionID    string
+	LeaseEpoch   int64
+	V3Mode       string
 }
 
 func (h PushHeaders) normalized() (PushHeaders, error) {
 	norm := PushHeaders{
-		GroupID:     strings.TrimSpace(h.GroupID),
-		TaskID:      strings.TrimSpace(h.TaskID),
-		MergeTaskID: strings.TrimSpace(h.MergeTaskID),
-		MergeGrant:  strings.TrimSpace(h.MergeGrant),
+		GroupID:      strings.TrimSpace(h.GroupID),
+		TaskID:       strings.TrimSpace(h.TaskID),
+		MergeTaskID:  strings.TrimSpace(h.MergeTaskID),
+		MergeGrant:   strings.TrimSpace(h.MergeGrant),
+		CredentialID: strings.TrimSpace(h.CredentialID),
+		SessionID:    strings.TrimSpace(h.SessionID),
+		LeaseEpoch:   h.LeaseEpoch,
+		V3Mode:       strings.TrimSpace(h.V3Mode),
+	}
+	if norm.LeaseEpoch < 0 {
+		return PushHeaders{}, fmt.Errorf("%w: %s must not be negative", ErrInvalidPushHeader, pushLeaseEpochHeader)
 	}
 	if (norm.MergeTaskID == "") != (norm.MergeGrant == "") {
 		return PushHeaders{}, fmt.Errorf("%w: merge-task and merge-grant must be provided together", ErrInvalidPushHeader)
@@ -46,6 +64,10 @@ func (h PushHeaders) normalized() (PushHeaders, error) {
 		{pushTaskIDHeader, norm.TaskID},
 		{pushMergeTaskIDHeader, norm.MergeTaskID},
 		{pushMergeGrantHeader, norm.MergeGrant},
+		{pushCredentialIDHeader, norm.CredentialID},
+		{pushSessionIDHeader, norm.SessionID},
+		{pushLeaseEpochHeader, strconv.FormatInt(norm.LeaseEpoch, 10)},
+		{pushV3ModeHeader, norm.V3Mode},
 	}
 	for _, item := range values {
 		if err := validatePushHeaderValue(item.name, item.value); err != nil {
@@ -53,6 +75,38 @@ func (h PushHeaders) normalized() (PushHeaders, error) {
 		}
 	}
 	return norm, nil
+}
+
+// extraHeaderPairs lists the non-empty headers in a stable order so the git
+// command line stays deterministic for tests and audits.
+func (h PushHeaders) extraHeaderPairs() []struct {
+	name  string
+	value string
+} {
+	pairs := make([]struct {
+		name  string
+		value string
+	}, 0, 8)
+	add := func(name, value string) {
+		if value == "" {
+			return
+		}
+		pairs = append(pairs, struct {
+			name  string
+			value string
+		}{name: name, value: value})
+	}
+	add(pushGroupIDHeader, h.GroupID)
+	add(pushTaskIDHeader, h.TaskID)
+	add(pushMergeTaskIDHeader, h.MergeTaskID)
+	add(pushMergeGrantHeader, h.MergeGrant)
+	add(pushCredentialIDHeader, h.CredentialID)
+	add(pushSessionIDHeader, h.SessionID)
+	if h.LeaseEpoch > 0 {
+		add(pushLeaseEpochHeader, strconv.FormatInt(h.LeaseEpoch, 10))
+	}
+	add(pushV3ModeHeader, h.V3Mode)
+	return pairs
 }
 
 func validatePushHeaderValue(name, value string) error {
@@ -154,8 +208,8 @@ func PushExplicitRef(ctx context.Context, repoDir, hubGitURL, token, localRef, r
 // PushExplicitRefWithHeaders pushes localRef to remoteRef while injecting the
 // optional binding and merge-grant headers into the git HTTP request. Header
 // values flow only through -c http.extraHeader so .git/config, remotes and the
-// environment stay untouched; the token and merge grant are redacted from any
-// returned error.
+// environment stay untouched; the token, merge grant and v3 credential id are
+// redacted from any returned error.
 func PushExplicitRefWithHeaders(ctx context.Context, repoDir, hubGitURL, token, localRef, remoteRef string, headers PushHeaders) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -188,24 +242,13 @@ func PushExplicitRefWithHeaders(ctx context.Context, repoDir, hubGitURL, token, 
 	if token != "" {
 		args = append(args, "-c", authConfigValue(token))
 	}
-	for _, header := range []struct {
-		name  string
-		value string
-	}{
-		{pushGroupIDHeader, norm.GroupID},
-		{pushTaskIDHeader, norm.TaskID},
-		{pushMergeTaskIDHeader, norm.MergeTaskID},
-		{pushMergeGrantHeader, norm.MergeGrant},
-	} {
-		if header.value == "" {
-			continue
-		}
+	for _, header := range norm.extraHeaderPairs() {
 		args = append(args, "-c", "http.extraHeader="+header.name+": "+header.value)
 	}
 	args = append(args, "push", "--porcelain", hubGitURL, localRef+":"+remoteRef)
 	result := runGit(ctx, abs, args...)
 	if !result.ok() {
-		return redactedGitFailure(result, "explicit push", abs, token, norm.MergeGrant)
+		return redactedGitFailure(result, "explicit push", abs, token, norm.MergeGrant, norm.CredentialID)
 	}
 	return nil
 }

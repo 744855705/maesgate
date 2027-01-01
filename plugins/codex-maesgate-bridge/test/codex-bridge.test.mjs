@@ -538,6 +538,7 @@ test('startCodexBridge: launch, steer, interrupt wake, cancel, telemetry and dis
     transport: mock.transport,
     reconnectBaseMs: 10,
     reconnectMaxMs: 20,
+    preClaim: false,
     heartbeatMs: 5000,
     interruptSettleMs: 300,
   });
@@ -795,4 +796,166 @@ test('adapter: listModels maps model/list and createSession forwards model + rea
   assert.equal(ts.params.modelProvider, 'openai');
   const turn = mock.received.find((m) => m.method === 'turn/start');
   assert.equal(turn.params.effort, 'high');
+});
+
+function createCodexPreClaimRunner(claimBody, calls = []) {
+  return async (args) => {
+    calls.push(args);
+    if (args[0] === 'hub' && args[1] === 'list') {
+      return { ok: true, body: { ok: true, default_hub: 'local', hubs: [{ alias: 'local', is_default: true }] } };
+    }
+    if (args[0] === 'agents') {
+      return { ok: true, body: { ok: true, agents: [{ agent_id: 'codex-exec', host: 'codex', role: 'executor', hubs: [{ alias: 'local', authorized: true }] }] } };
+    }
+    if (args[0] === 'task') return { ok: true, body: claimBody };
+    return { ok: false, error: 'unexpected command' };
+  };
+}
+
+test('startCodexBridge pre-claim: local maesgate-agent claim injects full task spec into the Codex prompt', async (t) => {
+  const tokenPath = writeToken(t);
+  const server = await createMaesGateMock(t);
+  const mock = createCodexMock();
+  const cliCalls = [];
+  const bridge = startCodexBridge({
+    serverUrl: server.baseUrl,
+    tokenPath,
+    executorId: 'codex',
+    transport: mock.transport,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    heartbeatMs: 5000,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'codex-exec',
+    agentRunner: createCodexPreClaimRunner({
+      ok: true,
+      task_id: 'T-CODEX-PRE',
+      task: {
+        task_id: 'T-CODEX-PRE',
+        group_id: 'G-CODEX-PRE',
+        title: 'Codex Pre Claim',
+        executor: 'codex',
+        coding_profile: 'standard',
+        effective_base_commit: 'sha-codex',
+        lease_epoch: 5,
+      },
+      overview: { purpose: 'Codex 预 claim', goal: '首轮注入', impact_scope: 'Codex 桥接' },
+      task_md: { content: 'Codex 契约锚点' },
+    }, cliCalls),
+  });
+  t.after(async () => { await bridge.dispose(); });
+  assert.ok(await waitFor(() => server.state.live.size === 1 && server.state.registrations.length >= 1));
+  server.sendEvent('launch_session', {
+    task_id: 'T-CODEX-PRE',
+    group_id: 'G-CODEX-PRE',
+    title: 'Codex Pre Claim',
+    repo_path: '/tmp/repo',
+    worktree_path: '/tmp/repo/.worktrees/T-CODEX-PRE',
+    prompt: 'Codex 原提示词',
+  });
+  assert.ok(await waitFor(() => server.state.boundBodies.length === 1 && mock.received.some((message) => message.method === 'turn/start')));
+  const turnStart = mock.received.find((message) => message.method === 'turn/start');
+  const promptText = turnStart.params.input[0].text;
+  for (const expected of ['Codex 原提示词', 'Codex 预 claim', '首轮注入', 'Codex 桥接', 'standard', 'sha-codex', 'Codex 契约锚点']) {
+    assert.ok(promptText.includes(expected), 'Codex pre-claim prompt should include ' + expected);
+  }
+  assert.ok(!promptText.includes('.tasks/'), 'Codex prompt must not reference legacy shared task dir');
+  assert.ok(!promptText.includes('workspace continue'));
+  assert.ok(!promptText.includes('workspace init'));
+  assert.ok(cliCalls.some((args) => args[0] === 'task' && args[1] === 'claim'));
+  assert.equal(server.state.boundBodies[0].lease_epoch, 5, 'Codex session-bound carries the pre-claim lease_epoch');
+});
+
+test('startCodexBridge: wave_conflict and stage_repair launches inject their approval guidance', async (t) => {
+  const tokenPath = writeToken(t);
+  const server = await createMaesGateMock(t);
+  const mock = createCodexMock();
+  const bridge = startCodexBridge({
+    serverUrl: server.baseUrl,
+    tokenPath,
+    executorId: 'codex',
+    transport: mock.transport,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    heartbeatMs: 5000,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'codex-exec',
+    agentRunner: createCodexPreClaimRunner({ ok: true, task: { task_id: 'W1', group_id: 'G1', lease_epoch: 3 } }),
+  });
+  t.after(async () => { await bridge.dispose(); });
+  assert.ok(await waitFor(() => server.state.live.size === 1 && server.state.registrations.length >= 1));
+  server.sendEvent('launch_session', {
+    task_id: 'W-CODEX-CONFLICT',
+    group_id: 'G-CODEX-CONFLICT',
+    session_mode: 'wave_conflict',
+    conflict_approval_id: 'capr-codex-1',
+    repo_path: '/tmp/repo',
+    worktree_path: '/tmp/repo/.worktrees/W-CODEX-CONFLICT',
+    prompt: 'resolve conflict',
+  });
+  assert.ok(await waitFor(() => mock.received.some((message) => message.method === 'turn/start')));
+  const conflictPrompt = mock.received.find((message) => message.method === 'turn/start').params.input[0].text;
+  assert.ok(conflictPrompt.includes('conflict_approval_id=capr-codex-1'));
+  assert.ok(conflictPrompt.includes('wave-conflict-begin'));
+  assert.ok(conflictPrompt.includes('wave-conflict-finish'));
+
+  server.sendEvent('launch_session', {
+    task_id: 'R-CODEX-REPAIR',
+    group_id: 'G-CODEX-REPAIR',
+    session_mode: 'stage_repair',
+    repair_approval_id: 'rapr-codex-2',
+    repo_path: '/tmp/repo',
+    worktree_path: '/tmp/repo/.worktrees/R-CODEX-REPAIR',
+    prompt: 'repair stage',
+  });
+  assert.ok(await waitFor(() => mock.received.filter((message) => message.method === 'turn/start').length === 2));
+  const repairPrompt = mock.received.filter((message) => message.method === 'turn/start')[1].params.input[0].text;
+  assert.ok(repairPrompt.includes('repair_approval_id=rapr-codex-2'));
+  assert.ok(repairPrompt.includes('submit-verify'));
+  assert.ok(repairPrompt.includes('--repair'));
+  assert.ok(repairPrompt.includes('严禁修改测试文件'));
+});
+
+test('startCodexBridge: stale lease_epoch wake is dropped and stale managed sessions are cleaned', async (t) => {
+  const tokenPath = writeToken(t);
+  const server = await createMaesGateMock(t);
+  const mock = createCodexMock();
+  const bridge = startCodexBridge({
+    serverUrl: server.baseUrl,
+    tokenPath,
+    executorId: 'codex',
+    transport: mock.transport,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    heartbeatMs: 5000,
+    preClaim: true,
+    hubAlias: 'local',
+    agentId: 'codex-exec',
+    agentRunner: createCodexPreClaimRunner({ ok: true, task: { task_id: 'T-LEASE', group_id: 'G-LEASE', lease_epoch: 8 } }),
+  });
+  t.after(async () => { await bridge.dispose(); });
+  assert.ok(await waitFor(() => server.state.live.size === 1 && server.state.registrations.length >= 1));
+  server.sendEvent('launch_session', {
+    task_id: 'T-LEASE',
+    group_id: 'G-LEASE',
+    title: 'Lease',
+    repo_path: '/tmp/repo',
+    worktree_path: '/tmp/repo/.worktrees/T-LEASE',
+    prompt: 'go',
+  });
+  assert.ok(await waitFor(() => server.state.boundBodies.length === 1));
+  const threadId = server.state.boundBodies[0].session_id;
+  const startsBefore = mock.received.filter((message) => message.method === 'turn/start').length;
+  server.sendEvent('wake_session', {
+    task_id: 'T-LEASE',
+    session_id: threadId,
+    lease_epoch: 2,
+    message: '旧租约指令',
+  });
+  await delay(150);
+  assert.equal(mock.received.filter((message) => message.method === 'turn/start').length, startsBefore,
+    'stale epoch wake must not start a Codex turn');
+  assert.equal(mock.state.steerRequests.length, 0, 'stale epoch wake must not steer an active turn');
 });

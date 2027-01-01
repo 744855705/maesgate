@@ -47,6 +47,10 @@ const DEFAULT_CONFIG = {
   heartbeatMs: 30_000,
   questionPollMs: 1000,
   questionTimeoutMs: 300_000,
+  preClaim: true,
+  hubAlias: '',
+  agentId: '',
+  agentCli: null,
 };
 
 /** Normalize an arbitrary profile label into a stable executor-id slug. */
@@ -419,6 +423,11 @@ export async function apply(ctx, patch) {
     questionTimeoutMs: config.questionTimeoutMs,
     logger: log,
     helperExecutor,
+    preClaim: config.preClaim,
+    hubAlias: config.hubAlias,
+    agentId: config.agentId,
+    agentCli: config.agentCli,
+    agentRunner: config.agentRunner,
   });
 
   async function handleApprovalRequest(approvalRequest, next) {
@@ -1129,6 +1138,13 @@ function normalizeConfig(patch, ctx) {
     heartbeatMs: positiveInteger(merged.heartbeatMs, DEFAULT_CONFIG.heartbeatMs),
     questionPollMs: positiveInteger(merged.questionPollMs, DEFAULT_CONFIG.questionPollMs),
     questionTimeoutMs: positiveInteger(merged.questionTimeoutMs, DEFAULT_CONFIG.questionTimeoutMs),
+    preClaim: merged.preClaim !== false,
+    hubAlias: readString(merged.hubAlias) ?? '',
+    agentId: readString(merged.agentId) ?? '',
+    agentCli: merged.agentCli && typeof merged.agentCli === 'object' && !Array.isArray(merged.agentCli)
+      ? merged.agentCli
+      : undefined,
+    agentRunner: typeof rawPatch.agentRunner === 'function' ? rawPatch.agentRunner : undefined,
   };
 }
 

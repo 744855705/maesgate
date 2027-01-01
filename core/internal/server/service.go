@@ -10,11 +10,37 @@ import (
 	"sync"
 	"time"
 
-	"github.com/744855705/maesgate/core/internal/gitwt"
 	"github.com/744855705/maesgate/core/internal/mgit"
 	"github.com/744855705/maesgate/core/internal/model"
 	"github.com/744855705/maesgate/core/internal/notify"
 )
+
+// ErrMissingGitIdentity 表示任务组或执行器节点没有可用的 Git 提交身份（user.name / user.email）。
+// 服务端是纯控制面，只校验执行器上报的身份或显式覆盖值，绝不访问节点磁盘 git 配置。
+var ErrMissingGitIdentity = errors.New("maesgate: git commit identity (user.name/user.email) is not configured")
+
+// GitIdentity 描述一次任务组显式指定的 Git 提交身份（仅内存会话级覆盖）。
+type GitIdentity struct {
+	Name   string `json:"name"`
+	Email  string `json:"email"`
+	Source string `json:"source,omitempty"` // "override" | "env" | "git_config"
+}
+
+// Valid 报告 name 与 email 是否都非空。
+func (g GitIdentity) Valid() bool {
+	return strings.TrimSpace(g.Name) != "" && strings.TrimSpace(g.Email) != ""
+}
+
+// ScopeCheckReport 是任务提交终验时确定性范围/护栏校验结果（仅数据结构，磁盘校验已下沉到执行端）。
+type ScopeCheckReport struct {
+	Checked             bool     `json:"checked"`
+	BaseRef             string   `json:"base_ref"`
+	ActualChangedFiles  []string `json:"actual_changed_files"`
+	ApprovedFiles       []string `json:"approved_files"`
+	OutOfScopeFiles     []string `json:"out_of_scope_files"`
+	GuardrailViolations []string `json:"guardrail_violations"`
+	Passed              bool     `json:"passed"`
+}
 
 // leaseTTL 是开窗租约的有效期：同一实例可无限续租，异实例在该窗口内只会被拒一次。
 const leaseTTL = 30 * time.Minute
@@ -57,7 +83,7 @@ func (l *leaseStore) release(taskID string) {
 
 // taskBranch 返回任务分支的逻辑名 <integration>/<TaskID>。
 //
-// gitwt 内部会把嵌套名折叠成 maesgate/G001--G001-T01 再建 ref；建树与合并必须传同一个
+// 嵌套名会被折叠成 maesgate/G001--G001-T01 再建 ref；建树与合并必须传同一个
 // 逻辑名，映射才能落到同一条分支上。
 func (s *Server) taskBranch(group *model.Group, taskID string) string {
 	return strings.TrimSuffix(group.IntegrationBranch, "/") + "/" + taskID
@@ -149,7 +175,7 @@ func effectiveBaseCommit(group *model.Group, task *model.Task) string {
 }
 
 // setGroupGitOverride 记录本次任务组显式传入的临时 Git 提交身份（仅内存会话级，不修改全局 git config）。
-func (s *Server) setGroupGitOverride(groupID string, id gitwt.GitIdentity) {
+func (s *Server) setGroupGitOverride(groupID string, id GitIdentity) {
 	if strings.TrimSpace(groupID) == "" || !id.Valid() {
 		return
 	}
@@ -158,29 +184,29 @@ func (s *Server) setGroupGitOverride(groupID string, id gitwt.GitIdentity) {
 	id.Source = "override"
 	s.cfgMu.Lock()
 	if s.gitOverrides == nil {
-		s.gitOverrides = make(map[string]gitwt.GitIdentity)
+		s.gitOverrides = make(map[string]GitIdentity)
 	}
 	s.gitOverrides[groupID] = id
 	s.cfgMu.Unlock()
 }
 
 // groupGitOverride 读取任务组已记录的临时 Git 提交身份覆盖。
-func (s *Server) groupGitOverride(groupID string) gitwt.GitIdentity {
+func (s *Server) groupGitOverride(groupID string) GitIdentity {
 	if strings.TrimSpace(groupID) == "" {
-		return gitwt.GitIdentity{}
+		return GitIdentity{}
 	}
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	if s.gitOverrides == nil {
-		return gitwt.GitIdentity{}
+		return GitIdentity{}
 	}
 	return s.gitOverrides[groupID]
 }
 
 // validateGitIdentityForExecution 仅依据显式覆盖或执行器节点上报的身份进行预检，绝不访问本机磁盘仓库。
-func (s *Server) validateGitIdentityForExecution(ctx context.Context, group *model.Group, executorID string, override gitwt.GitIdentity) (gitwt.GitIdentity, error) {
+func (s *Server) validateGitIdentityForExecution(ctx context.Context, group *model.Group, executorID string, override GitIdentity) (GitIdentity, error) {
 	if group == nil || s.groupIsolationMode(group) == model.IsolationNone {
-		return gitwt.GitIdentity{}, nil
+		return GitIdentity{}, nil
 	}
 	effectiveOverride := override
 	if !effectiveOverride.Valid() {
@@ -193,19 +219,19 @@ func (s *Server) validateGitIdentityForExecution(ctx context.Context, group *mod
 	if execID != "" && s.executors != nil {
 		if rec, err := s.executors.Get(ctx, execID); err == nil && rec != nil && rec.GitIdentity != nil {
 			if !rec.GitIdentity.Configured {
-				return gitwt.GitIdentity{}, fmt.Errorf(
+				return GitIdentity{}, fmt.Errorf(
 					"%w: executor %q reports no git user.name/user.email configured on its host; run `git config --global user.name \"<Your Name>\" && git config --global user.email \"<you@example.com>\"` on the executor host or pass temporary --git-user-name / --git-user-email",
-					gitwt.ErrMissingGitIdentity, execID,
+					ErrMissingGitIdentity, execID,
 				)
 			}
-			return gitwt.GitIdentity{
+			return GitIdentity{
 				Name:   strings.TrimSpace(rec.GitIdentity.Name),
 				Email:  strings.TrimSpace(rec.GitIdentity.Email),
 				Source: "executor",
 			}, nil
 		}
 	}
-	return gitwt.GitIdentity{}, nil
+	return GitIdentity{}, nil
 }
 
 // groupIntegrationTip 返回任务组集成分支 refs/heads/maesgate/<groupID>/base 的最新提交；尚未建立时返回空。
@@ -353,7 +379,7 @@ type deliveryResult struct {
 // 终验通过后在服务端 Managed Git 裸仓静默并入该任务组分支并清理临时子任务分支 ref，绝不拉起任何合并会话，
 // 绝不触碰目标开发分支（合入目标分支仅能在整组 pending_merge 且无子任务组时由人工操作触发）。
 func (s *Server) approveDelivery(ctx context.Context, taskID, summary string) (*deliveryResult, error) {
-	return s.approveDeliveryWithIdentity(ctx, taskID, summary, gitwt.GitIdentity{})
+	return s.approveDeliveryWithIdentity(ctx, taskID, summary, GitIdentity{})
 }
 
 // approveDeliveryWithIdentity 在控制面完成终验：
@@ -361,7 +387,7 @@ func (s *Server) approveDelivery(ctx context.Context, taskID, summary string) (*
 //     refs/heads/maesgate/<groupID>/base（快进或裸仓 merge-tree），并删除临时 task/<taskID> ref；
 //     若并行任务出现冲突，则不污染任务组分支、不拉起合并会话，直接返回冲突清单交架构师打回 rework。
 //   - 随后直接调用 CompleteTask 将任务推进为 done 并按需解锁下游任务；整组完成时转为 pending_merge 等待人工操作。
-func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summary string, _ gitwt.GitIdentity) (*deliveryResult, error) {
+func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summary string, _ GitIdentity) (*deliveryResult, error) {
 	task, err := s.engine.GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err

@@ -296,38 +296,3 @@ func openURL(target string) error {
 	}
 	return cmd.Start()
 }
-
-// cmdMCP 启动分角色 stdio MCP Server。
-func cmdMCP(args []string) int {
-	fs := newCommand("mcp")
-	role := fs.String("role", "", "architect 或 executor")
-	if _, err := parseArgs(fs, args); err != nil {
-		return fail(err)
-	}
-	normalizedRole := strings.TrimSpace(*role)
-	if normalizedRole != roleArchitect && normalizedRole != roleExecutor {
-		return fail(errors.New("--role must be architect or executor"))
-	}
-	e, err := loadEnv()
-	if err != nil {
-		return fail(err)
-	}
-	// MCP 只在工具调用时才真正访问服务；这里做一次尽力而为的引导，失败不阻断 tools/list。
-	bootstrapCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	_ = e.ensureServer(bootstrapCtx)
-	cancel()
-	architect := ""
-	if normalizedRole == roleArchitect {
-		architect = e.architectID
-	}
-	server, err := mcpNew(normalizedRole, e.baseURL, e.token(normalizedRole), architect)
-	if err != nil {
-		return fail(err)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := server.Serve(ctx); err != nil {
-		return fail(err)
-	}
-	return exitOK
-}

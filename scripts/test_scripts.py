@@ -1,24 +1,32 @@
 #!/usr/bin/env python3
-"""MaesGate 脚本自测：build-all.sh 交叉编译与 install.sh 干跑隔离。"""
+"""MaesGate 脚本自测：build-all.sh 交叉编译、build-release.sh 发布打包与 bump-version.sh 版本递增。"""
 
 from __future__ import annotations
 
 import hashlib
-import os
+import json
 import pathlib
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-all.sh"
-INSTALL_SCRIPT = REPO_ROOT / "scripts" / "install.sh"
+RELEASE_SCRIPT = REPO_ROOT / "scripts" / "build-release.sh"
+BUMP_SCRIPT = REPO_ROOT / "scripts" / "bump-version.sh"
 BINARIES = (
     "maesgate-linux-amd64",
     "maesgate-windows-amd64.exe",
     "maesgate-darwin-arm64",
     "maesgate-darwin-amd64",
 )
+RELEASE_HOST_ROLES = {
+    "antigravity": "architect",
+    "dsh": "executor",
+    "codex": "executor",
+    "claude-code": "architect",
+}
 
 
 def run_script(
@@ -40,8 +48,8 @@ def run_script(
     )
 
 
-def verify_checksum_manifest(out_dir: pathlib.Path) -> None:
-    """校验四个产物存在，且 SHA256SUMS.txt 与独立复算结果一致。"""
+def parse_checksum_manifest(out_dir: pathlib.Path) -> dict[str, str]:
+    """解析 SHA256SUMS.txt 为 {文件名: 摘要}，格式非法直接断言失败。"""
     manifest = out_dir / "SHA256SUMS.txt"
     if not manifest.is_file():
         raise AssertionError(f"missing checksum manifest: {manifest}")
@@ -55,15 +63,49 @@ def verify_checksum_manifest(out_dir: pathlib.Path) -> None:
             raise AssertionError(f"malformed SHA256SUMS line: {raw_line!r}")
         digest, name = parts
         entries[name] = digest.lower()
-    if set(entries) != set(BINARIES):
+    return entries
+
+
+def verify_checksum_manifest(out_dir: pathlib.Path, expected_names: tuple[str, ...] | list[str]) -> None:
+    """校验产物存在，且 SHA256SUMS.txt 与独立复算结果逐一一致。"""
+    entries = parse_checksum_manifest(out_dir)
+    if set(entries) != set(expected_names):
         raise AssertionError(f"unexpected manifest entries: {sorted(entries)}")
-    for name in BINARIES:
-        binary = out_dir / name
-        if not binary.is_file():
-            raise AssertionError(f"missing binary: {name}")
-        actual = hashlib.sha256(binary.read_bytes()).hexdigest()
+    for name in expected_names:
+        artifact = out_dir / name
+        if not artifact.is_file():
+            raise AssertionError(f"missing artifact: {name}")
+        actual = hashlib.sha256(artifact.read_bytes()).hexdigest()
         if entries[name] != actual:
             raise AssertionError(f"checksum mismatch for {name}")
+
+
+def archive_entry_names(archive: pathlib.Path) -> set[str]:
+    """返回 tar.gz 归档中所有成员名（去掉前导 ./ 与尾部 /）。"""
+    names: set[str] = set()
+    with tarfile.open(archive, "r:gz") as bundle:
+        for member in bundle.getmembers():
+            name = member.name
+            if name.startswith("./"):
+                name = name[2:]
+            names.add(name.rstrip("/"))
+    return names
+
+
+def archive_json(archive: pathlib.Path, wanted: str) -> dict:
+    """读取 tar.gz 归档内指定 JSON 文件并解析。"""
+    with tarfile.open(archive, "r:gz") as bundle:
+        for member in bundle.getmembers():
+            name = member.name
+            if name.startswith("./"):
+                name = name[2:]
+            if name != wanted:
+                continue
+            extracted = bundle.extractfile(member)
+            if extracted is None:
+                raise AssertionError(f"cannot read archive member {member.name}")
+            return json.loads(extracted.read().decode("utf-8"))
+    raise AssertionError(f"archive {archive.name} missing {wanted}")
 
 
 class BuildScriptTests(unittest.TestCase):
@@ -76,7 +118,7 @@ class BuildScriptTests(unittest.TestCase):
                 0,
                 msg=f"build-all.sh failed\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
             )
-            verify_checksum_manifest(out_dir)
+            verify_checksum_manifest(out_dir, BINARIES)
             expected_magics = {
                 "maesgate-linux-amd64": b"\x7fELF",
                 "maesgate-windows-amd64.exe": b"MZ",
@@ -104,200 +146,195 @@ class BuildScriptTests(unittest.TestCase):
                 "\n".join(lines) + "\n", encoding="utf-8"
             )
             with self.assertRaises(AssertionError):
-                verify_checksum_manifest(out_dir)
+                verify_checksum_manifest(out_dir, BINARIES)
 
 
-class InstallScriptTests(unittest.TestCase):
-    def test_install_dry_run_plans_without_touching_home(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="maesgate-install-dryrun-") as tmp:
-            fake_home = pathlib.Path(tmp) / "home"
-            fake_home.mkdir()
-            env = os.environ.copy()
-            env["HOME"] = str(fake_home)
-            proc = run_script(INSTALL_SCRIPT, "--dry-run", env=env, timeout=60)
-            self.assertEqual(
-                proc.returncode,
-                0,
-                msg=f"install.sh --dry-run failed\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
-            )
-            for expected in (
-                "dsh plugin --profile web add",
-                "dsh plugin --profile desktop add",
-                "dsh.profile.bundles",
-                "maesgate ui",
-                "http://127.0.0.1:7420",
-                ".gemini/config/plugins/plan-and-verify",
-                "plugins/antigravity",
-                ".dsh/skills/maesgate",
-                "dsh-kit/skills/maesgate",
-            ):
-                self.assertIn(expected, proc.stdout)
-            self.assertEqual(list(fake_home.iterdir()), [])
-
-    def test_install_rejects_symlink_at_binary_path_without_changes(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="maesgate-install-binsymlink-") as tmp:
-            fake_home = pathlib.Path(tmp) / "home"
-            bin_dir = fake_home / ".local" / "bin"
-            bin_dir.mkdir(parents=True)
-            target_dir = pathlib.Path(tmp) / "target-dir"
-            target_dir.mkdir()
-            bin_link = bin_dir / "maesgate"
-            bin_link.symlink_to(target_dir, target_is_directory=True)
-            env = os.environ.copy()
-            env["HOME"] = str(fake_home)
-            proc = run_script(INSTALL_SCRIPT, env=env, timeout=60)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("目录或软链", proc.stderr)
-            self.assertTrue(bin_link.is_symlink())
-            self.assertEqual(list(target_dir.iterdir()), [])
-
-    def test_install_rejects_real_dir_at_dsh_skill_path_without_changes(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="maesgate-install-skilldir-") as tmp:
-            fake_home = pathlib.Path(tmp) / "home"
-            skill_dir = fake_home / ".dsh" / "skills" / "maesgate"
-            skill_dir.mkdir(parents=True)
-            sentinel = skill_dir / "keep.txt"
-            sentinel.write_text("user-owned", encoding="utf-8")
-            env = os.environ.copy()
-            env["HOME"] = str(fake_home)
-            proc = run_script(INSTALL_SCRIPT, env=env, timeout=60)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("不是软链", proc.stderr)
-            self.assertEqual(sentinel.read_text(encoding="utf-8"), "user-owned")
-            self.assertFalse((fake_home / ".local" / "bin" / "maesgate").exists())
-
-    def test_install_rejects_unknown_option_without_touching_home(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="maesgate-install-bad-") as tmp:
-            fake_home = pathlib.Path(tmp) / "home"
-            fake_home.mkdir()
-            env = os.environ.copy()
-            env["HOME"] = str(fake_home)
-            proc = run_script(INSTALL_SCRIPT, "--not-a-real-option", env=env, timeout=60)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertEqual(list(fake_home.iterdir()), [])
-
-    def test_install_dry_run_architects_lists_all_targets_without_touching_home(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="maesgate-install-architects-") as tmp:
-            fake_home = pathlib.Path(tmp) / "home"
-            fake_home.mkdir()
-            env = os.environ.copy()
-            env["HOME"] = str(fake_home)
+class ReleaseScriptTests(unittest.TestCase):
+    def test_build_release_linux_amd64_emits_server_and_four_host_plugins(self) -> None:
+        version = "9.9.9"
+        with tempfile.TemporaryDirectory(prefix="maesgate-release-test-") as tmp:
+            out_dir = pathlib.Path(tmp) / "out"
             proc = run_script(
-                INSTALL_SCRIPT,
-                "--dry-run",
-                "--architects",
-                "antigravity,claude-code,dsh,codex",
-                env=env,
-                timeout=60,
+                RELEASE_SCRIPT,
+                "--targets",
+                "linux/amd64",
+                "--out-dir",
+                str(out_dir),
+                "--version",
+                version,
             )
             self.assertEqual(
                 proc.returncode,
                 0,
-                msg=(
-                    "install.sh --dry-run --architects failed\n"
-                    f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-                ),
+                msg=f"build-release.sh failed\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
             )
-            for expected in (
-                ".gemini/config/plugins/plan-and-verify",
-                "plugins/antigravity",
-                ".claude/skills/maesgate",
-                ".codex/skills/maesgate",
-                ".dsh/skills/maesgate",
-                "architect-kit/core",
-                "event_loop_mode=async_background_watch",
-                "event_loop_mode=sync_watch_or_pending_actions",
-                "~/.codex/config.toml",
-            ):
-                self.assertIn(expected, proc.stdout)
-            self.assertEqual(list(fake_home.iterdir()), [])
+            expected = [f"maesgate-server-{version}-linux-amd64.tar.gz"] + [
+                f"maesgate-plugin-{host}-{version}-linux-amd64.tar.gz"
+                for host in RELEASE_HOST_ROLES
+            ]
+            verify_checksum_manifest(out_dir, expected)
 
-    def test_install_dry_run_architects_all_with_codex_bridge(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="maesgate-install-architects-all-") as tmp:
-            fake_home = pathlib.Path(tmp) / "home"
-            fake_home.mkdir()
-            env = os.environ.copy()
-            env["HOME"] = str(fake_home)
-            proc = run_script(
-                INSTALL_SCRIPT,
-                "--dry-run",
-                "--architects",
-                "all",
-                "--with-codex-bridge",
-                env=env,
-                timeout=60,
-            )
+            server = out_dir / expected[0]
+            server_names = archive_entry_names(server)
+            self.assertIn("maesgate", server_names)
+            self.assertIn("manifest.json", server_names)
+            self.assertIn("INSTALL_FOR_AGENT.md", server_names)
+            server_manifest = archive_json(server, "manifest.json")
+            self.assertEqual(server_manifest["package_type"], "server")
+            self.assertEqual(server_manifest["package_name"], "maesgate-server")
+            self.assertEqual(server_manifest["version"], version)
+            self.assertEqual(server_manifest["os"], "linux")
+            self.assertEqual(server_manifest["arch"], "amd64")
+            self.assertEqual(server_manifest["binary"], "maesgate")
+            self.assertTrue(server_manifest["build_commit"])
             self.assertEqual(
-                proc.returncode,
-                0,
-                msg=(
-                    "install.sh --dry-run --architects all --with-codex-bridge failed\n"
-                    f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-                ),
+                server_manifest["contents"],
+                ["maesgate", "manifest.json", "INSTALL_FOR_AGENT.md"],
             )
-            self.assertIn("codex-maesgate-bridge", proc.stdout)
-            self.assertIn(".gemini/config/plugins/plan-and-verify", proc.stdout)
-            self.assertIn(".codex/skills/maesgate", proc.stdout)
-            self.assertEqual(list(fake_home.iterdir()), [])
 
-    def test_install_rejects_unsupported_architect_without_touching_home(self) -> None:
-        for bad_list in ("opencode", "antigravity,opencode"):
-            with self.subTest(architects=bad_list):
-                with tempfile.TemporaryDirectory(prefix="maesgate-install-architects-bad-") as tmp:
-                    fake_home = pathlib.Path(tmp) / "home"
-                    fake_home.mkdir()
-                    env = os.environ.copy()
-                    env["HOME"] = str(fake_home)
-                    proc = run_script(
-                        INSTALL_SCRIPT,
-                        "--architects",
-                        bad_list,
-                        env=env,
-                        timeout=60,
+            expected_sources = {
+                "antigravity": ["plugins/antigravity"],
+                "dsh": ["plugins/dsh-maesgate-bridge", "dsh-kit/skills/maesgate"],
+                "codex": [
+                    "plugins/codex-maesgate-bridge",
+                    "executor-kit/skills/maesgate",
+                    "packages/maesgate-executor-sdk",
+                ],
+                "claude-code": ["architect-kit/core"],
+            }
+            for host, role in RELEASE_HOST_ROLES.items():
+                archive = out_dir / f"maesgate-plugin-{host}-{version}-linux-amd64.tar.gz"
+                names = archive_entry_names(archive)
+                self.assertIn("maesgate-agent", names)
+                self.assertIn("manifest.json", names)
+                self.assertIn("INSTALL_FOR_AGENT.md", names)
+                for source in expected_sources[host]:
+                    self.assertTrue(
+                        any(n == source or n.startswith(source + "/") for n in names),
+                        msg=f"archive {archive.name} missing source tree {source}",
                     )
-                    self.assertNotEqual(proc.returncode, 0)
-                    self.assertIn("不支持", proc.stderr)
-                    self.assertEqual(list(fake_home.iterdir()), [])
+                manifest = archive_json(archive, "manifest.json")
+                self.assertEqual(manifest["package_type"], "plugin")
+                self.assertEqual(manifest["package_name"], f"maesgate-plugin-{host}")
+                self.assertEqual(manifest["host"], host)
+                self.assertEqual(manifest["default_role"], role)
+                self.assertEqual(manifest["binary"], "maesgate-agent")
+                self.assertEqual(manifest["version"], version)
+                self.assertEqual(manifest["mcp_config"]["entry"]["command"], "maesgate-agent")
+                self.assertTrue(manifest["files"])
+                self.assertIn("manifest.json", manifest["contents"])
+                self.assertIn("INSTALL_FOR_AGENT.md", manifest["contents"])
 
-    def test_install_rejects_empty_architects_list_without_touching_home(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="maesgate-install-architects-empty-") as tmp:
-            fake_home = pathlib.Path(tmp) / "home"
-            fake_home.mkdir()
-            env = os.environ.copy()
-            env["HOME"] = str(fake_home)
-            proc = run_script(INSTALL_SCRIPT, "--architects", "", env=env, timeout=60)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertEqual(list(fake_home.iterdir()), [])
+    def test_build_release_rejects_invalid_target_without_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="maesgate-release-bad-") as tmp:
+            out_dir = pathlib.Path(tmp) / "out"
+            proc = run_script(RELEASE_SCRIPT, "--targets", "linux", "--out-dir", str(out_dir))
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("非法目标", proc.stderr)
+            self.assertEqual(list(out_dir.iterdir()) if out_dir.exists() else [], [])
 
-    def test_install_executors_script_installs_codex_bin_and_skills_without_architect_collision(self) -> None:
-        exec_script = REPO_ROOT / "scripts" / "install-executors.sh"
-        with tempfile.TemporaryDirectory(prefix="maesgate-install-executors-") as tmp:
-            fake_home = pathlib.Path(tmp) / "home"
-            fake_home.mkdir()
-            env = os.environ.copy()
-            env["HOME"] = str(fake_home)
-            # Unsupported executor must fail without touching HOME.
-            bad = run_script(exec_script, "--executors", "opencode", env=env, timeout=30)
-            self.assertNotEqual(bad.returncode, 0)
-            self.assertEqual(list(fake_home.iterdir()), [])
+    def test_build_release_rejects_unknown_option_without_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="maesgate-release-opt-") as tmp:
+            out_dir = pathlib.Path(tmp) / "out"
+            proc = run_script(RELEASE_SCRIPT, "--not-a-real-option", "--out-dir", str(out_dir))
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("未知参数", proc.stderr)
+            self.assertFalse(out_dir.exists())
 
-            # Real install of dsh,codex into isolated fake_home.
-            ok = run_script(exec_script, "--executors", "dsh,codex", env=env, timeout=30)
-            self.assertEqual(ok.returncode, 0, msg=f"STDOUT:\n{ok.stdout}\nSTDERR:\n{ok.stderr}")
-            self.assertTrue((fake_home / ".local" / "bin" / "codex-maesgate-bridge").is_symlink())
-            self.assertTrue((fake_home / ".codex" / "skills" / "maesgate-executor").is_symlink())
-            self.assertTrue((fake_home / ".dsh" / "skills" / "maesgate").is_symlink())
-            # Must NOT collide with architect skill path ~/.codex/skills/maesgate or ~/.dsh/skills/maesgate-architect.
-            self.assertFalse((fake_home / ".codex" / "skills" / "maesgate").exists())
-            self.assertFalse((fake_home / ".dsh" / "skills" / "maesgate-architect").exists())
+    def test_checksum_verifier_rejects_tampered_release_manifest(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="maesgate-checksum-bad-release-") as tmp:
+            out_dir = pathlib.Path(tmp)
+            names = ("maesgate-server-1.0.0-linux-amd64.tar.gz",)
+            (out_dir / names[0]).write_bytes(b"not-a-real-archive")
+            (out_dir / "SHA256SUMS.txt").write_text(
+                f"{'0' * 64}  {names[0]}\n", encoding="utf-8"
+            )
+            with self.assertRaises(AssertionError):
+                verify_checksum_manifest(out_dir, names)
 
-    def test_windows_powershell_installers_parity(self) -> None:
-        ps_install = (REPO_ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
-        ps_exec = (REPO_ROOT / "scripts" / "install-executors.ps1").read_text(encoding="utf-8")
-        for token in ("-Architects", "-Executors", "-WithCodexBridge", "architect-kit\\adapters", "install-executors.ps1"):
-            self.assertIn(token, ps_install)
-        for token in ("codex-maesgate-bridge.cmd", ".codex\\skills\\maesgate-executor", ".dsh\\skills\\maesgate", "dsh", "codex"):
-            self.assertIn(token, ps_exec)
+    def test_powershell_release_and_build_scripts_parity(self) -> None:
+        ps_release = (REPO_ROOT / "scripts" / "build-release.ps1").read_text(encoding="utf-8")
+        ps_build_all = (REPO_ROOT / "scripts" / "build-all.ps1").read_text(encoding="utf-8")
+        for token in (
+            "maesgate-server-",
+            "maesgate-plugin-",
+            "SHA256SUMS.txt",
+            "cmd/maesgate",
+            "cmd/maesgate-agent",
+            "plugins/antigravity",
+            "plugins/dsh-maesgate-bridge",
+            "dsh-kit/skills/maesgate",
+            "plugins/codex-maesgate-bridge",
+            "executor-kit/skills/maesgate",
+            "packages/maesgate-executor-sdk",
+            "architect-kit/core",
+            "'antigravity'",
+            "'dsh'",
+            "'codex'",
+            "'claude-code'",
+        ):
+            self.assertIn(token, ps_release)
+        for token in (
+            "maesgate-linux-amd64",
+            "maesgate-windows-amd64.exe",
+            "maesgate-darwin-arm64",
+            "maesgate-darwin-amd64",
+            "SHA256SUMS.txt",
+            "./cmd/maesgate",
+        ):
+            self.assertIn(token, ps_build_all)
+
+    def test_release_scripts_do_not_reference_removed_installers(self) -> None:
+        for name in ("build-release.sh", "build-release.ps1"):
+            text = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
+            self.assertNotIn("install-executors", text)
+            self.assertNotIn("scripts/install.sh", text)
+            self.assertNotIn("scripts/install.ps1", text)
+
+
+class VersionBumpTests(unittest.TestCase):
+    def make_isolated_repo(self, tmp: str, version_text: str) -> tuple[pathlib.Path, pathlib.Path]:
+        root = pathlib.Path(tmp)
+        scripts = root / "scripts"
+        scripts.mkdir(parents=True)
+        target = scripts / "bump-version.sh"
+        target.write_bytes(BUMP_SCRIPT.read_bytes())
+        target.chmod(0o755)
+        version_file = root / "VERSION"
+        version_file.write_text(version_text, encoding="utf-8")
+        return target, version_file
+
+    def test_bump_version_dry_run_patch_and_minor_do_not_touch_version_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="maesgate-bump-dry-") as tmp:
+            script, version_file = self.make_isolated_repo(tmp, "2.0.1\n")
+            patch = run_script(script, "--patch", "--dry-run", timeout=30)
+            self.assertEqual(patch.returncode, 0)
+            self.assertEqual(patch.stdout.strip(), "2.0.2")
+            minor = run_script(script, "--minor", "--dry-run", timeout=30)
+            self.assertEqual(minor.returncode, 0)
+            self.assertEqual(minor.stdout.strip(), "2.1.0")
+            self.assertEqual(version_file.read_text(encoding="utf-8"), "2.0.1\n")
+
+    def test_bump_version_writes_next_patch_in_isolated_repo(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="maesgate-bump-write-") as tmp:
+            script, version_file = self.make_isolated_repo(tmp, "1.2.3\n")
+            proc = run_script(script, timeout=30)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.stdout.strip(), "1.2.4")
+            self.assertEqual(version_file.read_text(encoding="utf-8"), "1.2.4\n")
+
+    def test_bump_version_rejects_invalid_version_and_unknown_option(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="maesgate-bump-bad-") as tmp:
+            script, version_file = self.make_isolated_repo(tmp, "1.2\n")
+            bad_version = run_script(script, timeout=30)
+            self.assertEqual(bad_version.returncode, 1)
+            self.assertIn("VERSION 内容非法", bad_version.stderr)
+            self.assertEqual(version_file.read_text(encoding="utf-8"), "1.2\n")
+        with tempfile.TemporaryDirectory(prefix="maesgate-bump-opt-") as tmp:
+            script, _ = self.make_isolated_repo(tmp, "1.2.3\n")
+            bad_option = run_script(script, "--not-a-real-option", timeout=30)
+            self.assertEqual(bad_option.returncode, 2)
+            self.assertIn("未知参数", bad_option.stderr)
 
 
 if __name__ == "__main__":

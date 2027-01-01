@@ -272,4 +272,198 @@
   }
 
   root.renderGroupDagSvg = renderGroupDagSvg;
+
+  var STAGE_STATUS_LABELS = {
+    staged: "已排期", running: "进行中", verifying: "验收中",
+    verify_failed_fixing: "验收未过·修复中", done: "已完成"
+  };
+  var STAGE_STATUS_COLORS = {
+    staged: "var(--mg-text-muted)", running: "var(--mg-accent)", verifying: "var(--mg-info)",
+    verify_failed_fixing: "var(--mg-warn)", done: "var(--mg-ok)"
+  };
+  var STAGE_FIX_LABELS = { auto_fixing: "自动修复", architect_fixing: "架构师修复" };
+  var WAVE_STATUS_LABELS = {
+    staged: "已排期", blocked_workspace: "工作区阻塞", active: "进行中", merging: "合并中",
+    conflict_resolving: "冲突解决中", pending_review: "待批审", blocked_exception: "异常阻塞", done: "已完成"
+  };
+  var WAVE_STATUS_COLORS = {
+    staged: "var(--mg-text-muted)", blocked_workspace: "var(--mg-warn)", active: "var(--mg-accent)",
+    merging: "var(--mg-info)", conflict_resolving: "var(--mg-warn)", pending_review: "var(--mg-warn)",
+    blocked_exception: "var(--mg-danger)", done: "var(--mg-ok)"
+  };
+  var WAVE_ROLE_LABELS = { architect: "纯架构师 Wave", executor: "纯执行器 Wave" };
+  var TASK_TERMINAL = { done: true, cancelled: true };
+  var TASK_EXCEPTION = { escalated: true, blocked: true, plan_rejected: true, manual_hold: true, rework: true };
+
+  function shortSha(value, len) {
+    var text = String(value == null ? "" : value).trim();
+    if (!text) { return ""; }
+    var limit = Number(len) > 0 ? Number(len) : 8;
+    return text.length > limit ? text.slice(0, limit) : text;
+  }
+
+  function badgeHtml(label, color, extraClass) {
+    return '<span class="v3-badge' + (extraClass ? " " + extraClass : "") + '" style="border-color:' + escapeHtml(color) + ';color:' + escapeHtml(color) + '">' + escapeHtml(label) + '</span>';
+  }
+
+  function slotHtml(slot, attrs) {
+    if (typeof slot === "function") {
+      try { return String(slot(attrs || {}) || ""); } catch (err) { return ""; }
+    }
+    return "";
+  }
+
+  function renderV3Hierarchy(container, v3Group, options) {
+    if (!container) { return; }
+    var opts = options || {};
+    var snapshot = v3Group && v3Group.snapshot ? v3Group.snapshot : (v3Group || {});
+    var group = snapshot.group || (v3Group && v3Group.group) || {};
+    var stages = Array.isArray(snapshot.stages) ? snapshot.stages : (Array.isArray(v3Group && v3Group.stages) ? v3Group.stages : []);
+    var waves = Array.isArray(snapshot.waves) ? snapshot.waves : (Array.isArray(v3Group && v3Group.waves) ? v3Group.waves : []);
+    var tasks = Array.isArray(snapshot.tasks) ? snapshot.tasks : (Array.isArray(v3Group && v3Group.tasks) ? v3Group.tasks : []);
+    if (!stages.length && !waves.length && !tasks.length) {
+      container.innerHTML = '<p class="muted">暂无四层结构数据。</p>';
+      return;
+    }
+    var onSelectTask = typeof opts.onSelectTask === "function" ? opts.onSelectTask : null;
+    var onSelectWave = typeof opts.onSelectWave === "function" ? opts.onSelectWave : null;
+    var onSelectStage = typeof opts.onSelectStage === "function" ? opts.onSelectStage : null;
+    var stageSlot = opts.stageActions;
+    var waveSlot = opts.waveActions;
+    var taskSlot = opts.taskActions;
+    var waveByStage = {};
+    waves.forEach(function (wave) {
+      var key = String(wave.stage_id || "");
+      if (!waveByStage[key]) { waveByStage[key] = []; }
+      waveByStage[key].push(wave);
+    });
+    var taskByWave = {};
+    tasks.forEach(function (task) {
+      var key = String(task.wave_number == null ? "" : task.wave_number) + "|" + String(task.stage_id || "");
+      if (!taskByWave[key]) { taskByWave[key] = []; }
+      taskByWave[key].push(task);
+    });
+    var parts = [];
+    parts.push('<div class="v3-hierarchy" data-v3-group="' + escapeHtml(group.group_id || "") + '">');
+    parts.push('<div class="v3-group-head">');
+    parts.push('<span class="v3-group-id">' + escapeHtml(group.group_id || "任务组") + '</span>');
+    parts.push('<strong class="v3-group-title">' + escapeHtml(group.title || "") + '</strong>');
+    if (group.status) { parts.push(badgeHtml(group.status, "var(--mg-accent)", "v3-group-status")); }
+    parts.push('</div>');
+    var orderedStages = stages.slice().sort(function (a, b) {
+      return (Number(a.seq) || 0) - (Number(b.seq) || 0);
+    });
+    if (!orderedStages.length) {
+      parts.push('<p class="muted">暂无阶段数据。</p>');
+    }
+    orderedStages.forEach(function (stage, stageIndex) {
+      var sid = String(stage.stage_id || "");
+      var stStatus = String(stage.status || "");
+      var stColor = STAGE_STATUS_COLORS[stStatus] || "var(--mg-text-muted)";
+      parts.push('<section class="v3-stage" data-v3-stage="' + escapeHtml(sid) + '" data-stage-status="' + escapeHtml(stStatus) + '">');
+      parts.push('<header class="v3-stage-head">');
+      parts.push('<span class="v3-stage-seq">阶段 ' + escapeHtml(Number(stage.seq) || (stageIndex + 1)) + '</span>');
+      parts.push('<strong class="v3-stage-title">' + escapeHtml(stage.title || sid) + '</strong>');
+      parts.push(badgeHtml(STAGE_STATUS_LABELS[stStatus] || stStatus || "未知", stColor, "v3-stage-badge"));
+      if (stStatus === "verify_failed_fixing") {
+        var fixLabel = STAGE_FIX_LABELS[String(stage.fix_sub_status || "")] || "修复中";
+        parts.push(badgeHtml(fixLabel, "var(--mg-warn)", "v3-stage-fix-badge"));
+      }
+      if (stage.stage_base_sha) {
+        parts.push('<span class="v3-stage-base" title="' + escapeHtml(String(stage.stage_base_sha)) + '">基准 ' + escapeHtml(shortSha(stage.stage_base_sha, 8)) + '</span>');
+      }
+      if (stage.docs_only) { parts.push(badgeHtml("仅文档", "var(--mg-info)", "v3-stage-docs-only")); }
+      var stageActions = slotHtml(stageSlot, { stage: stage, group: group, snapshot: snapshot });
+      if (stageActions) { parts.push('<span class="v3-stage-actions">' + stageActions + '</span>'); }
+      parts.push('</header>');
+      var stageWaves = (waveByStage[sid] || []).slice().sort(function (a, b) {
+        return (Number(a.wave_number) || 0) - (Number(b.wave_number) || 0);
+      });
+      if (!stageWaves.length) {
+        parts.push('<p class="muted v3-stage-empty">该阶段暂无 Wave。</p>');
+      }
+      stageWaves.forEach(function (wave) {
+        var wid = String(wave.wave_id || "");
+        var wStatus = String(wave.status || "");
+        var wColor = WAVE_STATUS_COLORS[wStatus] || "var(--mg-text-muted)";
+        var role = String(wave.wave_role || "");
+        parts.push('<div class="v3-wave" data-v3-wave="' + escapeHtml(wid) + '" data-wave-status="' + escapeHtml(wStatus) + '">');
+        parts.push('<div class="v3-wave-head">');
+        parts.push('<span class="v3-wave-number">Wave ' + escapeHtml(Number(wave.wave_number) || 0) + '</span>');
+        parts.push(badgeHtml(WAVE_ROLE_LABELS[role] || role || "Wave", "var(--mg-accent)", "v3-wave-role"));
+        parts.push(badgeHtml(WAVE_STATUS_LABELS[wStatus] || wStatus || "未知", wColor, "v3-wave-badge"));
+        if (wave.wave_executor) {
+          parts.push('<span class="v3-wave-executor">执行器：' + escapeHtml(String(wave.wave_executor)) + '</span>');
+        }
+        if (wave.blocked_reason) {
+          parts.push('<span class="v3-wave-blocked-reason">' + escapeHtml(String(wave.blocked_reason)) + '</span>');
+        }
+        var waveActions = slotHtml(waveSlot, { wave: wave, stage: stage, group: group, snapshot: snapshot });
+        if (waveActions) { parts.push('<span class="v3-wave-actions">' + waveActions + '</span>'); }
+        parts.push('</div>');
+        var key = String(wave.wave_number == null ? "" : wave.wave_number) + "|" + sid;
+        var waveTasks = (taskByWave[key] || []).slice();
+        if (!waveTasks.length) {
+          parts.push('<p class="muted v3-wave-empty">该 Wave 暂无任务。</p>');
+        }
+        waveTasks.forEach(function (task) {
+          var tid = String(task.task_id || "");
+          var tStatus = String(task.status || "");
+          var tColor = STATUS_COLORS[tStatus] || "var(--mg-text-muted)";
+          var isArchitect = String(task.assignee_role || "") === "architect";
+          var classes = ["v3-task", "v3-task-status-" + tStatus];
+          if (TASK_TERMINAL[tStatus]) { classes.push("v3-task-terminal"); }
+          if (TASK_EXCEPTION[tStatus]) { classes.push("v3-task-exception"); }
+          if (isArchitect) { classes.push("v3-task-architect"); }
+          parts.push('<div class="' + escapeHtml(classes.join(" ")) + '" data-v3-task="' + escapeHtml(tid) + '" data-task-status="' + escapeHtml(tStatus) + '" tabindex="0" role="button">');
+          parts.push('<span class="v3-task-id">' + escapeHtml(tid) + '</span>');
+          parts.push('<strong class="v3-task-title">' + escapeHtml(task.title || "") + '</strong>');
+          parts.push(badgeHtml(statusLabel(tStatus), tColor, "v3-task-badge"));
+          if (isArchitect) { parts.push('<span class="v3-task-architect-badge">架构师独立完成</span>'); }
+          if (TASK_TERMINAL[tStatus]) { parts.push('<span class="v3-task-terminal-flag">终态</span>'); }
+          if (TASK_EXCEPTION[tStatus]) { parts.push('<span class="v3-task-exception-flag">异常</span>'); }
+          if (task.executor) { parts.push('<span class="v3-task-executor">' + escapeHtml(String(task.executor)) + '</span>'); }
+          var taskActions = slotHtml(taskSlot, { task: task, wave: wave, stage: stage, group: group, snapshot: snapshot });
+          if (taskActions) { parts.push('<span class="v3-task-actions">' + taskActions + '</span>'); }
+          parts.push('</div>');
+        });
+        parts.push('</div>');
+      });
+      parts.push('</section>');
+    });
+    parts.push('</div>');
+    container.innerHTML = parts.join("");
+    var taskEls = container.querySelectorAll("[data-v3-task]");
+    Array.prototype.forEach.call(taskEls, function (el) {
+      var tid = el.getAttribute("data-v3-task");
+      if (onSelectTask) {
+        el.addEventListener("click", function () { onSelectTask(tid); });
+        el.addEventListener("keydown", function (event) {
+          if (event.key !== "Enter" && event.key !== " ") { return; }
+          event.preventDefault();
+          onSelectTask(tid);
+        });
+      }
+    });
+    var waveEls = container.querySelectorAll("[data-v3-wave]");
+    Array.prototype.forEach.call(waveEls, function (el) {
+      if (!onSelectWave) { return; }
+      var wid = el.getAttribute("data-v3-wave");
+      el.addEventListener("click", function (event) {
+        if (event.target && event.target.closest && event.target.closest("[data-v3-task]")) { return; }
+        onSelectWave(wid);
+      });
+    });
+    var stageEls = container.querySelectorAll("[data-v3-stage]");
+    Array.prototype.forEach.call(stageEls, function (el) {
+      if (!onSelectStage) { return; }
+      var sid = el.getAttribute("data-v3-stage");
+      el.addEventListener("click", function (event) {
+        if (event.target && event.target.closest && (event.target.closest("[data-v3-task]") || event.target.closest("[data-v3-wave]"))) { return; }
+        onSelectStage(sid);
+      });
+    });
+  }
+
+  root.renderV3Hierarchy = renderV3Hierarchy;
 })();

@@ -15,7 +15,7 @@
     "strategy": "manual_cli",
     "server_name": "maesgate",
     "format": "json",
-    "snippet": "claude mcp add maesgate --env MAESGATE_ARCHITECT_ID=claude-code -- maesgate mcp --role architect --architect claude-code"
+    "snippet": "claude mcp add maesgate -- maesgate-agent mcp --hub <hub-alias> --agent claude-code"
   },
-  "notes": "技能目录挂载唯一核心协议；MCP 可用 claude mcp add 注册（等价于在 ~/.claude.json 的 mcpServers 中写入相同条目）。"
+  "notes": "技能目录挂载唯一核心协议；MCP 可用 claude mcp add 注册（等价于在 ~/.claude.json 的 mcpServers 中写入 command=maesgate-agent 的相同条目）。"
 }
