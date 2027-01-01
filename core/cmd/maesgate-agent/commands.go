@@ -558,12 +558,31 @@ func (e *env) connectLoop(ctx context.Context, target *hubTarget, credential *ag
 	heartbeat()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	cleanupState := &cleanupRetryState{}
+	repoDirs := connectCleanupRepoDirs(target)
+	sweepCleanup := func() {
+		if cleanupState.blocked(time.Now()) {
+			return
+		}
+		sweepCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if _, err := ProcessPendingCleanupJobs(sweepCtx, target, repoDirs); err != nil {
+			cleanupState.recordFailure(time.Now())
+			if ctx.Err() == nil {
+				_ = emit(map[string]any{"event": "cleanup_error", "hub": target.Hub.Alias, "agent_id": target.Agent.AgentID, "error": err.Error()})
+			}
+			return
+		}
+		cleanupState.recordSuccess()
+	}
+	sweepCleanup()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
 			heartbeat()
+			sweepCleanup()
 		}
 	}
 }
@@ -1389,6 +1408,16 @@ func cmdTask(ctx context.Context, e *env, args []string) error {
 	switch sub {
 	case "watch":
 		return cmdTaskWatch(ctx, e, rest)
+	case "run-stage-checks":
+		return cmdTaskRunStageChecks(ctx, e, rest)
+	case "review-bundle":
+		return cmdTaskReviewBundle(ctx, e, rest)
+	case "architect-begin":
+		return cmdTaskArchitectBegin(ctx, e, rest)
+	case "architect-finish":
+		return cmdTaskArchitectFinish(ctx, e, rest)
+	case "architect-abort":
+		return cmdTaskArchitectAbort(ctx, e, rest)
 	case "create-group":
 		fs := newCommand("task create-group")
 		hub := fs.String("hub", "", "Hub 别名")
@@ -2217,6 +2246,16 @@ func cmdGit(ctx context.Context, e *env, args []string) error {
 			return fmt.Errorf("unknown git branch subcommand %q", rest[0])
 		}
 		return cmdGitBranchDelete(ctx, e, rest[1:])
+	case "checkout-verify":
+		return cmdGitCheckoutVerify(ctx, e, rest)
+	case "wave-conflict-begin":
+		return cmdGitWaveConflictBegin(ctx, e, rest)
+	case "wave-conflict-finish":
+		return cmdGitWaveConflictFinish(ctx, e, rest)
+	case "apply-merged":
+		return cmdGitApplyMerged(ctx, e, rest)
+	case "cleanup-group":
+		return cmdGitCleanupGroup(ctx, e, rest)
 	default:
 		return fmt.Errorf("unknown git subcommand %q", sub)
 	}
