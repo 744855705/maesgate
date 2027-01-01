@@ -457,6 +457,17 @@
           <div id="ops-maintenance-status" class="notice hidden" role="status"></div>
           <pre id="ops-maintenance-result" class="preview">尚未执行维护操作。</pre>
         </section>
+        <section id="ops-cleanup-card" class="card">
+          <div class="card-head">
+            <div>
+              <h2>离线清理队列</h2>
+              <p class="muted">GET /api/v1/v3/cleanup-jobs · .worktrees/ 清理作业状态与失败重试（POST /api/v1/v3/cleanup-jobs/{job_id}/retry）</p>
+            </div>
+            <button id="ops-cleanup-refresh" class="btn btn-ghost btn-sm" type="button">刷新队列</button>
+          </div>
+          <div id="ops-cleanup-status" class="notice hidden" role="status"></div>
+          <div id="ops-cleanup-body" class="ops-cleanup-body"><p class="muted">加载中…</p></div>
+        </section>
       </div>
     </section>
     <section id="tab-helper" class="tab-panel" role="tabpanel" aria-label="Helper 助手">
@@ -576,6 +587,25 @@
       </div>
 
       <section id="group-page-hero" class="card page-hero">加载中…</section>
+      <section id="group-page-presence" class="card">
+        <div class="card-head">
+          <div>
+            <h3>双端实时状态（架构师 / 执行器）</h3>
+            <p class="muted">GET /api/v1/v3/groups/{gid}/presence · 掉线召回提示词与执行器推它一下 / 触发继续 / 整 Wave 换机</p>
+          </div>
+          <button class="btn btn-ghost btn-sm" type="button" id="group-page-presence-refresh">刷新状态</button>
+        </div>
+        <div id="group-page-presence-body" class="v3-presence-body"><p class="muted">加载中…</p></div>
+      </section>
+      <section id="group-page-workspace-blocked" class="card v3-workspace-blocked hidden">
+        <div class="card-head">
+          <div>
+            <h3>工作区缺失拦截</h3>
+            <p class="muted">存在 Wave 处于 blocked_workspace：需人工管理员在工作区就绪后点击「继续」，脚本/执行器 Token 不可绕过</p>
+          </div>
+        </div>
+        <div id="group-page-workspace-blocked-body"></div>
+      </section>
       <section id="group-page-dag" class="card">
         <div class="card-head">
           <div>
@@ -584,6 +614,15 @@
           </div>
         </div>
         <div id="group-page-dag-body" class="dag-container"><p class="muted">加载中…</p></div>
+      </section>
+      <section id="group-page-v3" class="card">
+        <div class="card-head">
+          <div>
+            <h3>四层工作区（Group → Stage → Wave → Task）</h3>
+            <p class="muted">GET /api/v1/v3/groups/{gid} · verifying / verify_failed_fixing / blocked_exception 与「架构师独立完成」徽章</p>
+          </div>
+        </div>
+        <div id="group-page-v3-body" class="v3-hierarchy-body"><p class="muted">加载中…</p></div>
       </section>
       <section id="group-page-metrics" class="card">
         <div class="card-head">
@@ -602,6 +641,15 @@
           </div>
         </div>
         <div id="group-page-diff-body" class="diff-container"><p class="muted">加载中…</p></div>
+      </section>
+      <section id="group-page-landing-panel" class="card v3-landing-panel hidden">
+        <div class="card-head">
+          <div>
+            <h3>架构师本地收口面板</h3>
+            <p class="muted">GET /api/v1/v3/groups/{gid}/landing-panel · merged ref / SHA / 变更统计、跨未收口大组告警、本机探针与 3 场景安全复制命令</p>
+          </div>
+        </div>
+        <div id="group-page-landing-panel-body"><p class="muted">加载中…</p></div>
       </section>
       <section id="group-page-overview" class="card">加载中…</section>
       <section id="group-page-tasks" class="card">加载中…</section>

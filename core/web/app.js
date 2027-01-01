@@ -2,6 +2,13 @@
   "use strict";
 
   var EVENT_KEYS = ["escalated", "merge_conflict", "group_done", "manual_gate", "task_done", "pending_verify", "rework"];
+  // v3 双端实时状态与四层事件：presence_updated 仅刷新状态条，不触发架构师语义唤醒。
+  var V3_SSE_EVENTS = [
+    "presence_updated", "group_event", "group_merged", "group_ready_to_merge",
+    "stage_added", "stage_started", "stage_verifying", "stage_verifying_ready", "stage_verify_escalated",
+    "wave_started", "wave_approved", "wave_merging", "wave_ready_for_review", "wave_exception", "wave_executor_reassigned",
+    "wave_group_ref_advanced", "workspace_preflight_failed", "workspace_preflight_continued", "architect_task_finished"
+  ];
   var SSE_EVENTS = [
     "group_created", "group_started", "group_pending_merge", "group_frozen", "group_unfrozen", "group_done", "group_abandoned", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
     "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting", "task_progress",
@@ -36,7 +43,14 @@
   var boardIssueLimit = 60;
   var boardRuntimeLimit = 60;
   var GROUP_STATUS_LABELS = {
-    staged: "📦 已暂存·待启动", running: "🟢 进行中", pending_merge: "🔀 待合并", frozen: "🔒 已冻结·已被接管", done: "✅ 已完成", abandoned: "⛔ 已终止"
+    staged: "📦 已暂存·待启动", running: "🟢 进行中", pending_merge: "🔀 待合并", frozen: "🔒 已冻结·已被接管", done: "✅ 已完成", abandoned: "⛔ 已终止",
+    active: "🟢 进行中（v3 四层）", ready_to_merge: "🔀 待合并（v3 四层）", merged: "✅ 已合并（v3 四层）"
+  };
+  // v3 四层模型状态标签（与 docs/ARCHITECTURE.md §6.1.0、§6.2 对齐）。
+  var V3_GROUP_STATUS_LABELS = { staged: "已暂存", active: "进行中", ready_to_merge: "待合并", merged: "已合并", abandoned: "已终止" };
+  var V3_ARCHITECT_STATUS_LABELS = { connected_watching: "阻塞等待中", active: "处理中", offline: "离线" };
+  var V3_EXECUTOR_STATUS_LABELS = {
+    running: "施工中", waiting_gate: "等待闸门", succeeded: "已成功", failed: "失败", stalled: "卡死停摆", offline: "离线"
   };
   var PAGE_TITLES = {
     board: "任务总览", nodes: "执行器与节点", helper: "Helper 留痕",
@@ -56,6 +70,8 @@
     editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {},
     selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false,
     groupDetailData: null, taskDetailBundle: null, groupDiffData: null, groupMetricsData: null, groupSessionsData: null,
+    groupV3Data: null, groupPresenceData: null, groupLandingData: null, cleanupJobs: [], cleanupJobsLoading: false,
+    groupPresenceBusy: false, groupV3Busy: false,
     groupDocTab: "design", taskDocTab: "design", docRawMode: {},
     manualGateBusy: false
   };
@@ -398,6 +414,26 @@
     SSE_EVENTS.forEach(function (name) {
       es.addEventListener(name, onEvent);
     });
+    V3_SSE_EVENTS.forEach(function (name) {
+      es.addEventListener(name, function (event) {
+        setSSEStatus("live");
+        var data = null;
+        if (event && event.data) {
+          try { data = JSON.parse(event.data); } catch (err) { data = null; }
+        }
+        scheduleBoardRefresh();
+        if (name === "presence_updated" && data && typeof data === "object" && data.group_id) {
+          state.groupPresenceByGroup = state.groupPresenceByGroup || {};
+          state.groupPresenceByGroup[String(data.group_id)] = data;
+          if (state.activeTab === "group-detail" && state.selectedGroupId === String(data.group_id)) {
+            state.groupPresenceData = data;
+            renderV3Presence();
+          }
+        } else if (state.activeTab === "group-detail" && state.selectedGroupId) {
+          scheduleV3GroupRefresh();
+        }
+      });
+    });
     es.onopen = function () { setSSEStatus("live"); };
     es.onerror = function () { setSSEStatus("retry"); };
   }
@@ -515,6 +551,427 @@
     }
   }
 
+
+  // ===== v3 双端实时状态 / 四层工作区 / 本地收口面板 / 清理队列（Phase 3 增量） =====
+  function shortShaText(value) {
+    var text = String(value == null ? "" : value).trim();
+    if (!text) { return "—"; }
+    return text.length > 12 ? text.slice(0, 12) : text;
+  }
+
+  function v3StateClass(status) {
+    switch (String(status || "")) {
+      case "connected_watching": return "is-ok";
+      case "active": return "is-info";
+      case "offline":
+      case "failed":
+      case "stalled": return "is-danger";
+      case "running": return "is-ok";
+      case "waiting_gate": return "is-warn";
+      case "succeeded": return "is-info";
+      default: return "";
+    }
+  }
+
+  function v3PresenceBadge(label, status) {
+    return '<span class="v3-presence-state ' + v3StateClass(status) + '">' + escapeHtml(label) + '</span>';
+  }
+
+  function v3CopyButton(label, text, extraAttrs) {
+    return '<button class="btn btn-ghost btn-sm" type="button" data-v3-copy="' + escapeHtml(text) + '"' + (extraAttrs || "") + '>' + escapeHtml(label) + '</button>';
+  }
+
+  // renderV3Presence 渲染双端实时状态条：架构师 offline 标红 + 复制恢复提示词；执行器 nudge/continue/换机。
+  function renderV3Presence() {
+    var box = byId("group-page-presence-body");
+    if (!box) { return; }
+    var data = state.groupPresenceData;
+    if (!data || !data.ok) {
+      box.innerHTML = '<p class="muted">暂无双端实时状态数据（需要架构师或管理员会话）。</p>';
+      return;
+    }
+    var arch = data.architect || {};
+    var archStatus = String(arch.status || "offline");
+    var archOffline = archStatus === "offline";
+    var parts = [];
+    parts.push('<div class="v3-presence-grid">');
+    parts.push('<div class="v3-presence-card' + (archOffline ? " is-offline" : "") + '" data-v3-architect-status="' + escapeHtml(archStatus) + '">');
+    parts.push('<div class="v3-presence-head"><span class="v3-presence-title">🧠 架构师</span>' +
+      v3PresenceBadge(V3_ARCHITECT_STATUS_LABELS[archStatus] || archStatus, archStatus) + '</div>');
+    parts.push('<div class="v3-presence-meta">ID：<code>' + escapeHtml(String(arch.architect_id || "—")) + '</code> · 观察连接：' + escapeHtml(Number(arch.connected_watchers) || 0) +
+      ' · 最近活跃：' + escapeHtml(arch.last_seen_at ? formatTime(arch.last_seen_at) : "—") + '</div>');
+    if (arch.pending_summary) {
+      parts.push('<div class="v3-presence-meta">待办摘要：' + escapeHtml(String(arch.pending_summary)) + '</div>');
+    }
+    if (archOffline) {
+      parts.push('<div class="notice error" role="alert">架构师离线，等待接入。复制恢复提示词后由架构师在本地继续（携带持久 since_seq）。</div>');
+    }
+    if (arch.recovery_prompt) {
+      parts.push('<div class="v3-presence-actions">' + v3CopyButton("复制架构师恢复提示词", String(arch.recovery_prompt), " data-v3-copy-kind=\"architect\"") + '</div>');
+      parts.push('<pre class="v3-presence-prompt" data-v3-prompt="architect">' + escapeHtml(String(arch.recovery_prompt)) + '</pre>');
+    }
+    parts.push('</div>');
+
+    var execs = Array.isArray(data.executors) ? data.executors : [];
+    if (!execs.length) {
+      parts.push('<div class="v3-presence-card"><div class="v3-presence-empty">暂无执行器实时状态。</div></div>');
+    }
+    execs.forEach(function (exec) {
+      var execID = String(exec.executor_id || "");
+      var status = String(exec.status || "offline");
+      var cardClass = "v3-presence-card" + (status === "offline" || status === "failed" || status === "stalled" ? " is-offline" : "");
+      parts.push('<div class="' + cardClass + '" data-v3-executor="' + escapeHtml(execID) + '" data-v3-executor-status="' + escapeHtml(status) + '">');
+      parts.push('<div class="v3-presence-head"><span class="v3-presence-title">🛰️ 执行器 <code>' + escapeHtml(execID || "—") + '</code></span>' +
+        v3PresenceBadge(V3_EXECUTOR_STATUS_LABELS[status] || status, status) +
+        (exec.transient_offline ? v3PresenceBadge("暂态掉线", "waiting_gate") : "") + '</div>');
+      parts.push('<div class="v3-presence-meta">活跃任务：' + escapeHtml((Array.isArray(exec.active_task_ids) && exec.active_task_ids.length ? exec.active_task_ids.join("、") : "无")) +
+        ' · 最近心跳：' + escapeHtml(exec.last_heartbeat_at ? formatTime(exec.last_heartbeat_at) : "—") + '</div>');
+      parts.push('<div class="v3-presence-actions">');
+      if (status === "failed" || status === "stalled") {
+        parts.push('<button class="btn btn-warning btn-sm" type="button" data-v3-nudge-task="' + escapeHtml((Array.isArray(exec.active_task_ids) && exec.active_task_ids[0]) || "") + '" data-v3-executor-for="' + escapeHtml(execID) + '" data-v3-action="nudge">推它一下 / 故障重试</button>');
+      }
+      if (status === "offline") {
+        parts.push('<button class="btn btn-primary btn-sm" type="button" data-v3-trigger-continue="' + escapeHtml((Array.isArray(exec.active_task_ids) && exec.active_task_ids[0]) || "") + '" data-v3-action="trigger-continue">触发继续</button>');
+      }
+      if (exec.recovery_prompt) {
+        parts.push(v3CopyButton("复制执行器上线提示词", String(exec.recovery_prompt), " data-v3-copy-kind=\"executor\""));
+      }
+      parts.push('</div>');
+      if (exec.recovery_prompt) {
+        parts.push('<pre class="v3-presence-prompt" data-v3-prompt="executor">' + escapeHtml(String(exec.recovery_prompt)) + '</pre>');
+      }
+      parts.push('</div>');
+    });
+    parts.push('</div>');
+
+    var tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    if (tasks.length) {
+      parts.push('<div class="v3-presence-tasks" data-v3-presence-tasks="1">');
+      tasks.forEach(function (t) {
+        var tStatus = String(t.status || "offline");
+        var tID = String(t.task_id || "");
+        parts.push('<div class="v3-presence-task-row" data-v3-presence-task="' + escapeHtml(tID) + '" data-v3-task-status="' + escapeHtml(tStatus) + '">');
+        parts.push('<code class="v3-task-id">' + escapeHtml(tID) + '</code>');
+        parts.push(v3PresenceBadge(V3_EXECUTOR_STATUS_LABELS[tStatus] || tStatus, tStatus));
+        if (t.can_nudge) {
+          parts.push('<button class="btn btn-ghost btn-sm" type="button" data-v3-nudge-task="' + escapeHtml(tID) + '" data-v3-action="nudge">推它一下</button>');
+        }
+        if (t.can_trigger_continue) {
+          parts.push('<button class="btn btn-ghost btn-sm" type="button" data-v3-trigger-continue="' + escapeHtml(tID) + '" data-v3-action="trigger-continue">触发继续</button>');
+        }
+        parts.push('</div>');
+      });
+      parts.push('</div>');
+    }
+    box.innerHTML = parts.join("");
+  }
+
+  function v3CollectBlockedWorkspaceWaves() {
+    var v3 = state.groupV3Data || {};
+    var waves = Array.isArray(v3.waves) ? v3.waves : [];
+    return waves.filter(function (wave) { return String(wave && wave.status || "") === "blocked_workspace"; });
+  }
+
+  // renderV3WorkspaceBlocked 展示 blocked_workspace 拦截横幅与人工「继续」按钮（Admin Session + CSRF）。
+  function renderV3WorkspaceBlocked() {
+    var section = byId("group-page-workspace-blocked");
+    var box = byId("group-page-workspace-blocked-body");
+    if (!section || !box) { return; }
+    var waves = v3CollectBlockedWorkspaceWaves();
+    if (!waves.length) {
+      section.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    section.classList.remove("hidden");
+    var parts = ['<div class="v3-workspace-blocked-list">'];
+    waves.forEach(function (wave) {
+      var wid = String(wave.wave_id || "");
+      parts.push('<div class="v3-workspace-blocked-row" data-v3-blocked-wave="' + escapeHtml(wid) + '">');
+      parts.push('<div><strong>Wave ' + escapeHtml(String(wave.wave_number == null ? "" : wave.wave_number)) + '</strong> · <code>' + escapeHtml(wid) + '</code>' +
+        (wave.wave_executor ? ' · 执行器 <code>' + escapeHtml(String(wave.wave_executor)) + '</code>' : "") +
+        '<div class="v3-workspace-blocked-reason">' + escapeHtml(String(wave.blocked_reason || "工作区缺失或预检失败，等待人工管理员在工作区就绪后继续。")) + '</div></div>');
+      parts.push('<button class="btn btn-primary btn-sm" type="button" data-v3-continue-workspace="' + escapeHtml(wid) + '">人工「继续」</button>');
+      parts.push('</div>');
+    });
+    parts.push('</div>');
+    box.innerHTML = parts.join("");
+  }
+
+  // renderV3LandingPanel 渲染架构师本地收口面板：merged ref/SHA/diff、未收口告警、探针与 3 场景命令。
+  function renderV3LandingPanel(groupStatus) {
+    var section = byId("group-page-landing-panel");
+    var box = byId("group-page-landing-panel-body");
+    if (!section || !box) { return; }
+    var panel = state.groupLandingData;
+    var isMerged = String(groupStatus || "") === "merged" || String((panel && panel.group_status) || "") === "merged";
+    if (!panel || !panel.ok || !isMerged) {
+      section.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    section.classList.remove("hidden");
+    section.classList.toggle("is-merged", isMerged);
+    var stats = panel.diff_stats || {};
+    var probe = panel.architect_probe || {};
+    var probeOnline = String(panel.probe_status || "offline") === "online";
+    var commands = Array.isArray(panel.commands) ? panel.commands : [];
+    var unlanded = Array.isArray(panel.unlanded_merged_groups) ? panel.unlanded_merged_groups : [];
+    var parts = [];
+    parts.push('<div class="v3-landing-body" data-v3-landing-group="' + escapeHtml(String(panel.group_id || "")) + '">');
+    parts.push('<div class="v3-landing-head"><span class="v3-presence-title">收口资产</span>' +
+      '<span class="v3-presence-state is-ok">已合并</span>' +
+      '<span class="v3-landing-ref">' + escapeHtml(String(panel.merged_ref || "")) + '</span>' +
+      '<span class="v3-presence-meta">SHA <code>' + escapeHtml(shortShaText(panel.merged_commit_sha)) + '</code></span></div>');
+    parts.push('<div class="v3-landing-stats">变更 <strong>' + escapeHtml(Number(stats.files_changed) || 0) + '</strong> 个文件 · +' + escapeHtml(Number(stats.insertions) || 0) +
+      ' / -' + escapeHtml(Number(stats.deletions) || 0) + ' · 基线 <code>' + escapeHtml(shortShaText(panel.base_commit_sha)) + '</code> · Diff 入口 <code>' + escapeHtml(String(stats.diff_url || "")) + '</code></div>');
+    parts.push('<div class="v3-landing-unlanded' + (unlanded.length > 1 ? "" : " is-clear") + '" data-v3-unlanded-count="' + escapeHtml(unlanded.length) + '">');
+    if (unlanded.length > 1) {
+      parts.push('<strong>⚠ 存在 ' + escapeHtml(unlanded.length) + ' 个尚未落盘的 merged 大组，请按以下建议顺序合并：</strong>');
+      parts.push('<ol class="v3-landing-unlanded-list">');
+      unlanded.forEach(function (item) {
+        parts.push('<li><code>' + escapeHtml(String(item.group_id || "")) + '</code> · ' + escapeHtml(String(item.title || "")) +
+          ' · 建议顺序 ' + escapeHtml(Number(item.recommended_order) || 0) +
+          ' · SHA <code>' + escapeHtml(shortShaText(item.merged_commit_sha)) + '</code> · 合并时间 ' + escapeHtml(item.merged_at ? formatTime(item.merged_at) : "—") + '</li>');
+      });
+      parts.push('</ol>');
+    } else {
+      parts.push('<strong>✅ 当前项目无其他未收口 merged 大组。</strong>');
+    }
+    parts.push('</div>');
+    parts.push('<div class="v3-landing-probe" data-v3-probe-status="' + escapeHtml(String(panel.probe_status || "offline")) + '">' +
+      '<span class="v3-presence-title">🧭 架构师本机探针</span>' +
+      v3PresenceBadge(probeOnline ? "在线" : "离线", probeOnline ? "active" : "offline") +
+      '<span>当前分支 <code>' + escapeHtml(String(probe.branch || "—")) + '</code></span>' +
+      '<span>HEAD <code>' + escapeHtml(shortShaText(probe.head_sha)) + '</code></span>' +
+      '<span>' + (probe.dirty ? "脏区（有未提交改动）" : "干净") + '</span>' +
+      '<span>' + (probe.diverged_from_base ? "相对 base 已分叉" : "未分叉") + '</span>' +
+      '<span>探测时间 ' + escapeHtml(probe.probed_at ? formatTime(probe.probed_at) : "—") + '</span></div>');
+    parts.push('<div class="v3-landing-commands">');
+    commands.forEach(function (cmd) {
+      var recom = !!cmd.recommended;
+      parts.push('<div class="v3-landing-command' + (recom ? " is-recommended" : "") + '" data-v3-landing-command="' + escapeHtml(String(cmd.mode || "")) + '" data-v3-recommended="' + (recom ? "true" : "false") + '">');
+      parts.push('<div class="v3-landing-command-title">' + escapeHtml(String(cmd.label || cmd.mode || "")) +
+        (recom ? '<span class="v3-presence-state is-ok">推荐</span>' : "") +
+        (cmd.safe === false ? '<span class="v3-presence-state is-danger">需二次复检</span>' : '<span class="v3-presence-state is-info">安全</span>') + '</div>');
+      parts.push('<div class="v3-landing-command-reason">' + escapeHtml(String(cmd.reason || "")) + '</div>');
+      parts.push('<code>' + escapeHtml(String(cmd.command || "")) + '</code>');
+      parts.push('<button class="btn btn-ghost btn-sm" type="button" data-v3-copy="' + escapeHtml(String(cmd.command || "")) + '" data-v3-copy-kind="landing-' + escapeHtml(String(cmd.mode || "")) + '">复制命令</button>');
+      parts.push('</div>');
+    });
+    parts.push('</div>');
+    parts.push('</div>');
+    box.innerHTML = parts.join("");
+  }
+
+  function renderV3GroupCards() {
+    var v3Box = byId("group-page-v3-body");
+    if (v3Box) {
+      var v3 = state.groupV3Data;
+      if (!v3 || !v3.ok) {
+        v3Box.innerHTML = '<p class="muted">暂无四层工作区数据。</p>';
+      } else if (window.MaesGateModules && typeof window.MaesGateModules.renderV3Hierarchy === "function") {
+        window.MaesGateModules.renderV3Hierarchy(v3Box, v3, {
+          onSelectTask: function (taskId) { openTaskPage(taskId, true); },
+          waveActions: function (ctx) {
+            var wave = ctx && ctx.wave ? ctx.wave : {};
+            var wid = String(wave.wave_id || "");
+            if (!wid) { return ""; }
+            var st = String(wave.status || "");
+            if (st === "done" || st === "staged") { return ""; }
+            return '<button class="btn btn-ghost btn-sm" type="button" data-v3-reassign-wave="' + escapeHtml(wid) + '">整 Wave 换机</button>';
+          }
+        });
+      } else {
+        v3Box.innerHTML = '<p class="muted">四层工作区模块未加载。</p>';
+      }
+    }
+    renderV3WorkspaceBlocked();
+  }
+
+  function v3Core() { return window.MaesGateCore && window.MaesGateCore.v3 ? window.MaesGateCore.v3 : null; }
+
+  async function loadCleanupQueue() {
+    var box = byId("ops-cleanup-body");
+    if (!box || state.cleanupJobsLoading) { return; }
+    state.cleanupJobsLoading = true;
+    hideNotice("ops-cleanup-status");
+    try {
+      var v3 = v3Core();
+      var payload = v3 ? await v3.getCleanupJobs() : await api("/api/v1/v3/cleanup-jobs");
+      var jobs = payload && Array.isArray(payload.jobs) ? payload.jobs : [];
+      state.cleanupJobs = jobs;
+      if (window.MaesGateModules && typeof window.MaesGateModules.renderCleanupQueue === "function") {
+        window.MaesGateModules.renderCleanupQueue(box, jobs, {
+          onRetry: function (jobId) { void retryCleanupJob(jobId); }
+        });
+      } else {
+        box.innerHTML = '<p class="muted">清理队列渲染模块未加载。</p>';
+      }
+    } catch (err) {
+      showNotice("ops-cleanup-status", "离线清理队列加载失败：" + err.message, "error");
+      box.innerHTML = '<p class="muted">清理队列加载失败。</p>';
+    } finally {
+      state.cleanupJobsLoading = false;
+    }
+  }
+
+  async function retryCleanupJob(jobId) {
+    if (!jobId) { return; }
+    if (!window.confirm("确认重新入队离线清理作业 " + jobId + "？")) { return; }
+    try {
+      var v3 = v3Core();
+      if (v3) { await v3.retryCleanupJob(jobId); } else { await api("/api/v1/v3/cleanup-jobs/" + encodeURIComponent(jobId) + "/retry", { method: "POST", body: {} }); }
+      showToast("清理作业 " + jobId + " 已重新入队", "ok");
+    } catch (err) {
+      showNotice("ops-cleanup-status", "重试清理作业失败：" + err.message, "error");
+    }
+    await loadCleanupQueue();
+  }
+
+
+  // ===== v3 交互动作：adminClient 复用 Admin Session + CSRF（authNodesPanel.adminRequest 或 API 的 CSRF 注入） =====
+  async function v3RequireAdmin() {
+    var panel = window.MaesGateModules && window.MaesGateModules.authNodesPanel;
+    if (panel && typeof panel.adminRequest === "function") { return panel.adminRequest; }
+    return function (path, options) { return api(path, options || {}); };
+  }
+
+  async function v3ContinueWorkspace(waveId, button) {
+    if (!waveId || state.groupV3Busy) { return; }
+    if (!window.confirm("确认由人工管理员继续 Wave " + waveId + " 的工作区？该操作仅限已认证 Admin Web 会话，执行器或脚本 Token 不可绕过。")) { return; }
+    state.groupV3Busy = true;
+    if (button) { button.disabled = true; }
+    try {
+      var adminReq = await v3RequireAdmin();
+      var v3 = v3Core();
+      if (v3) { await v3.continueWorkspace(waveId); }
+      else { await adminReq("/api/v1/v3/waves/" + encodeURIComponent(waveId) + "/workspace/continue", { method: "POST", body: {} }); }
+      showToast("已通过人工「继续」解锁 Wave " + waveId, "ok");
+      var gid = state.selectedGroupId;
+      if (gid) { await refreshGroupDrawer(gid, true); await loadBoard(); }
+    } catch (err) {
+      showToast("继续工作区失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    } finally {
+      state.groupV3Busy = false;
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  async function v3NudgeTask(taskId, button) {
+    if (!taskId) { showToast("该执行器/任务暂无活跃任务可推", "error"); return; }
+    var adminReq = await v3RequireAdmin();
+    if (button) { button.disabled = true; }
+    try {
+      var v3 = v3Core();
+      var result = v3 ? await v3.nudgeTask(taskId) : await adminReq("/api/v1/v3/tasks/" + encodeURIComponent(taskId) + "/nudge", { method: "POST", body: {} });
+      var deduped = result && (result.deduped || result.cooldown);
+      showToast(deduped ? ("执行器 " + taskId + " 持有健康活跃租约，已幂等去重未重复轻推") : ("已推送恢复信号给 " + taskId), "ok");
+      var gid = state.selectedGroupId;
+      if (gid) { await refreshGroupDrawer(gid, true); }
+    } catch (err) {
+      showToast("推它一下失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  async function v3TriggerContinue(taskId, button) {
+    if (!taskId) { showToast("该执行器暂无活跃任务可触发继续", "error"); return; }
+    var adminReq = await v3RequireAdmin();
+    if (button) { button.disabled = true; }
+    try {
+      var v3 = v3Core();
+      var result = v3 ? await v3.triggerContinueTask(taskId) : await adminReq("/api/v1/v3/tasks/" + encodeURIComponent(taskId) + "/trigger-continue", { method: "POST", body: {} });
+      var deduped = result && (result.deduped || result.cooldown);
+      showToast(deduped ? ("任务 " + taskId + " 已有健康活跃租约，触发继续已幂等去重") : ("已触发任务 " + taskId + " 继续"), "ok");
+      var gid = state.selectedGroupId;
+      if (gid) { await refreshGroupDrawer(gid, true); }
+    } catch (err) {
+      showToast("触发继续失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  async function v3ReassignWaveExecutor(waveId, button) {
+    if (!waveId) { return; }
+    var authPanel = window.MaesGateModules && window.MaesGateModules.authNodesPanel;
+    var target = window.prompt("整 Wave 换机：请输入新的执行器 ID（如 dsh-web 等，将迁移该 Wave 未完成的任务）", "");
+    if (target === null) { return; }
+    target = String(target || "").trim();
+    if (!target) { showToast("请输入执行器 ID", "error"); return; }
+    var adminReq = await v3RequireAdmin();
+    if (button) { button.disabled = true; }
+    try {
+      var v3 = v3Core();
+      var result = v3 ? await v3.reassignWaveExecutor(waveId, { new_executor: target, update_group_default: false }) : await adminReq("/api/v1/v3/waves/" + encodeURIComponent(waveId) + "/reassign-executor", { method: "POST", body: { new_executor: target } });
+      showToast("Wave " + waveId + " 已换机至 " + (result && result.wave_executor ? result.wave_executor : target), "ok");
+      var gid = state.selectedGroupId;
+      if (gid) { await refreshGroupDrawer(gid, true); }
+    } catch (err) {
+      showToast("整 Wave 换机失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  async function v3MergeGroup(groupId, button) {
+    if (!groupId) { return; }
+    if (!window.confirm("确认由人工对任务组 " + groupId + " 发起 0 Token 合入（仅在 ready_to_merge 态，由 Hub 纯命令产出 merged）？")) { return; }
+    var adminReq = await v3RequireAdmin();
+    if (button) { button.disabled = true; }
+    try {
+      var v3 = v3Core();
+      var result = v3 ? await v3.mergeGroup(groupId) : await adminReq("/api/v1/v3/groups/" + encodeURIComponent(groupId) + "/merge", { method: "POST", body: {} });
+      showToast("任务组 " + groupId + " 已 0 Token 合并（merged_commit " + shortShaText(result && result.merged_commit_sha) + "）", "ok");
+      await loadBoard();
+      if (state.selectedGroupId === groupId) { await refreshGroupDrawer(groupId, true); }
+    } catch (err) {
+      showToast("0 Token 合并失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  async function v3AbandonGroup(groupId, button) {
+    if (!groupId) { return; }
+    var reason = window.prompt("确认放弃任务组 " + groupId + "？（终态不可逆，将冻结并吊销租约、入队异步清理）\n请输入放弃原因（可选）：", "");
+    if (reason === null) { return; }
+    var adminReq = await v3RequireAdmin();
+    if (button) { button.disabled = true; }
+    try {
+      var v3 = v3Core();
+      var result = v3 ? await v3.abandonGroup(groupId, reason) : await adminReq("/api/v1/v3/groups/" + encodeURIComponent(groupId) + "/abandon", { method: "POST", body: { reason: reason } });
+      showToast("任务组 " + groupId + " 已放弃（abandoned）", "ok");
+      await loadBoard();
+      if (state.selectedGroupId === groupId) { await refreshGroupDrawer(groupId, true); }
+      return result;
+    } catch (err) {
+      showToast("放弃任务组失败：" + (err && err.message ? err.message : "未知错误"), "error");
+      return null;
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  async function v3CopyPrompt(text, kind) {
+    var value = String(text || "");
+    if (!value) { return; }
+    var ok = await copyText(value);
+    showToast(ok ? ("已复制" + (kind === "architect" ? "架构师恢复提示词" : kind === "executor" ? "执行器上线提示词" : "命令") + "，粘给对应端即可续接") : ("复制失败，请手动复制：" + value), ok ? "ok" : "error");
+  }
+
+  function scheduleV3GroupRefresh() {
+    if (state.v3RefreshTimer) { return; }
+    state.v3RefreshTimer = window.setTimeout(function () {
+      state.v3RefreshTimer = null;
+      if (state.activeTab === "group-detail" && state.selectedGroupId) {
+        void refreshGroupDrawer(state.selectedGroupId, true);
+      }
+    }, 260);
+  }
+
   // aggregateScopeCheck 把组内各任务最近一次 Scope 校验结果聚合成组级徽标数据。
   function aggregateScopeCheck(tasks) {
     var list = Array.isArray(tasks) ? tasks : [];
@@ -559,7 +1016,20 @@
     }
     var metricsBox = byId("group-page-metrics-body");
     if (metricsBox) {
-      var metrics = state.groupMetricsData || detail.metrics || null;
+      var v3MetricsPayload = state.groupV3Metrics || null;
+      var metrics = v3MetricsPayload && v3MetricsPayload.metrics
+        ? Object.assign({}, state.groupMetricsData || detail.metrics || null, v3MetricsPayload.metrics, {
+            architect_wakeups: v3MetricsPayload.architect_wakeups,
+            approval_rounds: v3MetricsPayload.approval_rounds,
+            estimated_input_tokens: v3MetricsPayload.estimated_input_tokens,
+            gate1_rounds: v3MetricsPayload.gate1_rounds,
+            gate2_rounds: v3MetricsPayload.gate2_rounds,
+            executor_tasks: v3MetricsPayload.executor_tasks,
+            architect_tasks: v3MetricsPayload.architect_tasks,
+            executor_task_ratio: v3MetricsPayload.executor_task_ratio,
+            auto_fix_attempts: v3MetricsPayload.auto_fix_attempts
+          })
+        : (state.groupMetricsData || detail.metrics || null);
       if (window.MaesGateModules && typeof window.MaesGateModules.renderGroupMetrics === "function") {
         window.MaesGateModules.renderGroupMetrics(metricsBox, metrics);
       } else {
@@ -665,6 +1135,9 @@
     if (status === "frozen") { return "frozen"; }
     if (status === "pending_merge") { return "pending"; }
     if (status === "running") { return "in-progress"; }
+    if (status === "ready_to_merge") { return "pending"; }
+    if (status === "merged") { return "done"; }
+    if (status === "active") { return "in-progress"; }
     return "staged";
   }
 
@@ -2046,6 +2519,14 @@
     byId("group-page-overview").innerHTML = `<p class="muted">加载中…</p>`;
     byId("group-page-tasks").innerHTML = `<p class="muted">加载中…</p>`;
     byId("group-page-docs").innerHTML = `<p class="muted">加载中…</p>`;
+    if (byId("group-page-v3-body")) { byId("group-page-v3-body").innerHTML = `<p class="muted">加载中…</p>`; }
+    if (byId("group-page-presence-body")) { byId("group-page-presence-body").innerHTML = `<p class="muted">加载中…</p>`; }
+    if (byId("group-page-workspace-blocked")) { byId("group-page-workspace-blocked").classList.add("hidden"); }
+    if (byId("group-page-landing-panel")) { byId("group-page-landing-panel").classList.add("hidden"); }
+    state.groupV3Data = null;
+    state.groupPresenceData = null;
+    state.groupLandingData = null;
+    state.groupV3Metrics = null;
     window.scrollTo({ top: 0, behavior: "instant" });
     void refreshGroupDrawer(groupId, false);
   }
@@ -2273,7 +2754,8 @@
         api("/api/v1/groups/" + encodeURIComponent(groupId) + "/detail"),
         api("/api/v1/groups/" + encodeURIComponent(groupId) + "/diff").catch(function () { return null; }),
         api("/api/v1/groups/" + encodeURIComponent(groupId) + "/metrics").catch(function () { return null; }),
-        api("/api/v1/groups/" + encodeURIComponent(groupId) + "/sessions").catch(function () { return null; })
+        api("/api/v1/groups/" + encodeURIComponent(groupId) + "/sessions").catch(function () { return null; }),
+        loadGroupV3Bundle(groupId)
       ]);
       var detail = results[0];
       if (seq !== requestSeq.groupDrawer || state.selectedGroupId !== groupId) { return; }
@@ -2284,12 +2766,32 @@
       state.groupDiffData = results[1] && results[1].diff ? results[1].diff : null;
       state.groupMetricsData = results[2] && results[2].metrics ? results[2].metrics : (detail.metrics || null);
       state.groupSessionsData = results[3] && results[3].ok ? results[3] : null;
+      var v3Bundle = results[4] || {};
+      state.groupV3Data = v3Bundle.group || null;
+      state.groupPresenceData = v3Bundle.presence || null;
+      state.groupLandingData = v3Bundle.landing || null;
+      state.groupV3Metrics = v3Bundle.metrics || null;
       renderGroupPage(detail);
     } catch (err) {
       if (seq !== requestSeq.groupDrawer || state.selectedGroupId !== groupId) { return; }
       byId("group-page-hero").innerHTML = `<div class="notice error">任务组详情加载失败：${escapeHtml(err.message)}</div>`;
       if (!silent) { showToast("任务组详情加载失败：" + err.message, "error"); }
     }
+  }
+
+  // loadGroupV3Bundle 读取 v3 四层快照、双端实时状态与本地收口面板；任一失败仅降级对应区块。
+  async function loadGroupV3Bundle(groupId) {
+    var v3 = v3Core();
+    var paths = [
+      v3 ? v3.getGroup(groupId) : api("/api/v1/v3/groups/" + encodeURIComponent(groupId)),
+      v3 ? v3.getPresence(groupId) : api("/api/v1/v3/groups/" + encodeURIComponent(groupId) + "/presence"),
+      v3 ? v3.getLandingPanel(groupId) : api("/api/v1/v3/groups/" + encodeURIComponent(groupId) + "/landing-panel"),
+      v3 ? v3.getMetrics(groupId) : api("/api/v1/v3/groups/" + encodeURIComponent(groupId) + "/metrics")
+    ];
+    var settled = await Promise.all(paths.map(function (p) {
+      return Promise.resolve(p).catch(function () { return null; });
+    }));
+    return { group: settled[0], presence: settled[1], landing: settled[2], metrics: settled[3] };
   }
 
   function renderGroupPage(detail) {
@@ -2336,6 +2838,8 @@
       ? (takenOverTarget ? `<button class="btn btn-primary btn-sm" type="button" data-open-group="${escapeHtml(takenOverTarget)}">🔗 前往接管子组 ${escapeHtml(takenOverTarget)}</button>` : `<span class="status-badge status-frozen">🔒 已冻结（只读）</span>`)
       : `
       ${status === "pending_merge" ? `<button class="btn btn-primary btn-sm" type="button" data-group-git-merge="${escapeHtml(group.group_id)}">🔀 合并任务组</button>` : ""}
+      ${status === "ready_to_merge" ? `<button class="btn btn-primary btn-sm" type="button" data-v3-group-merge="${escapeHtml(group.group_id)}">🔀 合并（0 Token · v3）</button>` : ""}
+      ${!isFrozen && status !== "abandoned" && status !== "merged" ? `<button class="btn btn-danger btn-sm" type="button" data-v3-group-abandon="${escapeHtml(group.group_id)}">⛔ 放弃任务组</button>` : ""}
       ${showGroupArchiveBtn ? `<button class="btn btn-ghost btn-sm" type="button" data-group-archive-sessions="${escapeHtml(group.group_id)}" title="在执行器端归档本任务组关联的对话，任务系统仍保留 session_id 以便按 ID 检索">${escapeHtml(groupArchiveLabel)}</button>` : ""}
       ${needsIntervention && interventionTaskId ? `<button class="btn btn-danger btn-sm" type="button" data-jump-task="${escapeHtml(interventionTaskId)}">去处理介入</button>` : ""}
       ${readyCount > 0 ? `<button class="btn btn-primary btn-sm" type="button" data-group-page-dispatch="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>` : ""}
@@ -2542,6 +3046,9 @@
     }
     renderGroupDocsHub(detail);
     renderGroupInsights(detail);
+    renderV3GroupCards();
+    renderV3Presence();
+    renderV3LandingPanel(status);
   }
 
   function renderGroupDocsHub(detail) {
@@ -4308,6 +4815,7 @@
       if (window.MaesGateModules && window.MaesGateModules.opsPanel) {
         window.MaesGateModules.opsPanel.load();
       }
+      void loadCleanupQueue();
     } else if (name === "helper") {
       void loadHelperTab();
     } else if (name === "nodes") {
@@ -4386,6 +4894,7 @@
         if (window.MaesGateModules && window.MaesGateModules.opsPanel) {
           window.MaesGateModules.opsPanel.reload();
         }
+        void loadCleanupQueue();
       } else if (state.activeTab === "group-detail" && state.selectedGroupId) {
         void refreshGroupDrawer(state.selectedGroupId, false);
       } else if (state.activeTab === "task-detail" && state.selectedTaskId) {
@@ -4587,6 +5096,46 @@
       }
     });
     byId("page-group-detail").addEventListener("click", function (event) {
+      var v3CopyBtn = event.target.closest("button[data-v3-copy]");
+      if (v3CopyBtn) {
+        void v3CopyPrompt(v3CopyBtn.getAttribute("data-v3-copy") || "", v3CopyBtn.getAttribute("data-v3-copy-kind") || "");
+        return;
+      }
+      var v3ContinueBtn = event.target.closest("button[data-v3-continue-workspace]");
+      if (v3ContinueBtn) {
+        void v3ContinueWorkspace(v3ContinueBtn.getAttribute("data-v3-continue-workspace") || "", v3ContinueBtn);
+        return;
+      }
+      var v3NudgeBtn = event.target.closest("button[data-v3-nudge-task]");
+      if (v3NudgeBtn) {
+        void v3NudgeTask(v3NudgeBtn.getAttribute("data-v3-nudge-task") || "", v3NudgeBtn);
+        return;
+      }
+      var v3ContinueTaskBtn = event.target.closest("button[data-v3-trigger-continue]");
+      if (v3ContinueTaskBtn) {
+        void v3TriggerContinue(v3ContinueTaskBtn.getAttribute("data-v3-trigger-continue") || "", v3ContinueTaskBtn);
+        return;
+      }
+      var v3ReassignBtn = event.target.closest("button[data-v3-reassign-wave]");
+      if (v3ReassignBtn) {
+        void v3ReassignWaveExecutor(v3ReassignBtn.getAttribute("data-v3-reassign-wave") || "", v3ReassignBtn);
+        return;
+      }
+      var v3MergeBtn = event.target.closest("button[data-v3-group-merge]");
+      if (v3MergeBtn) {
+        void v3MergeGroup(v3MergeBtn.getAttribute("data-v3-group-merge") || "", v3MergeBtn);
+        return;
+      }
+      var v3AbandonBtn = event.target.closest("button[data-v3-group-abandon]");
+      if (v3AbandonBtn) {
+        void v3AbandonGroup(v3AbandonBtn.getAttribute("data-v3-group-abandon") || "", v3AbandonBtn);
+        return;
+      }
+      var presenceRefreshBtn = event.target.closest("#group-page-presence-refresh");
+      if (presenceRefreshBtn) {
+        if (state.selectedGroupId) { void refreshGroupDrawer(state.selectedGroupId, true); }
+        return;
+      }
       var openGroupBtn = event.target.closest("[data-open-group]");
       if (openGroupBtn) {
         openGroupPage(openGroupBtn.getAttribute("data-open-group"), true);
@@ -4882,6 +5431,8 @@
       void loadBoard();
     });
     byId("recover-btn").addEventListener("click", function () { void runRecover(); });
+    var cleanupRefreshBtn = byId("ops-cleanup-refresh");
+    if (cleanupRefreshBtn) { cleanupRefreshBtn.addEventListener("click", function () { void loadCleanupQueue(); }); }
     var helperPanel = byId("tab-helper");
     if (helperPanel) {
       helperPanel.addEventListener("click", function (event) {
