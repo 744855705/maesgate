@@ -2,7 +2,7 @@
 //
 // 职责边界：
 //   - Node Token 角色鉴权（architect / executor 物理隔离，执行器访问写接口一律 403）；
-//   - 双闸门状态机与 git worktree 生命周期的编排（dag/gitwt 只提供原子原语）；
+//   - 双闸门状态机编排（Managed Git 裸仓与执行端本地 worktree 各司其职）；
 //   - SSE 事件总线（task / group / launcher / ui 四个主题 + 断线续传 + 兜底唤醒）；
 //   - 启动容灾对账（僵尸观察者、残留合并态、离线暂存的 .pending_*.json 补交）。
 //
@@ -28,7 +28,6 @@ import (
 	"github.com/744855705/maesgate/core/internal/daemon"
 	"github.com/744855705/maesgate/core/internal/dag"
 	"github.com/744855705/maesgate/core/internal/db"
-	"github.com/744855705/maesgate/core/internal/gitwt"
 	"github.com/744855705/maesgate/core/internal/helper"
 	"github.com/744855705/maesgate/core/internal/mgit"
 	"github.com/744855705/maesgate/core/internal/model"
@@ -73,7 +72,6 @@ type Server struct {
 	opts       Options
 	store      *db.Store
 	engine     *dag.Engine
-	git        *gitwt.Manager
 	notifier   *notify.Engine
 	hub        *hub
 	authorizer ArchitectAuthorizer
@@ -99,7 +97,7 @@ type Server struct {
 	// v2.3 统一配置快照与看门狗热更新锁；cfg 与 watchdogCfg 同由 cfgMu 保护。
 	cfgMu        sync.RWMutex
 	cfg          config.Config
-	gitOverrides map[string]gitwt.GitIdentity
+	gitOverrides map[string]GitIdentity
 
 	// 集群鉴权、节点双通道授权、Managed Git 与合并任务状态机的运行期组件。
 	authSvc      *clusterauth.Service
@@ -169,14 +167,13 @@ func New(opts Options) (*Server, error) {
 		opts:            opts,
 		store:           store,
 		engine:          dag.NewEngine(store),
-		git:             gitwt.NewManager(),
 		notifier:        notifier,
 		hub:             newHub(),
 		leases:          newLeaseStore(),
 		logger:          logger,
 		started:         time.Now(),
 		cfg:             cfg,
-		gitOverrides:    make(map[string]gitwt.GitIdentity),
+		gitOverrides:    make(map[string]GitIdentity),
 		authSvc:         authSvc,
 		mgitStore:       mgitStore,
 		loginLimiter:    clusterauth.NewRateLimiter(10, time.Minute),
@@ -590,7 +587,7 @@ func httpStatusFor(err error) (int, string) {
 		return http.StatusBadRequest, "cycle_detected"
 	case errors.Is(err, model.ErrUnknownDependency):
 		return http.StatusBadRequest, "unknown_dependency"
-	case errors.Is(err, gitwt.ErrMissingGitIdentity):
+	case errors.Is(err, ErrMissingGitIdentity):
 		return http.StatusBadRequest, "missing_git_identity"
 	}
 	return http.StatusInternalServerError, "internal_error"

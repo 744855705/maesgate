@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +16,7 @@ import (
 	"github.com/744855705/maesgate/core/internal/daemon"
 )
 
-// 退出码：与 watch 契约严格对齐，脚本可据此二分「收到裁决 / 等待超时 / 服务不可达」。
+// 退出码：0 成功 / 1 运行错误 / 2 用法错误（124/125 为历史 watch 契约保留值）。
 const (
 	exitOK          = 0
 	exitError       = 1
@@ -176,16 +175,6 @@ func printJSON(value any) int {
 	return exitOK
 }
 
-// printJSONLine 输出单行 JSON（watch 系列按行输出，便于管道消费）。
-func printJSONLine(value any) error {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("encode output: %w", err)
-	}
-	_, err = fmt.Fprintln(os.Stdout, string(raw))
-	return err
-}
-
 // fail 把错误以 JSON 打到 stderr，保持 stdout 始终是纯 JSON 结果。
 func fail(err error) int {
 	payload := map[string]any{"ok": false, "error": err.Error()}
@@ -206,7 +195,7 @@ func newCommand(name string) *flag.FlagSet {
 	return fs
 }
 
-// parseArgs 把位置参数与 flag 分离，允许 `maesgate claim T01 --session x` 这种混排。
+// parseArgs 把位置参数与 flag 分离，允许 `maesgate auth node approve N1` 这种混排。
 func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	positional := make([]string, 0, len(args))
 	flags := make([]string, 0, len(args))
@@ -247,18 +236,6 @@ func requirePositional(pos []string, count int, usage string) error {
 	return nil
 }
 
-// splitCSV 把逗号分隔的 flag 拆成数组，并丢弃空项。
-func splitCSV(raw string) []string {
-	out := make([]string, 0, 4)
-	for _, part := range strings.Split(raw, ",") {
-		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return out
-}
-
 // escapePath 对 URL 路径段做转义。
 func escapePath(value string) string { return url.PathEscape(strings.TrimSpace(value)) }
 
@@ -267,30 +244,31 @@ func withTimeout() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), apiTimeout)
 }
 
-// readPipedStdin 在 stdin 被管道接入时读取 JSON，避免终端场景阻塞。
-func readPipedStdin() ([]byte, bool) {
-	info, err := os.Stdin.Stat()
-	if err != nil {
-		return nil, false
-	}
-	if info.Mode()&os.ModeCharDevice != 0 {
-		return nil, false
-	}
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
-	if err != nil {
-		return nil, false
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, false
-	}
-	return trimmed, true
+// callAndPrint 是所有「一次 HTTP 调用 + 打印 JSON」运维子命令的公共骨架。
+func callAndPrint(role, method, path string, body any) int {
+	return callAndPrintWithTimeout(role, method, path, body, apiTimeout)
 }
 
-// mustString 校验必填 flag。
-func mustString(name, value string) error {
-	if strings.TrimSpace(value) == "" {
-		return errors.New("missing required flag --" + name)
+// callAndPrintWithTimeout 允许长阻塞同步命令使用高于默认 60s 的客户端超时。
+func callAndPrintWithTimeout(role, method, path string, body any, timeout time.Duration) int {
+	e, err := loadEnv()
+	if err != nil {
+		return fail(err)
 	}
-	return nil
+	if timeout <= 0 {
+		timeout = apiTimeout
+	}
+	ensureCtx, ensureCancel := withTimeout()
+	ensureErr := e.ensureServer(ensureCtx)
+	ensureCancel()
+	if ensureErr != nil {
+		return fail(ensureErr)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var out any
+	if err := e.client(role).WithTimeout(timeout).Call(ctx, method, path, body, &out); err != nil {
+		return fail(err)
+	}
+	return printJSON(out)
 }

@@ -14,7 +14,6 @@ import (
 
 	"github.com/744855705/maesgate/core/internal/dag"
 	"github.com/744855705/maesgate/core/internal/db"
-	"github.com/744855705/maesgate/core/internal/gitwt"
 	"github.com/744855705/maesgate/core/internal/mgit"
 	"github.com/744855705/maesgate/core/internal/model"
 	"github.com/744855705/maesgate/core/internal/notify"
@@ -587,7 +586,7 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, listErr)
 		return
 	}
-	gitOverride := gitwt.GitIdentity{
+	gitOverride := GitIdentity{
 		Name:  strings.TrimSpace(req.GitUserName),
 		Email: strings.TrimSpace(req.GitUserEmail),
 	}
@@ -1138,7 +1137,7 @@ func (s *Server) handleSubmitVerify(w http.ResponseWriter, r *http.Request) {
 }
 
 // submitVerifyScopeCheck 在 2.0 纯分布式模式下不再直接读取节点工作树磁盘。
-func (s *Server) submitVerifyScopeCheck(_ context.Context, _ string) (*gitwt.ScopeCheckReport, error) {
+func (s *Server) submitVerifyScopeCheck(_ context.Context, _ string) (*ScopeCheckReport, error) {
 	return nil, nil
 }
 
@@ -1186,7 +1185,7 @@ func (s *Server) handleApproveDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID := strings.TrimSpace(r.PathValue("id"))
-	override := gitwt.GitIdentity{
+	override := GitIdentity{
 		Name:  strings.TrimSpace(req.GitUserName),
 		Email: strings.TrimSpace(req.GitUserEmail),
 	}

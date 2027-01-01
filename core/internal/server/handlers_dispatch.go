@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/744855705/maesgate/core/internal/dag"
-	"github.com/744855705/maesgate/core/internal/gitwt"
 	"github.com/744855705/maesgate/core/internal/model"
 )
 
@@ -325,7 +324,7 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 				limit, active, len(targets), len(deferred), strings.Join(deferred, ",")))
 		}
 	}
-	gitOverride := gitwt.GitIdentity{
+	gitOverride := GitIdentity{
 		Name:  strings.TrimSpace(req.GitUserName),
 		Email: strings.TrimSpace(req.GitUserEmail),
 	}
@@ -408,7 +407,7 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	gitOverride := gitwt.GitIdentity{
+	gitOverride := GitIdentity{
 		Name:  strings.TrimSpace(req.GitUserName),
 		Email: strings.TrimSpace(req.GitUserEmail),
 	}
@@ -422,7 +421,7 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 }
 
 // validateAndApplyDispatchTargets 校验目标任务三元组完整与 Git 提交身份就绪，并在请求携带显式覆盖时落库。
-func (s *Server) validateAndApplyDispatchTargets(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string, ovExec, ovModel, ovProvider, ovEffort string, gitOverride gitwt.GitIdentity) bool {
+func (s *Server) validateAndApplyDispatchTargets(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string, ovExec, ovModel, ovProvider, ovEffort string, gitOverride GitIdentity) bool {
 	resolved := make([]struct {
 		id, exec, mod, prov, eff string
 		changed                  bool
@@ -613,7 +612,7 @@ func architectDeliveryText(task *model.Task, issueIDs []string, message string, 
 		b.WriteString("已批准文件清单: （当前无已批准的施工范围）\n")
 	}
 	b.WriteString("授权边界：若本次调整仅涉及当前已批准清单内文件，可直接修改并更新主仓 delivery_report.md；" +
-		"若需改动清单外新文件，必须先补交 `maesgate submit-plan` 获批后再动手。\n\n")
+		"若需改动清单外新文件，必须先补交 `maesgate-agent task submit-plan` 获批后再动手。\n\n")
 	b.WriteString(message)
 	return b.String()
 }

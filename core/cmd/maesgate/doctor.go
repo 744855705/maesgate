@@ -13,7 +13,6 @@ import (
 
 	"github.com/744855705/maesgate/core/internal/config"
 	"github.com/744855705/maesgate/core/internal/daemon"
-	"github.com/744855705/maesgate/core/internal/gitwt"
 	"github.com/744855705/maesgate/core/internal/procutil"
 
 	_ "modernc.org/sqlite"
@@ -34,10 +33,10 @@ type doctorSummary struct {
 	Fail int `json:"fail"`
 }
 
-// cmdDoctor 一键体检：二进制版本、守护可达与版本漂移、Token、数据库、git、执行器与配置。
+// cmdDoctor 一键体检：二进制版本、守护可达与版本漂移、Admin Key、数据库、git、Managed Git 目录、执行器与配置。
+// 2.0 纯分布式模式下服务端是纯控制面，不再探查用户业务工作区磁盘。
 func cmdDoctor(args []string) int {
 	fs := newCommand("doctor")
-	repo := fs.String("repo", "", "可选：检查该仓 .maesgate.yml 与 Git 状态")
 	if _, err := parseArgs(fs, args); err != nil {
 		return fail(err)
 	}
@@ -49,12 +48,10 @@ func cmdDoctor(args []string) int {
 	checks = append(checks, checkHomeAndTokens(home))
 	checks = append(checks, checkDatabase(home))
 	checks = append(checks, checkGitToolchain())
-	checks = append(checks, checkGitIdentity(strings.TrimSpace(*repo)))
+	checks = append(checks, checkGitIdentity())
+	checks = append(checks, checkManagedGit(home))
 	checks = append(checks, checkExecutors(home, daemonOnline))
 	checks = append(checks, checkConfigFile(home))
-	if repoPath := strings.TrimSpace(*repo); repoPath != "" {
-		checks = append(checks, checkRepoConfig(repoPath), checkRepoGit(repoPath))
-	}
 	summary := doctorSummary{}
 	for _, check := range checks {
 		switch check.Status {
@@ -217,17 +214,25 @@ func checkGitToolchain() doctorCheck {
 	}
 }
 
-// checkGitIdentity 检查本机/目标仓库是否已配置真实 Git 提交身份（user.name 与 user.email）。
-func checkGitIdentity(repoPath string) doctorCheck {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	id := gitwt.DetectGitIdentity(ctx, repoPath)
-	if !id.Valid() {
+// checkGitIdentity 检查当前主机是否已配置真实 Git 提交身份（MAESGATE_GIT_USER_* 环境变量或全局 git config）。
+func checkGitIdentity() doctorCheck {
+	name := strings.TrimSpace(os.Getenv("MAESGATE_GIT_USER_NAME"))
+	email := strings.TrimSpace(os.Getenv("MAESGATE_GIT_USER_EMAIL"))
+	source := "env"
+	if name == "" {
+		name = gitConfigValue("user.name")
+		source = "git_config"
+	}
+	if email == "" {
+		email = gitConfigValue("user.email")
+		source = "git_config"
+	}
+	if name == "" || email == "" {
 		var missing []string
-		if strings.TrimSpace(id.Name) == "" {
+		if name == "" {
 			missing = append(missing, "user.name")
 		}
-		if strings.TrimSpace(id.Email) == "" {
+		if email == "" {
 			missing = append(missing, "user.email")
 		}
 		return doctorCheck{
@@ -240,7 +245,54 @@ func checkGitIdentity(repoPath string) doctorCheck {
 	return doctorCheck{
 		Name:   "git_identity",
 		Status: "pass",
-		Detail: fmt.Sprintf("%s <%s> (source=%s)", id.Name, id.Email, id.Source),
+		Detail: fmt.Sprintf("%s <%s> (source=%s)", name, email, source),
+	}
+}
+
+// gitConfigValue 读取全局 git config 的单个键值；未配置或 git 不可用返回空串。
+func gitConfigValue(key string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "config", "--global", "--get", key)
+	procutil.HideWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// checkManagedGit 检查服务端 Managed Git 裸仓目录（<home>/git/repos）是否可用并统计仓库数。
+func checkManagedGit(home string) doctorCheck {
+	storeDir := filepath.Join(home, "git", "repos")
+	info, err := os.Stat(storeDir)
+	if err != nil || !info.IsDir() {
+		return doctorCheck{
+			Name:   "managed_git",
+			Status: "warn",
+			Detail: "managed git store not initialized yet at " + storeDir + " (run `maesgate up` to create it)",
+			FixCmd: "maesgate up",
+		}
+	}
+	entries, err := os.ReadDir(storeDir)
+	if err != nil {
+		return doctorCheck{
+			Name:   "managed_git",
+			Status: "warn",
+			Detail: "read managed git store: " + err.Error(),
+			FixCmd: "maesgate up",
+		}
+	}
+	repos := 0
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasSuffix(entry.Name(), ".git") {
+			repos++
+		}
+	}
+	return doctorCheck{
+		Name:   "managed_git",
+		Status: "pass",
+		Detail: fmt.Sprintf("%s ready (%d bare repositories)", storeDir, repos),
 	}
 }
 
@@ -311,80 +363,4 @@ func checkConfigFile(home string) doctorCheck {
 		Status: "pass",
 		Detail: fmt.Sprintf("config %s valid (scope_enforcement=%s)", path, cfg.ScopeEnforcement),
 	}
-}
-
-// checkRepoConfig 检查可选仓库配置 .maesgate.yml 是否可解析。
-func checkRepoConfig(repoPath string) doctorCheck {
-	cfg, err := gitwt.LoadRepoConfig(repoPath)
-	if err != nil {
-		return doctorCheck{
-			Name:   "repo_config",
-			Status: "fail",
-			Detail: "repository config invalid: " + err.Error(),
-			FixCmd: "fix .maesgate.yml",
-		}
-	}
-	detail := "no repository config (defaults)"
-	if cfg != nil {
-		detail = fmt.Sprintf("isolation_mode=%s, protected_paths=%d",
-			firstNonEmptyDefault(cfg.IsolationMode, "worktree"), len(cfg.Guardrails.ProtectedPaths))
-	}
-	return doctorCheck{Name: "repo_config", Status: "pass", Detail: detail}
-}
-
-// checkRepoGit 检查可选仓库是否为可用 Git 工作树，并提示未提交改动。
-func checkRepoGit(repoPath string) doctorCheck {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if !gitwt.IsGitRepository(ctx, repoPath) {
-		return doctorCheck{
-			Name:   "repo_git",
-			Status: "fail",
-			Detail: "not a git repository: " + repoPath,
-			FixCmd: "git init",
-		}
-	}
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "status", "--porcelain")
-	procutil.HideWindow(cmd)
-	out, err := cmd.Output()
-	if err != nil {
-		return doctorCheck{
-			Name:   "repo_git",
-			Status: "warn",
-			Detail: "git status failed: " + err.Error(),
-			FixCmd: "git status",
-		}
-	}
-	if strings.TrimSpace(string(out)) != "" {
-		return doctorCheck{
-			Name:   "repo_git",
-			Status: "warn",
-			Detail: "working tree has uncommitted changes",
-			FixCmd: "git status",
-		}
-	}
-	return doctorCheck{Name: "repo_git", Status: "pass", Detail: "git repository clean"}
-}
-
-// firstNonNilError 返回第一个非 nil 错误。
-func firstNonNilError(errs ...error) error {
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// firstNonEmptyDefault 返回第一个非空字符串，否则返回回退值。
-func firstNonEmptyDefault(values ...string) string {
-	for i := 0; i < len(values)-1; i++ {
-		if strings.TrimSpace(values[i]) != "" {
-			return values[i]
-		}
-	}
-	if len(values) == 0 {
-		return ""
-	}
-	return values[len(values)-1]
 }

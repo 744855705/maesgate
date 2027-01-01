@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/744855705/maesgate/core/internal/daemon"
-	"github.com/744855705/maesgate/core/internal/gitwt"
 	"github.com/744855705/maesgate/core/internal/model"
 	"github.com/744855705/maesgate/core/web"
 )
@@ -198,7 +197,7 @@ func parseTaskScopeCheck(raw string) any {
 	if trimmed == "" {
 		return nil
 	}
-	var report gitwt.ScopeCheckReport
+	var report ScopeCheckReport
 	if err := json.Unmarshal([]byte(trimmed), &report); err != nil {
 		return nil
 	}

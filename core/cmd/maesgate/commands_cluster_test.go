@@ -41,6 +41,26 @@ func decodeJSONOutput(t *testing.T, raw string) map[string]any {
 	return parsed
 }
 
+// captureStderr 捕获 run() 打印到 stderr 的错误 JSON，用于负样本断言。
+func captureStderr(t *testing.T, fn func() int) (string, int) {
+	t.Helper()
+	old := os.Stderr
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create stderr pipe: %v", err)
+	}
+	os.Stderr = writer
+	code := fn()
+	_ = writer.Close()
+	os.Stderr = old
+	raw, readErr := io.ReadAll(reader)
+	_ = reader.Close()
+	if readErr != nil {
+		t.Fatalf("read captured stderr: %v", readErr)
+	}
+	return string(raw), code
+}
+
 // TestInstallUninstallIdempotentRoundTrip 覆盖原生 install/uninstall：
 // 新目录安装、目标已为更高版本时不降级覆盖、卸载后文件移除且数据目录保留。
 func TestInstallUninstallIdempotentRoundTrip(t *testing.T) {
@@ -210,5 +230,34 @@ func TestGitCommandRejectsBadUsage(t *testing.T) {
 	}
 	if code := run([]string{"auth", "unknown"}); code != exitError {
 		t.Fatalf("unknown auth subcommand should fail with %d, got %d", exitError, code)
+	}
+}
+
+// TestLegacyClientCommandsRejected 是负样本：旧单机客户端命令必须被明确拒绝，
+// 并给出改用 maesgate-agent 的迁移指引，避免脚本静默回落旧客户端行为。
+func TestLegacyClientCommandsRejected(t *testing.T) {
+	for _, command := range []string{
+		"create-group", "list-groups", "group-info", "delete-group",
+		"add-task", "dispatch", "task-info", "claim", "submit-plan",
+		"approve-plan", "reject-plan", "start-execution", "progress",
+		"submit-verify", "request-rework", "approve-delivery",
+		"resolve-escalation", "hold", "release", "cancel", "send",
+		"report", "issue", "ask", "questions", "answer", "nudge",
+		"interrupt", "intervene", "reset-session", "session-state",
+		"list-executors", "register-executor", "pending-actions",
+		"helper", "watch", "watch-group", "mcp",
+	} {
+		raw, code := captureStderr(t, func() int { return run([]string{command}) })
+		if code != exitError {
+			t.Fatalf("legacy command %q should fail with %d, got %d", command, exitError, code)
+		}
+		payload := decodeJSONOutput(t, raw)
+		errMsg, _ := payload["error"].(string)
+		if !strings.Contains(errMsg, "maesgate-agent") {
+			t.Fatalf("legacy command %q rejection should point to maesgate-agent, got %q", command, errMsg)
+		}
+		if payload["ok"] != false {
+			t.Fatalf("legacy command %q rejection payload not ok=false: %v", command, payload)
+		}
 	}
 }
