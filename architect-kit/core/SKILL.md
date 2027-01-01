@@ -47,7 +47,10 @@ description: MaesGate 2.0 Architect orchestrator skill (pure HTTP API + Managed 
    - 退出码：`0` 命中语义事件并输出一行含 `seq` 的 JSON（处理完用返回的 `seq` 作为新 `--since-seq` 续挂）；`125` 持续断连超宽限，保持现状稍后重挂；`1` 参数/鉴权错误。无业务事件不超时空唤醒。
    - 严禁使用 `schedule`、定时器或 `while`/`for` 循环轮询 `pending-actions`、`task-info`、`group-info`、`session-state`；`maesgate-agent task pending-actions` 仅用于首次接管、掉线恢复或怀疑漏事件时的一次性补收。
    - `--coalesce` 范围 `1..30` 秒；九类语义唤醒事件：`plan_batch_ready`、`wave_ready_for_review`、`architect_task_ready`、`stage_verifying_ready`、`stage_verify_escalated`、`wave_exception`、`wave_merge_escalated`、`executor_question`、`task_failed_escalated`。
-4. **冷静等待与插话规则**：严禁向正常执行中的执行器询问进度（只读查 `task-info` / `group-info` / `session-state` / `diff`）；仅严重方向偏离或紧急止损时用 `maesgate-agent task send <TaskID> --message "<指令>"`；强制打断用 `--interrupt`（保持任务 `in_progress`，不转 `manual_hold`、无需审批弹窗）；终止用 `maesgate-agent task cancel`。
+4. **冷静等待与插话规则（硬红线）**：
+   - 严禁向正常执行中的执行器询问进度（只读查 `task-info` / `group-info` / `session-state` / `diff`）。
+   - **尊重慢模型的审慎思考时间**：能力稍弱或深度推理模型花较长时间通读代码、核对契约与思考方案属于正常现象。只要 `runtime_status == running` 且无明确错误，**严禁仅凭耗时过长（如读代码或推理超过 15–30 分钟）主观判定卡死，严禁使用 `send` 或 `send --interrupt` 催促执行器加速或打断其调研思考**，也严禁在宿主侧为 `watch` 设置短周期定时提醒制造人为焦虑。
+   - 仅在已确认出现**严重方向偏离、越界风险或紧急止损需求**时，才使用 `maesgate-agent task send <TaskID> --message "<指令>"`；强制打断用 `--interrupt`（保持任务 `in_progress`，不转 `manual_hold`、无需审批弹窗）；终止用 `maesgate-agent task cancel`。
 
 ## 4. 双闸门与 Stage 三阶验收
 

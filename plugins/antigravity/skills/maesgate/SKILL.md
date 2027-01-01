@@ -48,7 +48,10 @@ description: MaesGate 2.0 架构师侧唯一 Skill（纯 HTTP API + Managed Git 
    - 严禁使用定时器或循环轮询 `pending-actions`、`task-info`、`group-info`、`session-state`；`maesgate-agent task pending-actions` 仅用于首次接管、掉线恢复或核对漏事件的一次性补收。
    - `--coalesce` 范围 `1..30` 秒，聚合语义决策事件。
    - 九类语义唤醒事件：`plan_batch_ready`、`wave_ready_for_review`、`architect_task_ready`、`stage_verifying_ready`、`stage_verify_escalated`、`wave_exception`、`wave_merge_escalated`、`executor_question`、`task_failed_escalated`；`workspace_preflight_failed` 仅记持久事件与控制台告警，不唤醒架构师。
-4. **禁止向运行中的执行器询问进度**：只读查询 `task-info` / `group-info` / `session-state` / `diff` 即可；仅严重方向偏离或紧急止损时用 `maesgate-agent task send <TaskID> --hub <hub-alias> --agent <agent-id> --message "<指令>"`；强制打断用 `--interrupt`（保持任务 `in_progress`，绝不转为 `manual_hold`，无需审批弹窗）；立即终止任务用 `maesgate-agent task cancel`。
+4. **禁止向运行中的执行器询问进度与催促加速（硬红线）**：
+   - 只读查询 `task-info` / `group-info` / `session-state` / `diff` 即可；绝不通过 `send` 询问进度。
+   - **尊重慢模型的审慎思考时间**：能力稍弱或深度推理模型花较长时间通读代码、核对契约与思考方案属于正常现象。只要 `runtime_status == running` 且无明确错误，**严禁仅凭耗时过长（如读代码或推理超过 15–30 分钟）主观判定卡死，严禁使用 `send` 或 `send --interrupt` 催促执行器加速或打断其调研思考**，也严禁在宿主侧为 `watch` 设置短周期定时提醒制造人为焦虑。
+   - 仅在已确认出现**严重方向偏离、越界风险或紧急止损需求**时，才使用 `maesgate-agent task send <TaskID> --hub <hub-alias> --agent <agent-id> --message "<指令>"`；强制打断用 `--interrupt`（保持任务 `in_progress`，绝不转为 `manual_hold`，无需审批弹窗）；立即终止任务用 `maesgate-agent task cancel`。
 
 ### 路线 C：双闸门与三阶验收
 1. **Gate 1（Wave 级批量方案审批）**：`maesgate-agent task approve-plan --batch <wave-id|task-id> --hub <hub-alias> --agent <agent-id> --reason "<放行依据>"`；驳回用 `reject-plan`。审阅 `review-bundle`（硬字节上限）与全部 `proposed_files` 重叠预警、敏感黑名单、非空验证命令、`docs_only` 约束。执行器未拿一次性 `approval_id` 不得改代码。
