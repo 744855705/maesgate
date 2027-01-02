@@ -30,6 +30,7 @@ var capabilities = []string{
 	"install",
 	"uninstall",
 	"ui",
+	"bridge",
 	"connect",
 	"mcp",
 	"task",
@@ -53,6 +54,8 @@ const usage = `maesgate-agent — MaesGate 节点客户端（每台架构师/执
   down
   status
   ui [--port <port>] [--no-open] [--foreground]
+  bridge <up|down|status|run> --host <host> [透传参数...]
+  bridge list
   connect --agent <agent-id> [--hub <alias>]
 
 宿主 MCP 与任务客户端:
@@ -170,6 +173,8 @@ func runWithEnv(ctx context.Context, e *env, args []string) int {
 		err = cmdDaemon(ctx, e, args[1:])
 	case "ui":
 		err = cmdUI(ctx, e, args[1:])
+	case "bridge":
+		err = cmdBridge(ctx, e, args[1:])
 	case "connect":
 		err = cmdConnect(ctx, e, args[1:])
 	case "mcp":

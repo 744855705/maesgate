@@ -51,13 +51,24 @@ type toolSpec struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
+// Target 保存单次 MCP 后端调用所需的 Hub 地址与节点令牌。
+type Target struct {
+	BaseURL string
+	Token   string
+}
+
+// TargetResolver 在每次工具调用时动态解析当前绑定的 Hub 与授权令牌，
+// 使 MCP 进程在未绑定 Hub 或待授权时仍能保持存活并在授权完成后热生效。
+type TargetResolver func(ctx context.Context) (Target, error)
+
 // Server 是 stdio MCP 服务端。
 type Server struct {
-	role   Role
-	client *daemon.Client
-	in     io.Reader
-	out    io.Writer
-	tools  []tool
+	role     Role
+	client   *daemon.Client
+	resolver TargetResolver
+	in       io.Reader
+	out      io.Writer
+	tools    []tool
 }
 
 // New 构造分角色 MCP Server；token 由调用方按角色选择。
@@ -67,6 +78,18 @@ func New(role Role, baseURL, token string, in io.Reader, out io.Writer) (*Server
 
 // NewWithArchitect 构造分角色 MCP Server，并把架构师身份透传到每次后端 HTTP 调用。
 func NewWithArchitect(role Role, baseURL, token, architect string, in io.Reader, out io.Writer) (*Server, error) {
+	return newServer(role, baseURL, token, architect, nil, in, out)
+}
+
+// NewWithResolver 构造动态解析 Hub 与节点令牌的分角色 MCP Server。
+func NewWithResolver(role Role, architect string, resolver TargetResolver, in io.Reader, out io.Writer) (*Server, error) {
+	if resolver == nil {
+		return nil, fmt.Errorf("mcp: resolver is required")
+	}
+	return newServer(role, "", "", architect, resolver, in, out)
+}
+
+func newServer(role Role, baseURL, token, architect string, resolver TargetResolver, in io.Reader, out io.Writer) (*Server, error) {
 	switch role {
 	case RoleArchitect, RoleExecutor:
 	default:
@@ -85,10 +108,11 @@ func NewWithArchitect(role Role, baseURL, token, architect string, in io.Reader,
 	}
 	client.HTTP.Transport = transport
 	server := &Server{
-		role:   role,
-		client: client,
-		in:     in,
-		out:    out,
+		role:     role,
+		client:   client,
+		resolver: resolver,
+		in:       in,
+		out:      out,
 	}
 	server.tools = append(server.tools, server.architectTools()...)
 	server.tools = append(server.tools, server.v3ArchitectTools()...)
@@ -377,6 +401,19 @@ func (s *Server) doMCPCall(ctx context.Context, method, path string, body any, h
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	baseURL := s.client.BaseURL
+	token := s.client.Token
+	if s.resolver != nil {
+		target, resolveErr := s.resolver(reqCtx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		baseURL = target.BaseURL
+		token = target.Token
+	}
+	if strings.TrimSpace(baseURL) == "" {
+		return nil, fmt.Errorf("mcp: Hub 地址未配置，请先在 maesgate-agent 本机设置绑定 Hub")
+	}
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -385,7 +422,7 @@ func (s *Server) doMCPCall(ctx context.Context, method, path string, body any, h
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(reqCtx, method, strings.TrimRight(s.client.BaseURL, "/")+path, reader)
+	req, err := http.NewRequestWithContext(reqCtx, method, strings.TrimRight(baseURL, "/")+path, reader)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: build request: %w", err)
 	}
@@ -393,8 +430,8 @@ func (s *Server) doMCPCall(ctx context.Context, method, path string, body any, h
 	if reader != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if withToken && s.client.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+s.client.Token)
+	if withToken && token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	for key, value := range headers {
 		if strings.TrimSpace(value) != "" {

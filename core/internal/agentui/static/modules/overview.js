@@ -105,8 +105,8 @@
       metaItems.push(dom.metaItem("可用模型", String(client.models_count || 0) + " 个"));
       metaItems.push(dom.metaItem("活跃任务", String(client.active_tasks || 0)));
     } else {
-      metaItems.push(dom.metaItem("节点 ID", client.node_id || "等待授权分配"));
-      metaItems.push(dom.metaItem("连接状态", client.connected ? "长连接运行中" : (client.online ? "在线" : "待授权")));
+      metaItems.push(dom.metaItem("节点 ID", client.node_id || (client.state === "unbound" ? "绑定 Hub 后分配" : "等待授权分配")));
+      metaItems.push(dom.metaItem("连接状态", client.connected ? "长连接运行中" : (client.state === "unbound" ? "已连本机 · 未绑定 Hub" : (client.online ? "在线" : "待授权"))));
     }
     if (client.last_seen_at) {
       metaItems.push(dom.metaItem("最近心跳", dom.timeText(client.last_seen_at)));

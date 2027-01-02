@@ -161,7 +161,7 @@ func cmdHub(ctx context.Context, e *env, args []string) error {
 	rest := args[1:]
 	switch sub {
 	case "add":
-		return cmdHubAdd(e, rest)
+		return cmdHubAdd(ctx, e, rest)
 	case "list":
 		return cmdHubList(e, rest)
 	case "use":
@@ -179,7 +179,7 @@ func cmdHub(ctx context.Context, e *env, args []string) error {
 	}
 }
 
-func cmdHubAdd(e *env, args []string) error {
+func cmdHubAdd(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("hub add")
 	name := fs.String("name", "", "Hub 别名")
 	pos, err := parseArgs(fs, args)
@@ -189,11 +189,15 @@ func cmdHubAdd(e *env, args []string) error {
 	if err := requirePositional(pos, 1, "maesgate-agent hub add <url> [--name <alias>]"); err != nil {
 		return err
 	}
+	normalizedURL, err := agentcli.ProbeHub(ctx, e.client, pos[0])
+	if err != nil {
+		return err
+	}
 	store, err := e.stateStore()
 	if err != nil {
 		return err
 	}
-	hub, err := store.AddHub(pos[0], strings.TrimSpace(*name))
+	hub, err := store.AddHub(normalizedURL, strings.TrimSpace(*name))
 	if err != nil {
 		return err
 	}
@@ -756,7 +760,7 @@ func (e *env) handleRunStageChecksFrame(ctx context.Context, target *hubTarget, 
 func cmdMCP(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("mcp")
 	agentID := fs.String("agent", "", "身份 ID（可选；推荐用 --host 与 --role 通用定位）")
-	hostFlag := fs.String("host", "", "宿主类型（antigravity / claude-code / dsh / codex）")
+	hostFlag := fs.String("host", "", "宿主类型（antigravity / claude-code / dsh / codex / opencode）")
 	roleFlag := fs.String("role", "", "角色（architect 或 executor）")
 	hubAlias := fs.String("hub", "", "Hub 别名（留空默认取当前已绑定的默认 Hub）")
 	if _, err := parseArgs(fs, args); err != nil {
@@ -766,7 +770,8 @@ func cmdMCP(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	resolvedAgentID := strings.TrimSpace(*agentID)
+	explicitAgentID := strings.TrimSpace(*agentID)
+	resolvedAgentID := explicitAgentID
 	var agent *agentcli.AgentIdentity
 	if resolvedAgentID != "" {
 		agent, err = store.GetAgent(resolvedAgentID)
@@ -805,19 +810,59 @@ func cmdMCP(ctx context.Context, e *env, args []string) error {
 		}
 		resolvedAgentID = agent.AgentID
 	}
-	// 无论是否已绑定 Hub，只要宿主拉起 MCP 就立即向本机 maesgate-agent 报到在线。
-	stopLocal := startMCPLocalRegistration(ctx, e.client, store, *agent)
-	defer stopLocal()
+	// 架构师侧没有独立执行器桥接进程，拉起 MCP 即代表本机在线并向 maesgate-agent 报到；
+	// 执行器侧由原生/桥接执行器上报在线与模型清单，避免 MCP 再多挂一条无模型的影子执行器。
+	if agent.Role == agentcli.RoleArchitect {
+		stopLocal := startMCPLocalRegistration(ctx, e.client, store, *agent)
+		defer stopLocal()
+	}
 
-	target, err := e.resolveTarget(strings.TrimSpace(*hubAlias), resolvedAgentID, true)
-	if err != nil {
-		return err
-	}
 	architectID := ""
-	if target.Agent.Role == agentcli.RoleArchitect {
-		architectID = target.Agent.AgentID
+	if agent.Role == agentcli.RoleArchitect {
+		architectID = agent.AgentID
 	}
-	server, err := mcp.NewWithArchitect(mcp.Role(target.Agent.Role), target.Hub.URL, target.Credential.Token, architectID, os.Stdin, os.Stdout)
+	trimmedHubAlias := strings.TrimSpace(*hubAlias)
+	resolver := func(context.Context) (mcp.Target, error) {
+		target, resolveErr := e.resolveTarget(trimmedHubAlias, resolvedAgentID, true)
+		if resolveErr != nil && explicitAgentID == "" && errors.Is(resolveErr, agentcli.ErrCredentialNotFound) {
+			// 通用 --host/--role 模式下，复用同宿主同角色已获 Hub 授权的凭证（如 opencode/dsh-web/codex 桥接节点）。
+			if hub, hubErr := e.resolveHub(trimmedHubAlias); hubErr == nil && hub != nil {
+				if agents, listErr := store.ListAgents(); listErr == nil {
+					for i := range agents {
+						cand := agents[i]
+						if !strings.EqualFold(cand.Host, agent.Host) || !strings.EqualFold(cand.Role, agent.Role) {
+							continue
+						}
+						cred, credErr := store.LoadCredential(hub.HubID, cand.AgentID)
+						if credErr == nil && cred != nil && strings.TrimSpace(cred.Token) != "" && cred.Role == agent.Role {
+							return mcp.Target{BaseURL: hub.URL, Token: cred.Token}, nil
+						}
+					}
+				}
+			}
+		}
+		if resolveErr != nil {
+			switch {
+			case errors.Is(resolveErr, agentcli.ErrNoDefaultHub):
+				return mcp.Target{}, fmt.Errorf("本机 maesgate-agent 尚未绑定 Hub，请先在 maesgate-agent 本机设置（http://127.0.0.1:7421）绑定 Hub 后重试（无需重启宿主）")
+			case errors.Is(resolveErr, agentcli.ErrCredentialNotFound):
+				return mcp.Target{}, fmt.Errorf("当前节点（%s / %s）尚未获得 Hub 授权，请前往 Hub 控制台「节点与授权」一键授权后重试（无需重启宿主）", agent.Host, agent.Role)
+			default:
+				return mcp.Target{}, resolveErr
+			}
+		}
+		return mcp.Target{BaseURL: target.Hub.URL, Token: target.Credential.Token}, nil
+	}
+
+	in := e.stdin
+	if in == nil {
+		in = os.Stdin
+	}
+	out := e.stdout
+	if out == nil {
+		out = os.Stdout
+	}
+	server, err := mcp.NewWithResolver(mcp.Role(agent.Role), architectID, resolver, in, out)
 	if err != nil {
 		return err
 	}
@@ -1000,16 +1045,12 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 			deployedPaths = append(deployedPaths, dst)
 		}
 	}
-	if manifest.Host == "codex" && role == agentcli.RoleExecutor {
-		if bridgeBinPath, err := installNodeBridgeLauncher(hostConfigDir, "codex-maesgate-bridge"); err == nil && bridgeBinPath != "" {
-			deployedPaths = append(deployedPaths, bridgeBinPath)
-			output["codex_bridge_bin"] = bridgeBinPath
-		}
-	}
-	if manifest.Host == "opencode" && role == agentcli.RoleExecutor {
-		if bridgeBinPath, err := installNodeBridgeLauncher(hostConfigDir, "opencode-maesgate-bridge"); err == nil && bridgeBinPath != "" {
-			deployedPaths = append(deployedPaths, bridgeBinPath)
-			output["opencode_bridge_bin"] = bridgeBinPath
+	if role == agentcli.RoleExecutor {
+		if script := bridgeScriptInDir(hostConfigDir, manifest.Host); script != "" {
+			if info, err := os.Stat(script); err == nil && !info.IsDir() {
+				_ = os.Chmod(script, 0o755)
+				output["bridge_command"] = fmt.Sprintf("maesgate-agent bridge up --host %s", manifest.Host)
+			}
 		}
 	}
 	if manifest.Host == "dsh" && role == agentcli.RoleExecutor {
@@ -1053,10 +1094,10 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 		if strings.TrimSpace(serverName) == "" {
 			serverName = "maesgate"
 		}
-		// On dual-role hosts (dsh / codex / opencode), isolate the architect MCP server name
-		// so installing architect never overwrites or conflicts with the executor setup.
-		if isDualRoleHost(manifest.Host) && role == agentcli.RoleArchitect && serverName == "maesgate" {
-			serverName = "maesgate-architect"
+		// On dual-role hosts (dsh / codex / opencode), keep "maesgate" unified for architect
+		// across all hosts, and isolate the executor MCP server as "maesgate-executor" so both coexist.
+		if isDualRoleHost(manifest.Host) && role == agentcli.RoleExecutor && serverName == "maesgate" {
+			serverName = "maesgate-executor"
 		}
 		mcpFormat := strings.ToLower(strings.TrimSpace(manifest.MCPConfig.Format))
 		if mcpFormat == "" {
@@ -1379,36 +1420,6 @@ func copySinglePluginFile(src, dst string, mode os.FileMode, forceExec bool) err
 		mode = 0o644
 	}
 	return os.WriteFile(dst, data, mode)
-}
-
-func installNodeBridgeLauncher(hostConfigDir, bridgeName string) (string, error) {
-	bridgeScript := filepath.Join(hostConfigDir, bridgeName, "bin", bridgeName+".mjs")
-	if _, err := os.Stat(bridgeScript); err != nil {
-		return "", nil
-	}
-	_ = os.Chmod(bridgeScript, 0o755)
-	targetBin, err := standardBinaryPath()
-	if err != nil {
-		return "", err
-	}
-	binDir := filepath.Dir(targetBin)
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		return "", err
-	}
-	if runtime.GOOS == "windows" {
-		cmdPath := filepath.Join(binDir, bridgeName+".cmd")
-		content := fmt.Sprintf("@echo off\r\nnode \"%s\" %%*\r\n", bridgeScript)
-		if err := os.WriteFile(cmdPath, []byte(content), 0o755); err != nil {
-			return "", err
-		}
-		return cmdPath, nil
-	}
-	linkPath := filepath.Join(binDir, bridgeName)
-	_ = os.Remove(linkPath)
-	if err := os.Symlink(bridgeScript, linkPath); err != nil {
-		return "", err
-	}
-	return linkPath, nil
 }
 
 func registerDSHBridgeInProfiles(bridgeDir string) ([]string, error) {

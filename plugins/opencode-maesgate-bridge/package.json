@@ -4,9 +4,17 @@
   "description": "Zero-dependency MaesGate ExecutorAdapter and HelperExecutor for OpenCode v2 HTTP/SSE server.",
   "type": "module",
   "main": "src/index.js",
+  "icon": "./icon.svg",
   "bin": {
     "opencode-maesgate-bridge": "./bin/opencode-maesgate-bridge.mjs"
   },
+  "files": [
+    "bin",
+    "src",
+    "opencode-plugin",
+    "icon.svg",
+    "icon.png"
+  ],
   "license": "MIT",
   "private": true,
   "engines": {

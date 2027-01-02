@@ -16,16 +16,13 @@ func setupWatchAgent(t *testing.T, role, hubURL, token string) (agentID string) 
 	setupIsolatedState(t)
 	agent := registerAgent(t, "antigravity", role, "")
 	agentID, _ = agent["agent_id"].(string)
-	if result := runCLI(t, "hub", "add", hubURL, "--name", "local"); result.code != 0 {
-		t.Fatalf("hub add failed: %s", result.stderr)
-	}
 	store, err := newEnv(nil, nil).stateStore()
 	if err != nil {
 		t.Fatalf("stateStore: %v", err)
 	}
-	hub, err := store.GetHub("local")
+	hub, err := store.AddHub(hubURL, "local")
 	if err != nil {
-		t.Fatalf("GetHub: %v", err)
+		t.Fatalf("AddHub: %v", err)
 	}
 	identity, err := store.GetAgent(agentID)
 	if err != nil {

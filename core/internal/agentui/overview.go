@@ -338,11 +338,32 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 			}
 		}
 
-		// Architect identities (e.g. Antigravity, Claude Code) are never listed in
-		// /api/v1/executors. When a Hub is bound and includeExecutors is true,
-		// refresh their live status via a short POST /api/v1/nodes/hello so:
+		// Architect identities (e.g. Antigravity, Claude Code, DSH architect) are never
+		// listed in /api/v1/executors. Before a Hub is bound, show them in online_clients
+		// with state="unbound" using the exact same local-first lifecycle as executors;
+		// once a Hub is bound, refresh their live status via POST /api/v1/nodes/hello so:
 		//   1) Unauthorized architects immediately appear in Hub Console for one-click approval;
 		//   2) Authorized architects immediately reflect Online=true.
+		if agent.Role == agentcli.RoleArchitect && defaultHubProfile == nil && !seenClientKeys[agent.AgentID] {
+			seenClientKeys[agent.AgentID] = true
+			view.Online = true
+			view.AuthStatus = "unbound"
+			onlineClients = append(onlineClients, onlineClientView{
+				ID:          agent.AgentID,
+				AgentID:     agent.AgentID,
+				DisplayName: hostDisplayName(agent.Host, ""),
+				Host:        agent.Host,
+				Role:        agent.Role,
+				Source:      "architect",
+				Hostname:    localHost,
+				IsLocalHost: true,
+				Online:      true,
+				Authorized:  false,
+				AuthStatus:  "unbound",
+				State:       "unbound",
+				MCPCommand:  "maesgate-agent mcp --host " + agent.Host + " --role " + agent.Role,
+			})
+		}
 		if includeExecutors && agent.Role == agentcli.RoleArchitect && defaultHubProfile != nil && !seenClientKeys[agent.AgentID] {
 			hubAuth := false
 			credPath := ""

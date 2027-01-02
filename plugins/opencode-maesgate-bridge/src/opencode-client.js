@@ -118,6 +118,7 @@ export function createOpenCodeClient(options = {}) {
     const childEnv = {
       ...env,
       OPENCODE_SERVER_PASSWORD: password,
+      MAESGATE_OPENCODE_MANAGED_CHILD: '1',
     };
     const proc = spawn(target.command, target.args, {
       stdio: ['ignore', 'pipe', 'pipe'],

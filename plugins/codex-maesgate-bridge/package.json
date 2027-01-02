@@ -4,9 +4,16 @@
   "description": "Zero-dependency MaesGate ExecutorAdapter for Codex app-server proxy/daemon.",
   "type": "module",
   "main": "src/index.js",
+  "icon": "./icon.svg",
   "bin": {
     "codex-maesgate-bridge": "./bin/codex-maesgate-bridge.mjs"
   },
+  "files": [
+    "bin",
+    "src",
+    "icon.svg",
+    "icon.png"
+  ],
   "license": "MIT",
   "private": true,
   "engines": {

@@ -494,13 +494,26 @@ func TestHubCRUDAndTestConnectionAPI(t *testing.T) {
 	}))
 	defer hub.Close()
 
-	// Add two Hubs.
+	// Second Hub is online when bound, then later goes offline to verify offline degradation after binding.
+	backupHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/health" {
+			_, _ = w.Write([]byte(`{"ok":true,"version":"3.0.0"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer backupHub.Close()
+
+	// Add two online Hubs.
 	if code, payload := apiCall(t, http.MethodPost, baseURL+"/api/v1/hubs", map[string]any{"url": hub.URL, "alias": "primary"}); code != http.StatusCreated {
 		t.Fatalf("add hub status = %d payload=%v", code, payload)
 	}
-	if code, payload := apiCall(t, http.MethodPost, baseURL+"/api/v1/hubs", map[string]any{"url": "http://127.0.0.1:65530", "alias": "backup"}); code != http.StatusCreated {
+	if code, payload := apiCall(t, http.MethodPost, baseURL+"/api/v1/hubs", map[string]any{"url": backupHub.URL, "alias": "backup"}); code != http.StatusCreated {
 		t.Fatalf("add second hub status = %d payload=%v", code, payload)
 	}
+	// Take backup offline AFTER binding (allowed by design).
+	backupHub.Close()
 	code, payload := apiCall(t, http.MethodGet, baseURL+"/api/v1/hubs", nil)
 	if code != http.StatusOK {
 		t.Fatalf("list hubs status = %d payload=%v", code, payload)
@@ -710,11 +723,12 @@ func TestOverviewAggregatesBridgeAgentsAndHubExecutors(t *testing.T) {
 		t.Fatalf("unexpected desktop executor: %#v", desktopExecutor)
 	}
 
-	// A Hub with an authorized local credential but an unreachable endpoint must degrade gracefully.
-	brokenURL := unusedLocalURL(t)
-	if code, payload := apiCall(t, http.MethodPost, baseURL+"/api/v1/hubs", map[string]any{"url": brokenURL, "alias": "backup"}); code != http.StatusCreated {
+	// A Hub that was online when bound and later becomes unreachable must degrade gracefully.
+	backupSrv := startFakeHub(t, &fakeHubState{token: "cli-backup-token"})
+	if code, payload := apiCall(t, http.MethodPost, baseURL+"/api/v1/hubs", map[string]any{"url": backupSrv.URL, "alias": "backup"}); code != http.StatusCreated {
 		t.Fatalf("add backup hub status = %d payload=%v", code, payload)
 	}
+	backupSrv.Close()
 	backupHub, err := store.GetHub("backup")
 	if err != nil {
 		t.Fatalf("GetHub backup: %v", err)
@@ -1323,11 +1337,25 @@ func TestArchitectAutoHelloMultiDSHOnlineClientsWorkspacesAndInstallGuide(t *tes
 	ts := httptest.NewServer(ui.Handler())
 	t.Cleanup(ts.Close)
 
+	// 0. Before any Hub is bound, registered local architects MUST appear in online_clients
+	// with state="unbound" — matching the exact same local-first behavior as executors.
+	code, preBindOv := apiCall(t, http.MethodGet, ts.URL+"/api/v1/overview", nil)
+	if code != http.StatusOK {
+		t.Fatalf("pre-bind overview = %d", code)
+	}
+	preClients, _ := preBindOv["online_clients"].([]any)
+	preArch := findObjectBy(t, preClients, "agent_id", arch.AgentID)
+	if preArch["role"] != "architect" || preArch["state"] != "unbound" || preArch["online"] != true || preArch["authorized"] != false {
+		t.Fatalf("expected unbound architect before Hub bind, got %+v", preArch)
+	}
+
 	var helloMu sync.Mutex
 	hellos := []string{}
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/health":
+			_, _ = w.Write([]byte(`{"ok":true,"version":"3.0.0"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/nodes/hello":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -1458,17 +1486,32 @@ func TestArchitectAutoHelloMultiDSHOnlineClientsWorkspacesAndInstallGuide(t *tes
 		}
 	}
 
-	// 5. Binding a bare host:port Hub URL (without http://) succeeds and auto-prefixes http://.
+	// 5. Binding an unreachable Hub must be rejected (HTTP 502) and NEVER persisted.
+	deadURL := unusedLocalURL(t)
+	if code, deadResp := apiCall(t, http.MethodPost, ts.URL+"/api/v1/hubs", map[string]any{
+		"url":   deadURL,
+		"alias": "dead-hub",
+	}); code != http.StatusBadGateway {
+		t.Fatalf("POST /api/v1/hubs unreachable = %d %v, want 502", code, deadResp)
+	}
+	if _, err := store.GetHub("dead-hub"); err == nil {
+		t.Fatalf("unreachable hub dead-hub must not be persisted")
+	}
+
+	// 6. Binding a bare host:port Hub URL (without http://) succeeds when online and auto-prefixes http://.
+	bareHubSrv := startFakeHub(t, &fakeHubState{token: "bare-tok"})
+	defer bareHubSrv.Close()
+	bareAddr := strings.TrimPrefix(bareHubSrv.URL, "http://")
 	code, bareResp := apiCall(t, http.MethodPost, ts.URL+"/api/v1/hubs", map[string]any{
-		"url":   "192.168.12.187:7420",
+		"url":   bareAddr,
 		"alias": "lan-bare",
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("POST /api/v1/hubs bare host:port = %d %v", code, bareResp)
 	}
 	bareHub, _ := bareResp["hub"].(map[string]any)
-	if bareHub["url"] != "http://192.168.12.187:7420" {
-		t.Fatalf("bare hub url = %v, want http://192.168.12.187:7420", bareHub["url"])
+	if bareHub["url"] != bareHubSrv.URL {
+		t.Fatalf("bare hub url = %v, want %s", bareHub["url"], bareHubSrv.URL)
 	}
 }
 
@@ -1901,5 +1944,94 @@ func TestRepeatedOverviewRefreshNeverDuplicatesHubNodeID(t *testing.T) {
 	rawGuide, _ := json.Marshal(guide)
 	if strings.Contains(string(rawGuide), arch.AgentID) {
 		t.Fatalf("install-guide must use generic --host/--role commands, not machine-specific agent_id %q", arch.AgentID)
+	}
+}
+
+func TestUIEventsSSEBroadcastsLiveStateChanges(t *testing.T) {
+	store, err := agentcli.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	ui, err := agentui.New(store)
+	if err != nil {
+		t.Fatalf("agentui.New: %v", err)
+	}
+	t.Cleanup(ui.Close)
+	ts := httptest.NewServer(ui.Handler())
+	t.Cleanup(ts.Close)
+
+	sseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatalf("new events req: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/events: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/events status = %d, want 200", resp.StatusCode)
+	}
+
+	gotReady := make(chan bool, 1)
+	gotChanged := make(chan string, 1)
+	go func() {
+		reader := bufio.NewReader(resp.Body)
+		eventName := ""
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "event:") {
+				eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			} else if strings.HasPrefix(line, "data:") {
+				data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				if eventName == "ready" {
+					select {
+					case gotReady <- true:
+					default:
+					}
+				} else if eventName == "state_changed" {
+					select {
+					case gotChanged <- data:
+					default:
+					}
+					return
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-gotReady:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SSE ready event")
+	}
+
+	// Register a local client -> UI SSE stream must immediately push state_changed.
+	regBody := strings.NewReader(`{"client_id":"opencode","host":"opencode","role":"executor"}`)
+	regReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/local/v1/clients/register", regBody)
+	regReq.Header.Set("Content-Type", "application/json")
+	regReq.Header.Set("X-Maesgate-Local-Secret", ui.LocalSecret())
+	regResp, err := http.DefaultClient.Do(regReq)
+	if err != nil {
+		t.Fatalf("register local client: %v", err)
+	}
+	_ = regResp.Body.Close()
+	if regResp.StatusCode != http.StatusOK {
+		t.Fatalf("register local client status = %d, want 200", regResp.StatusCode)
+	}
+
+	select {
+	case data := <-gotChanged:
+		if !strings.Contains(data, "client_registered") {
+			t.Fatalf("expected client_registered in SSE state_changed, got %q", data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SSE state_changed event")
 	}
 }

@@ -332,13 +332,17 @@ maesgate-agent hub test <alias> --agent <agent-id>
             ([ordered]@{ config_path = '~/.gemini/settings.json'; format = 'json'; server_name = 'maesgate'; entry = [ordered]@{ command = 'maesgate-agent' } }) `
             @('plugins/antigravity')
         New-PluginStage 'dsh' 'executor' `
-            @([ordered]@{ source = 'dsh-kit/skills/maesgate'; target = '~/.dsh/skills/maesgate' }, [ordered]@{ source = 'plugins/dsh-maesgate-bridge'; target = 'dsh-maesgate-bridge' }) `
+            @([ordered]@{ source = 'dsh-kit/skills/maesgate'; target = '~/.dsh/skills/maesgate-executor'; role = 'executor' }, [ordered]@{ source = 'plugins/dsh-maesgate-bridge'; target = 'dsh-maesgate-bridge'; role = 'executor' }, [ordered]@{ source = 'architect-kit/core'; target = '~/.dsh/skills/maesgate'; role = 'architect' }) `
             ([ordered]@{ config_path = '~/.dsh/maesgate/mcp.json'; format = 'json'; server_name = 'maesgate'; entry = [ordered]@{ command = 'maesgate-agent' } }) `
-            @('plugins/dsh-maesgate-bridge', 'dsh-kit/skills/maesgate')
+            @('plugins/dsh-maesgate-bridge', 'dsh-kit/skills/maesgate', 'architect-kit/core')
         New-PluginStage 'codex' 'executor' `
-            @([ordered]@{ source = 'executor-kit/skills/maesgate'; target = '~/.codex/skills/maesgate-executor' }, [ordered]@{ source = 'plugins/codex-maesgate-bridge'; target = 'codex-maesgate-bridge' }, [ordered]@{ source = 'packages/maesgate-executor-sdk'; target = '~/.codex/packages/maesgate-executor-sdk' }) `
+            @([ordered]@{ source = 'executor-kit/skills/maesgate'; target = '~/.codex/skills/maesgate-executor'; role = 'executor' }, [ordered]@{ source = 'plugins/codex-maesgate-bridge'; target = 'codex-maesgate-bridge'; role = 'executor' }, [ordered]@{ source = 'packages/maesgate-executor-sdk'; target = '~/.codex/packages/maesgate-executor-sdk'; role = 'executor' }, [ordered]@{ source = 'architect-kit/core'; target = '~/.codex/skills/maesgate'; role = 'architect' }) `
             ([ordered]@{ config_path = '~/.codex/config.toml'; format = 'toml'; server_name = 'maesgate'; entry = [ordered]@{ command = 'maesgate-agent' } }) `
-            @('plugins/codex-maesgate-bridge', 'executor-kit/skills/maesgate', 'packages/maesgate-executor-sdk')
+            @('plugins/codex-maesgate-bridge', 'executor-kit/skills/maesgate', 'packages/maesgate-executor-sdk', 'architect-kit/core')
+        New-PluginStage 'opencode' 'executor' `
+            @([ordered]@{ source = 'executor-kit/skills/maesgate'; target = '~/.config/opencode/skills/maesgate-executor'; role = 'executor' }, [ordered]@{ source = 'plugins/opencode-maesgate-bridge'; target = 'opencode-maesgate-bridge'; role = 'executor' }, [ordered]@{ source = 'plugins/opencode-maesgate-bridge/opencode-plugin/opencode-maesgate-bridge.ts'; target = '~/.config/opencode/plugins/opencode-maesgate-bridge.ts'; role = 'executor' }, [ordered]@{ source = 'packages/maesgate-executor-sdk'; target = '~/.opencode/packages/maesgate-executor-sdk'; role = 'executor' }, [ordered]@{ source = 'architect-kit/core'; target = '~/.config/opencode/skills/maesgate'; role = 'architect' }) `
+            ([ordered]@{ config_path = '~/.config/opencode/opencode.json'; format = 'opencode-json'; server_name = 'maesgate'; entry = [ordered]@{ command = 'maesgate-agent' } }) `
+            @('plugins/opencode-maesgate-bridge', 'executor-kit/skills/maesgate', 'packages/maesgate-executor-sdk', 'architect-kit/core')
         New-PluginStage 'claude-code' 'architect' `
             @([ordered]@{ source = 'architect-kit/core'; target = '~/.claude/skills/maesgate' }) `
             ([ordered]@{ config_path = '~/.claude.json'; format = 'json'; server_name = 'maesgate'; entry = [ordered]@{ command = 'maesgate-agent' } }) `

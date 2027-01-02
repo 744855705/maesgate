@@ -1,6 +1,6 @@
 ---
-name: maesgate
-description: MaesGate 2.0 DSH Executor skill (pure HTTP API + Managed Git + maesgate-agent). Guides DeepSeek Harness executor sessions through claiming tasks, read-only planning, isolated .worktrees/<gid>/<tid> execution, Managed Git push, and API-based verification under the four-level Group → Stage → Wave → Task model.
+name: maesgate-executor
+description: MaesGate DSH Executor skill (pure HTTP API + Managed Git + maesgate-agent). Guides DeepSeek Harness executor sessions through claiming tasks, read-only planning, isolated .worktrees/<gid>/<tid> execution, Managed Git push, and API-based verification under the four-level Group → Stage → Wave → Task model.
 ---
 
 # MaesGate 2.0 — DeepSeek Harness Executor Skill

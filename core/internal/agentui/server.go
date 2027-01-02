@@ -53,6 +53,9 @@ type Server struct {
 	archWaiters    map[string]context.CancelFunc
 	archWaitHubID  string
 	archWaitWG     sync.WaitGroup
+	uiEventsMu     sync.Mutex
+	uiEventSubs    map[chan string]struct{}
+	uiEventsClosed bool
 }
 
 // New builds a settings & local gateway server over an existing agentcli state store.
@@ -73,6 +76,7 @@ func New(store *agentcli.Store) (*Server, error) {
 		connections:  make(map[string]*connectionState),
 		localClients: make(map[string]*localClient),
 		archWaiters:  make(map[string]context.CancelFunc),
+		uiEventSubs:  make(map[chan string]struct{}),
 	}
 	s.registerRoutes()
 	s.registerLocalGatewayRoutes()
@@ -145,6 +149,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /static/{path...}", s.handleStaticAsset)
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/v1/events", s.handleUIEvents)
 	s.mux.HandleFunc("GET /api/v1/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /api/v1/hosts", s.handleHosts)
 	s.mux.HandleFunc("GET /api/v1/themes", s.handleThemesList)
@@ -272,7 +277,16 @@ func (s *Server) handleAddHub(w http.ResponseWriter, r *http.Request) {
 	if alias == "" {
 		alias = strings.TrimSpace(body.Name)
 	}
-	hub, err := s.store.AddHub(body.URL, alias)
+	normalizedURL, err := agentcli.ProbeHub(r.Context(), s.client, body.URL)
+	if err != nil {
+		if errors.Is(err, agentcli.ErrHubUnreachable) {
+			writeError(w, http.StatusBadGateway, "hub_unreachable", err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, "add_hub_failed", err.Error())
+		return
+	}
+	hub, err := s.store.AddHub(normalizedURL, alias)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "add_hub_failed", err.Error())
 		return
@@ -1017,6 +1031,9 @@ func (s *Server) saveNodeToken(hub *agentcli.HubProfile, agent *agentcli.AgentId
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	_, err := s.store.SaveCredential(credential)
+	if err == nil {
+		s.notifyUIStateChanged("credential_saved")
+	}
 	return err
 }
 

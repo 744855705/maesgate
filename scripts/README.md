@@ -193,16 +193,18 @@ codex-maesgate-bridge down               # 停止后台守护进程
 codex-maesgate-bridge --help             # 查看全部参数（--executor-id / --sandbox / --app-cmd 等）
 ```
 
-### 双身份 Skill 挂载路径（零冲突）
+### 双身份 Skill 挂载路径（语义统一、零冲突）
 
 | 身份 | 客户端 | 挂载位置（Linux / macOS / Windows） |
 |---|---|---|
-| 架构师 | Antigravity | `~/.gemini/config/plugins/plan-and-verify` |
-| 架构师 | Claude Code | `~/.claude/skills/maesgate` |
-| 架构师 | Codex | `~/.codex/skills/maesgate` |
-| 架构师 | DSH | `~/.dsh/skills/maesgate-architect` |
-| 执行器 | DSH | `~/.dsh/skills/maesgate` |
-| 执行器 | Codex | `~/.codex/skills/maesgate-executor` |
+| 架构师（`/maesgate`） | Antigravity | `~/.gemini/config/plugins/maesgate/skills/maesgate` |
+| 架构师（`/maesgate`） | Claude Code | `~/.claude/skills/maesgate` |
+| 架构师（`/maesgate`） | DSH | `~/.dsh/skills/maesgate` |
+| 架构师（`/maesgate`） | Codex | `~/.codex/skills/maesgate` |
+| 架构师（`/maesgate`） | OpenCode | `~/.config/opencode/skills/maesgate` |
+| 执行器（`/maesgate-executor`） | DSH | `~/.dsh/skills/maesgate-executor` |
+| 执行器（`/maesgate-executor`） | Codex | `~/.codex/skills/maesgate-executor` |
+| 执行器（`/maesgate-executor`） | OpenCode | `~/.config/opencode/skills/maesgate-executor` |
 
 ---
 

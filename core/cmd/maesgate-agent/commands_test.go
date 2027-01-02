@@ -131,12 +131,21 @@ func TestRegisterAgentsAndHubLifecycle(t *testing.T) {
 		t.Fatalf("agents = %#v, want 2 identities", agentsPayload["agents"])
 	}
 
-	// Hub add / list / use / remove closed loop.
-	if result := runCLI(t, "hub", "add", "http://127.0.0.1:7420", "--name", "local"); result.code != 0 {
+	// Hub add / list / use / remove closed loop (both Hubs must be online at bind time).
+	localHub := newFakeHub(t)
+	cloudHub := newFakeHub(t)
+	if result := runCLI(t, "hub", "add", localHub.server.URL, "--name", "local"); result.code != 0 {
 		t.Fatalf("hub add local failed: %s", result.stderr)
 	}
-	if result := runCLI(t, "hub", "add", "https://hub.example.test", "--name", "cloud"); result.code != 0 {
+	if result := runCLI(t, "hub", "add", cloudHub.server.URL, "--name", "cloud"); result.code != 0 {
 		t.Fatalf("hub add cloud failed: %s", result.stderr)
+	}
+	// Attempting to bind an unreachable Hub must be refused and never persisted.
+	deadHub := newFakeHub(t)
+	deadURL := deadHub.server.URL
+	deadHub.server.Close()
+	if result := runCLI(t, "hub", "add", deadURL, "--name", "offline"); result.code == 0 {
+		t.Fatalf("hub add unreachable hub should fail, stdout=%s", result.stdout)
 	}
 	listResult := runCLI(t, "hub", "list")
 	if listResult.code != 0 {
@@ -581,7 +590,7 @@ func TestInstallPluginAndUninstallHost(t *testing.T) {
 		t.Fatalf("parse mcp.json: %v", err)
 	}
 	servers, _ := mcpDoc["mcpServers"].(map[string]any)
-	entry, _ := servers["maesgate"].(map[string]any)
+	entry, _ := servers["maesgate-executor"].(map[string]any)
 	if entry["command"] != targetBinary {
 		t.Fatalf("mcp entry must point at installed binary %q: %v", targetBinary, entry)
 	}
@@ -673,10 +682,10 @@ func TestDualRoleInstallOnDSHDoesNotConflict(t *testing.T) {
 		t.Fatalf("parse mcp.json: %v", err)
 	}
 	servers, _ := mcpDoc["mcpServers"].(map[string]any)
-	execEntry, _ := servers["maesgate"].(map[string]any)
-	archEntry, _ := servers["maesgate-architect"].(map[string]any)
+	execEntry, _ := servers["maesgate-executor"].(map[string]any)
+	archEntry, _ := servers["maesgate"].(map[string]any)
 	if execEntry == nil || archEntry == nil {
-		t.Fatalf("expected BOTH maesgate (executor) and maesgate-architect MCP entries, got %+v", servers)
+		t.Fatalf("expected BOTH maesgate-executor and maesgate (architect) MCP entries, got %+v", servers)
 	}
 	execArgs, _ := execEntry["args"].([]any)
 	archArgs, _ := archEntry["args"].([]any)
@@ -704,8 +713,8 @@ func TestDualRoleInstallOnDSHDoesNotConflict(t *testing.T) {
 	var mcpAfter map[string]any
 	_ = json.Unmarshal(rawMCPAfter, &mcpAfter)
 	serversAfter, _ := mcpAfter["mcpServers"].(map[string]any)
-	if serversAfter["maesgate"] == nil || serversAfter["maesgate-architect"] != nil {
-		t.Fatalf("after uninstalling architect, only maesgate (executor) should remain: %+v", serversAfter)
+	if serversAfter["maesgate-executor"] == nil || serversAfter["maesgate"] != nil {
+		t.Fatalf("after uninstalling architect, only maesgate-executor should remain: %+v", serversAfter)
 	}
 }
 
@@ -742,7 +751,7 @@ func TestDualRoleInstallOnOpenCodeUsesNativeMCPFormatAndPreservesExisting(t *tes
   "default_role": "executor",
   "files": [
     {"source": "exec.md", "target": "~/.config/opencode/skills/maesgate-executor/SKILL.md", "role": "executor"},
-    {"source": "arch.md", "target": "~/.config/opencode/skills/maesgate-architect/SKILL.md", "role": "architect"}
+    {"source": "arch.md", "target": "~/.config/opencode/skills/maesgate/SKILL.md", "role": "architect"}
   ],
   "mcp_config": {"config_path": "~/.config/opencode/opencode.json", "format": "opencode-json", "server_name": "maesgate", "entry": {"command": "maesgate-agent"}}
 }`
@@ -766,10 +775,10 @@ func TestDualRoleInstallOnOpenCodeUsesNativeMCPFormatAndPreservesExisting(t *tes
 		t.Fatalf("parse opencode.json: %v", err)
 	}
 	mcpMap, _ := doc["mcp"].(map[string]any)
-	if mcpMap["agentmemory"] == nil || mcpMap["maesgate"] == nil || mcpMap["maesgate-architect"] == nil {
-		t.Fatalf("expected agentmemory + maesgate + maesgate-architect in opencode.json, got %+v", mcpMap)
+	if mcpMap["agentmemory"] == nil || mcpMap["maesgate-executor"] == nil || mcpMap["maesgate"] == nil {
+		t.Fatalf("expected agentmemory + maesgate-executor + maesgate (architect) in opencode.json, got %+v", mcpMap)
 	}
-	execEntry, _ := mcpMap["maesgate"].(map[string]any)
+	execEntry, _ := mcpMap["maesgate-executor"].(map[string]any)
 	if execEntry["type"] != "local" || execEntry["enabled"] != true {
 		t.Fatalf("unexpected opencode executor mcp entry: %+v", execEntry)
 	}
@@ -778,7 +787,7 @@ func TestDualRoleInstallOnOpenCodeUsesNativeMCPFormatAndPreservesExisting(t *tes
 		t.Fatalf("unexpected opencode executor mcp command array: %+v", cmdSlice)
 	}
 
-	// Uninstall architect only -> agentmemory + maesgate (executor) must stay untouched.
+	// Uninstall architect only -> agentmemory + maesgate-executor must stay untouched.
 	if res := runCLI(t, "uninstall", "--host", "opencode", "--role", "architect"); res.code != 0 {
 		t.Fatalf("uninstall opencode architect failed: %s", res.stderr)
 	}
@@ -786,8 +795,8 @@ func TestDualRoleInstallOnOpenCodeUsesNativeMCPFormatAndPreservesExisting(t *tes
 	var docAfter map[string]any
 	_ = json.Unmarshal(rawAfter, &docAfter)
 	mcpAfter, _ := docAfter["mcp"].(map[string]any)
-	if mcpAfter["agentmemory"] == nil || mcpAfter["maesgate"] == nil || mcpAfter["maesgate-architect"] != nil {
-		t.Fatalf("after uninstalling architect, agentmemory and maesgate must remain: %+v", mcpAfter)
+	if mcpAfter["agentmemory"] == nil || mcpAfter["maesgate-executor"] == nil || mcpAfter["maesgate"] != nil {
+		t.Fatalf("after uninstalling architect, agentmemory and maesgate-executor must remain: %+v", mcpAfter)
 	}
 }
 
@@ -858,5 +867,71 @@ func TestSourceHasNoLegacyBinaryName(t *testing.T) {
 		if strings.Contains(string(raw), forbidden) {
 			t.Fatalf("%s must not mention the legacy binary name", name)
 		}
+	}
+}
+
+func TestMCPStaysAliveWithoutHubAndReusesHostBridgeCredential(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("MAESGATE_AGENT_STATE_DIR", stateDir)
+
+	var seenAuth string
+	hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tasks":[]}`))
+	}))
+	defer hubSrv.Close()
+
+	// 1. Before any Hub is configured, `maesgate-agent mcp --host opencode --role executor`
+	// must NOT exit 1; initialize succeeds and tools/call returns an actionable isError payload.
+	var in1 bytes.Buffer
+	in1.WriteString(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n")
+	in1.WriteString(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_tasks","arguments":{}}}` + "\n")
+	var out1, err1 bytes.Buffer
+	e1 := newEnv(&out1, &err1)
+	e1.stdin = &in1
+	if code := runWithEnv(context.Background(), e1, []string{"mcp", "--host", "opencode", "--role", "executor"}); code != 0 {
+		t.Fatalf("mcp without Hub exited %d, stderr=%s", code, err1.String())
+	}
+	if !strings.Contains(out1.String(), "尚未绑定 Hub") {
+		t.Fatalf("expected unbound Hub hint in MCP tool error, got: %s", out1.String())
+	}
+
+	// 2. Bind Hub and authorize the bridge agent_id ("opencode") under the same host+role.
+	store, err := agentcli.NewStore(stateDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	hub, err := store.AddHub(hubSrv.URL, "local")
+	if err != nil {
+		t.Fatalf("AddHub: %v", err)
+	}
+	bridgeAgent, err := store.RegisterAgent(agentcli.AgentIdentity{
+		AgentID: "opencode",
+		Host:    "opencode",
+		Role:    agentcli.RoleExecutor,
+	})
+	if err != nil {
+		t.Fatalf("RegisterAgent: %v", err)
+	}
+	if _, err := store.SaveCredential(&agentcli.NodeCredential{
+		HubID:   hub.HubID,
+		AgentID: bridgeAgent.AgentID,
+		Role:    agentcli.RoleExecutor,
+		Token:   "mgn_opencode_bridge_token",
+	}); err != nil {
+		t.Fatalf("SaveCredential: %v", err)
+	}
+
+	var in2 bytes.Buffer
+	in2.WriteString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_tasks","arguments":{}}}` + "\n")
+	var out2, err2 bytes.Buffer
+	e2 := newEnv(&out2, &err2)
+	e2.stdin = &in2
+	if code := runWithEnv(context.Background(), e2, []string{"mcp", "--host", "opencode", "--role", "executor"}); code != 0 {
+		t.Fatalf("mcp with authorized bridge credential exited %d, stderr=%s", code, err2.String())
+	}
+	if seenAuth != "Bearer mgn_opencode_bridge_token" {
+		t.Fatalf("expected MCP to reuse authorized opencode bridge token, got %q (out=%s)", seenAuth, out2.String())
 	}
 }

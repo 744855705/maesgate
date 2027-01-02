@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -150,5 +153,62 @@ func TestUnknownToolReportsError(t *testing.T) {
 		if response["error"] == nil {
 			t.Fatalf("expected a JSON-RPC error, got %v", response)
 		}
+	}
+}
+
+// TestDynamicTargetResolverStaysAliveAndHotActivates 验证 MCP 在未绑定 Hub 时不崩溃，绑定后免重启热生效。
+func TestDynamicTargetResolverStaysAliveAndHotActivates(t *testing.T) {
+	var seenAuth string
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tasks":[]}`))
+	}))
+	defer hub.Close()
+
+	calls := 0
+	resolver := func(context.Context) (Target, error) {
+		calls++
+		if calls == 1 {
+			return Target{}, errors.New("hub not bound yet")
+		}
+		return Target{BaseURL: hub.URL, Token: "live-token-123"}, nil
+	}
+
+	var input bytes.Buffer
+	for _, req := range []map[string]any{
+		{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}},
+		{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "list_tasks", "arguments": map[string]any{}}},
+		{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "list_tasks", "arguments": map[string]any{}}},
+	} {
+		raw, _ := json.Marshal(req)
+		input.Write(raw)
+		input.WriteString("\n")
+	}
+	var output bytes.Buffer
+	server, err := NewWithResolver(RoleExecutor, "", resolver, &input, &output)
+	if err != nil {
+		t.Fatalf("NewWithResolver: %v", err)
+	}
+	if err := server.Serve(context.Background()); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 responses, got %d: %s", len(lines), output.String())
+	}
+	var second, third map[string]any
+	_ = json.Unmarshal([]byte(lines[1]), &second)
+	_ = json.Unmarshal([]byte(lines[2]), &third)
+	secondRes, _ := second["result"].(map[string]any)
+	if isErr, _ := secondRes["isError"].(bool); !isErr {
+		t.Fatalf("expected first tool call while unbound to return isError=true, got %+v", second)
+	}
+	thirdRes, _ := third["result"].(map[string]any)
+	if isErr, _ := thirdRes["isError"].(bool); isErr {
+		t.Fatalf("expected second tool call after binding to succeed, got %+v", third)
+	}
+	if seenAuth != "Bearer live-token-123" {
+		t.Fatalf("expected resolved bearer token on Hub call, got %q", seenAuth)
 	}
 }

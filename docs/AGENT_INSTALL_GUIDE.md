@@ -89,7 +89,7 @@ cd /tmp/maesgate-dsh
 
 安装器自动完成：
 - 安装/更新 `~/.local/bin/maesgate-agent`；
-- 部署 Skill 至 `~/.dsh/skills/maesgate`、桥接插件至 `~/.dsh/maesgate/dsh-maesgate-bridge`；
+- 部署执行器 Skill 至 `~/.dsh/skills/maesgate-executor`（架构师角色部署统一架构师 Skill 至 `~/.dsh/skills/maesgate`，`/maesgate` 全端语义一致）、桥接插件至 `~/.dsh/maesgate/dsh-maesgate-bridge`；
 - 自动向 `~/.dsh/profiles/web/package.json` 与 `~/.dsh/profiles/desktop/package.json` 写入 `dsh-maesgate-bridge` 依赖与 bundle；
 - **离线自动创建** `~/.dsh/profiles/<profile>/node_modules/dsh-maesgate-bridge` 本地软链（无需 `pnpm` 联网）；
 - 写入 `~/.dsh/maesgate/mcp.json` 并注册 `dsh` 执行器身份。
@@ -107,8 +107,8 @@ cd /tmp/maesgate-codex
 - 安装/更新 `~/.local/bin/maesgate-agent`；
 - 部署 Skill 至 `~/.codex/skills/maesgate-executor`；
 - 部署桥接至 `~/.codex/maesgate/codex-maesgate-bridge`，同时部署运行时依赖至 `~/.codex/packages/maesgate-executor-sdk`；
-- 自动建立 `~/.local/bin/codex-maesgate-bridge` 可执行软链；
-- 安全合并 `~/.codex/config.toml` 中的 `[mcp_servers.maesgate]`；
+- 统一通过 `maesgate-agent bridge up --host codex`（及 `status` / `down`）管理执行器启停，不再在 `~/.local/bin/` 额外维护独立软链；
+- 安全合并 `~/.codex/config.toml` 中的 `[mcp_servers.maesgate-executor]`（架构师角色为 `[mcp_servers.maesgate]`，Skill 统一为 `~/.codex/skills/maesgate`）；
 - 注册 `codex` 执行器身份。
 
 ### 3.4 Claude Code（架构师）
@@ -137,10 +137,10 @@ cd /tmp/maesgate-opencode
 
 安装器自动完成：
 - 安装/更新 `~/.local/bin/maesgate-agent`；
-- 执行器角色部署 Skill 至 `~/.config/opencode/skills/maesgate-executor`、桥接至 `~/.opencode/maesgate/opencode-maesgate-bridge`、SDK 至 `~/.opencode/packages/maesgate-executor-sdk`，并建立 `~/.local/bin/opencode-maesgate-bridge` 可执行软链；
-- 架构师角色部署 Skill 至 `~/.config/opencode/skills/maesgate-architect`；
-- 安全合并 `~/.config/opencode/opencode.json` 中的 `mcp.maesgate` / `mcp.maesgate-architect`（不覆盖已有 MCP 项）；
-- 执行器启动命令：`opencode-maesgate-bridge up`（默认自动连向本机 `maesgate-agent`）。
+- 执行器角色部署原生自动启动插件至 `~/.config/opencode/plugins/opencode-maesgate-bridge.ts`、Skill 至 `~/.config/opencode/skills/maesgate-executor`、桥接至 `~/.opencode/maesgate/opencode-maesgate-bridge`、SDK 至 `~/.opencode/packages/maesgate-executor-sdk`；
+- 架构师角色部署统一架构师 Skill 至 `~/.config/opencode/skills/maesgate`（`/maesgate`）；
+- 安全合并 `~/.config/opencode/opencode.json` 中的 `mcp.maesgate`（架构师）/ `mcp.maesgate-executor`（执行器），不覆盖已有 MCP 项；
+- 打开 OpenCode（Desktop 或 CLI）时原生插件会自动向本机 `maesgate-agent` 报到在线；无界面服务器场景也可使用统一命令 `maesgate-agent bridge up --host opencode` 手动拉起。
 
 ---
 
@@ -176,8 +176,9 @@ maesgate status
 maesgate-agent --version
 maesgate-agent status
 
-# 3. 若安装了 Codex 执行器，验证桥接零手工补链即可运行
-~/.local/bin/codex-maesgate-bridge --help
+# 3. 若安装了 Codex / OpenCode 等桥接执行器，验证统一桥接入口可识别
+maesgate-agent bridge list
+maesgate-agent bridge status --host codex --dry-run
 
 # 4. 若安装了 DSH 执行器，验证 profile 本地软链就位
 ls -la ~/.dsh/profiles/*/node_modules/dsh-maesgate-bridge

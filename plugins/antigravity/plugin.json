@@ -1,5 +1,7 @@
 {
   "name": "maesgate",
+  "displayName": "MaesGate",
+  "logo": "assets/logo.svg",
   "version": "3.0.0",
   "description": "Single-entry /maesgate Architect orchestrator for MaesGate v3.0.0: pure multi-node HTTP API + Managed Git + maesgate-agent, 4-layer Group/Stage/Wave/Task orchestration, and dual-gate verification.",
   "author": "744855705",

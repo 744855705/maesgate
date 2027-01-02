@@ -215,6 +215,7 @@ func (s *Server) handleLocalClientRegister(w http.ResponseWriter, r *http.Reques
 	s.localMu.Unlock()
 
 	s.syncLocalClientToActiveHub(clientID)
+	s.notifyUIStateChanged("client_registered")
 	if needPushModels {
 		if defHub, err := s.store.DefaultHub(); err == nil && defHub != nil {
 			activeHub = defHub
@@ -311,6 +312,7 @@ func (s *Server) removeLocalClient(clientID string) {
 	if !ok {
 		return
 	}
+	s.notifyUIStateChanged("client_unregistered")
 	if c.bridgeCancel != nil {
 		c.bridgeCancel()
 	}
@@ -564,6 +566,7 @@ func (s *Server) resyncAllLocalClients() {
 		s.resyncLocalClient(id)
 	}
 	s.syncRegisteredArchitectWaiters()
+	s.notifyUIStateChanged("hub_resync")
 }
 
 // syncRegisteredArchitectWaiters ensures every registered unauthorized architect
@@ -663,6 +666,7 @@ func (s *Server) runRegisteredArchitectApprovalLoop(ctx context.Context, hub *ag
 				confirmCtx, cancelConfirm := context.WithTimeout(ctx, 5*time.Second)
 				_, _, _ = s.doHubJSONWithStatus(confirmCtx, hub, strings.TrimSpace(token), http.MethodPost, "/api/v1/nodes/"+url.PathEscape(nodeID)+"/confirm", map[string]any{})
 				cancelConfirm()
+				s.notifyUIStateChanged("architect_authorized")
 				return
 			}
 		}
@@ -879,6 +883,9 @@ func (s *Server) saveClientNodeToken(hub *agentcli.HubProfile, snap localClientS
 		Token:   strings.TrimSpace(token),
 		NodeID:  strings.TrimSpace(nodeID),
 	})
+	if err == nil {
+		s.notifyUIStateChanged("client_authorized")
+	}
 	return err
 }
 

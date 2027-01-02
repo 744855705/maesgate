@@ -226,8 +226,9 @@ func (s *Server) shutdownConnections() {
 	s.connWG.Wait()
 }
 
-// Close cancels every active connection, architect approval waiter, and local client hub bridge cleanly.
+// Close cancels every active connection, architect approval waiter, UI event stream, and local client hub bridge cleanly.
 func (s *Server) Close() {
+	s.closeUIEvents()
 	s.stopAllArchitectWaiters()
 	s.shutdownConnections()
 	s.shutdownLocalClients()

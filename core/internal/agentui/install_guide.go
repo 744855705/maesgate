@@ -129,7 +129,7 @@ func (s *Server) handleInstallGuide(w http.ResponseWriter, r *http.Request) {
 				"mkdir -p /tmp/maesgate-dsh && tar -xzf maesgate-plugin-dsh-*.tar.gz -C /tmp/maesgate-dsh --strip-components=1",
 				"# 作为执行器安装（自动部署桥接插件与本地软链）：",
 				"cd /tmp/maesgate-dsh && ./maesgate-agent install --plugin . --role executor",
-				"# 作为架构师安装（独立 Skill 与 maesgate-architect MCP，不影响执行器）：",
+				"# 作为架构师安装（统一 /maesgate Skill 与 maesgate MCP，不影响执行器）：",
 				"cd /tmp/maesgate-dsh && ./maesgate-agent install --plugin . --role architect",
 				"maesgate-agent up",
 			},
@@ -138,11 +138,11 @@ func (s *Server) handleInstallGuide(w http.ResponseWriter, r *http.Request) {
 				"mcpServers": map[string]any{
 					"maesgate": map[string]any{
 						"command": "maesgate-agent",
-						"args":    []string{"mcp", "--host", "dsh", "--role", "executor"},
-					},
-					"maesgate-architect": map[string]any{
-						"command": "maesgate-agent",
 						"args":    []string{"mcp", "--host", "dsh", "--role", "architect"},
+					},
+					"maesgate-executor": map[string]any{
+						"command": "maesgate-agent",
+						"args":    []string{"mcp", "--host", "dsh", "--role", "executor"},
 					},
 				},
 			},
@@ -156,18 +156,18 @@ func (s *Server) handleInstallGuide(w http.ResponseWriter, r *http.Request) {
 			Installed:      installedHosts["codex"],
 			Online:         onlineHosts["codex"],
 			PackageName:    "maesgate-plugin-codex-<ver>-<os>-<arch>.tar.gz",
-			Summary:        "双角色宿主且完全隔离互不冲突：执行器桥接（codex-maesgate-bridge）与架构师（maesgate-architect MCP + 架构师 Skill）完全独立，可同时共存。",
+			Summary:        "双角色宿主且完全隔离互不冲突：架构师统一使用 /maesgate Skill 与 maesgate MCP；执行器使用 maesgate-executor 并通过 maesgate-agent bridge up --host codex 手动拉起，可同时共存。",
 			Steps: []string{
 				"下载并解压对应平台的 Codex 插件包。",
 				"按需安装角色（可同时安装且互不覆盖）：执行器用 --role executor，架构师用 --role architect。",
-				"运行 maesgate-agent up；若作为执行器再运行 codex-maesgate-bridge up，即可在本页看到在线客户端，绑定 Hub 后前往 Hub 控制台一键授权。",
+				"运行 maesgate-agent up；若作为执行器再运行 maesgate-agent bridge up --host codex，即可在本页看到在线客户端，绑定 Hub 后前往 Hub 控制台一键授权。",
 			},
 			Commands: []string{
 				"mkdir -p /tmp/maesgate-codex && tar -xzf maesgate-plugin-codex-*.tar.gz -C /tmp/maesgate-codex --strip-components=1",
-				"# 作为执行器安装（自动部署桥接与执行器 SDK）：",
+				"# 作为执行器安装（自动部署桥接、maesgate-executor Skill 与执行器 SDK）：",
 				"cd /tmp/maesgate-codex && ./maesgate-agent install --plugin . --role executor",
-				"maesgate-agent up && codex-maesgate-bridge up",
-				"# 作为架构师安装（独立 Skill 与 maesgate-architect MCP，不影响执行器）：",
+				"maesgate-agent up && maesgate-agent bridge up --host codex",
+				"# 作为架构师安装（统一 /maesgate Skill 与 maesgate MCP，不影响执行器）：",
 				"cd /tmp/maesgate-codex && ./maesgate-agent install --plugin . --role architect",
 			},
 			MCPConfigPath: "~/.codex/config.toml",
@@ -175,11 +175,11 @@ func (s *Server) handleInstallGuide(w http.ResponseWriter, r *http.Request) {
 				"mcp_servers": map[string]any{
 					"maesgate": map[string]any{
 						"command": "maesgate-agent",
-						"args":    []string{"mcp", "--host", "codex", "--role", "executor"},
-					},
-					"maesgate-architect": map[string]any{
-						"command": "maesgate-agent",
 						"args":    []string{"mcp", "--host", "codex", "--role", "architect"},
+					},
+					"maesgate-executor": map[string]any{
+						"command": "maesgate-agent",
+						"args":    []string{"mcp", "--host", "codex", "--role", "executor"},
 					},
 				},
 			},
@@ -193,18 +193,18 @@ func (s *Server) handleInstallGuide(w http.ResponseWriter, r *http.Request) {
 			Installed:      installedHosts["opencode"],
 			Online:         onlineHosts["opencode"],
 			PackageName:    "maesgate-plugin-opencode-<ver>-<os>-<arch>.tar.gz",
-			Summary:        "双角色宿主且完全隔离互不冲突：执行器运行 opencode-maesgate-bridge（对接 OpenCode v2 HTTP/SSE），架构师使用独立 Skill 与 maesgate-architect MCP，可同时共存。",
+			Summary:        "双角色宿主且完全隔离互不冲突：架构师统一使用 /maesgate Skill 与 maesgate MCP；执行器使用 maesgate-executor 并部署原生自动启动插件（~/.config/opencode/plugins/opencode-maesgate-bridge.ts），打开 OpenCode 即自动上线。",
 			Steps: []string{
 				"确认本机已安装 OpenCode（opencode --version）并配置好模型提供商。",
 				"下载并解压对应平台的 OpenCode 插件包，按需执行 --role executor 或 --role architect 安装（可共存互不覆盖）。",
-				"运行 maesgate-agent up；若作为执行器再运行 opencode-maesgate-bridge up，即可在本页看到在线客户端，绑定 Hub 后前往 Hub 控制台一键授权。",
+				"运行 maesgate-agent up 并启动 OpenCode（Desktop 或 CLI），原生插件会自动向本机 maesgate-agent 报到在线；无界面服务器场景也可运行 maesgate-agent bridge up --host opencode 手动拉起。",
 			},
 			Commands: []string{
 				"mkdir -p /tmp/maesgate-opencode && tar -xzf maesgate-plugin-opencode-*.tar.gz -C /tmp/maesgate-opencode --strip-components=1",
-				"# 作为执行器安装（自动部署 opencode-maesgate-bridge 与执行器 SDK）：",
+				"# 作为执行器安装（自动部署原生启动插件、maesgate-executor Skill、桥接与 SDK）：",
 				"cd /tmp/maesgate-opencode && ./maesgate-agent install --plugin . --role executor",
-				"maesgate-agent up && opencode-maesgate-bridge up",
-				"# 作为架构师安装（独立 Skill 与 maesgate-architect MCP，不影响执行器）：",
+				"maesgate-agent up",
+				"# 作为架构师安装（统一 /maesgate Skill 与 maesgate MCP，不影响执行器）：",
 				"cd /tmp/maesgate-opencode && ./maesgate-agent install --plugin . --role architect",
 			},
 			MCPConfigPath: "~/.config/opencode/opencode.json",
@@ -212,12 +212,12 @@ func (s *Server) handleInstallGuide(w http.ResponseWriter, r *http.Request) {
 				"mcp": map[string]any{
 					"maesgate": map[string]any{
 						"type":    "local",
-						"command": []string{"maesgate-agent", "mcp", "--host", "opencode", "--role", "executor"},
+						"command": []string{"maesgate-agent", "mcp", "--host", "opencode", "--role", "architect"},
 						"enabled": true,
 					},
-					"maesgate-architect": map[string]any{
+					"maesgate-executor": map[string]any{
 						"type":    "local",
-						"command": []string{"maesgate-agent", "mcp", "--host", "opencode", "--role", "architect"},
+						"command": []string{"maesgate-agent", "mcp", "--host", "opencode", "--role", "executor"},
 						"enabled": true,
 					},
 				},
