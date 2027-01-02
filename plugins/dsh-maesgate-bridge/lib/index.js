@@ -856,6 +856,7 @@ const __maesgateSdk = (() => {
     const log = createLogger(runtimeConfig.logger);
     const instanceId = runtimeConfig.instanceId;
     const managedSessions = new Map();
+    const sessionHubs = new Map();
     const launchingTasks = new Set();
     const sessionStates = new Map();
     const stateQueues = new Map();
@@ -878,35 +879,63 @@ const __maesgateSdk = (() => {
     const activeHelperTasks = new Set();
     const taskLeases = new Map();
     const sessionLeases = new Map();
-    let agentCliConfig = null;
+    const agentCliConfigByHub = new Map();
 
-    function leaseForTask(taskId) {
-      return taskId ? taskLeases.get(taskId) : undefined;
+    function readFrameHub(payload) {
+      const hubId = readString(payload?._hub_id ?? payload?.hub_id) ?? '';
+      const hubAlias = readString(payload?._hub_alias ?? payload?.hub_alias) ?? '';
+      return { hubId, hubAlias };
+    }
+
+    function scopedKey(hubId, id) {
+      return hubId ? `${hubId}::${id}` : id;
+    }
+
+    function sessionHubOptions(sessionId) {
+      const hub = sessionId ? sessionHubs.get(sessionId) : undefined;
+      if (!hub || (!hub.hubId && !hub.hubAlias)) return {};
+      return { hubId: hub.hubId, hubAlias: hub.hubAlias };
+    }
+
+    function leaseForTask(taskId, hubId = '') {
+      if (!taskId) return undefined;
+      return taskLeases.get(scopedKey(hubId, taskId)) ?? (hubId ? undefined : taskLeases.get(taskId));
     }
 
     function leaseForSession(sessionId) {
+      const sessionRecord = sessionId ? sessionLeases.get(sessionId) : undefined;
+      if (sessionRecord) return sessionRecord;
       const taskId = sessionId ? managedSessions.get(sessionId) : undefined;
-      if (taskId) return taskLeases.get(taskId);
-      return sessionId ? sessionLeases.get(sessionId) : undefined;
+      if (taskId) {
+        const hubId = sessionHubs.get(sessionId)?.hubId ?? '';
+        return taskLeases.get(scopedKey(hubId, taskId)) ?? taskLeases.get(taskId);
+      }
+      return undefined;
     }
 
-    function noteLease(taskId, sessionId, rawEpoch) {
+    function noteLease(taskId, sessionId, rawEpoch, hubId = '') {
       if (!taskId && !sessionId) return undefined;
       const epoch = normalizePositiveEpoch(rawEpoch);
+      const resolvedHubId = hubId || (sessionId ? (sessionHubs.get(sessionId)?.hubId ?? '') : '');
       const keyTask = taskId || (sessionId ? managedSessions.get(sessionId) : undefined);
-      let record = taskId ? taskLeases.get(taskId) : undefined;
-      if (!record && keyTask) record = taskLeases.get(keyTask);
-      if (!record) record = { taskId: keyTask || '', sessionId: sessionId || '', leaseEpoch: 0 };
+      const tKey = keyTask ? scopedKey(resolvedHubId, keyTask) : '';
+      let record = tKey ? taskLeases.get(tKey) : undefined;
+      if (!record && sessionId) record = sessionLeases.get(sessionId);
+      if (!record) record = { taskId: keyTask || '', sessionId: sessionId || '', hubId: resolvedHubId, leaseEpoch: 0 };
       if (keyTask && !record.taskId) record.taskId = keyTask;
       if (sessionId && !record.sessionId) record.sessionId = sessionId;
+      if (resolvedHubId && !record.hubId) record.hubId = resolvedHubId;
       if (epoch > record.leaseEpoch) record.leaseEpoch = epoch;
-      if (record.taskId) taskLeases.set(record.taskId, record);
+      if (record.taskId) taskLeases.set(scopedKey(record.hubId, record.taskId), record);
       if (record.sessionId) sessionLeases.set(record.sessionId, record);
       return record;
     }
 
-    function clearLease(taskId, sessionId) {
-      if (taskId) taskLeases.delete(taskId);
+    function clearLease(taskId, sessionId, hubId = '') {
+      const sessionRecord = sessionId ? sessionLeases.get(sessionId) : undefined;
+      const resolvedHubId = hubId || sessionRecord?.hubId || (sessionId ? (sessionHubs.get(sessionId)?.hubId ?? '') : '');
+      const resolvedTaskId = taskId || sessionRecord?.taskId || '';
+      if (resolvedTaskId) taskLeases.delete(scopedKey(resolvedHubId, resolvedTaskId));
       if (sessionId) sessionLeases.delete(sessionId);
     }
 
@@ -919,10 +948,10 @@ const __maesgateSdk = (() => {
      * Reject a control frame whose lease_epoch predates the task's current lease.
      * A superseded instruction must never re-open or steer a managed session.
      */
-    function isStaleEpochFrame(payload, sessionId, taskId) {
+    function isStaleEpochFrame(payload, sessionId, taskId, hubId = '') {
       const epoch = readFrameEpoch(payload);
       if (!(epoch > 0)) return false;
-      const record = (taskId ? taskLeases.get(taskId) : undefined) ?? (sessionId ? leaseForSession(sessionId) : undefined);
+      const record = (taskId ? leaseForTask(taskId, hubId) : undefined) ?? (sessionId ? leaseForSession(sessionId) : undefined);
       if (!record || !(record.leaseEpoch > 0)) return false;
       if (epoch < record.leaseEpoch) {
         log.warn(
@@ -937,8 +966,9 @@ const __maesgateSdk = (() => {
     function discardManagedSession(sessionId) {
       if (!sessionId) return;
       const taskId = managedSessions.get(sessionId);
+      const hubId = sessionHubs.get(sessionId)?.hubId ?? '';
+      clearLease(taskId, sessionId, hubId);
       unmarkManaged(sessionId);
-      clearLease(taskId, sessionId);
       if (typeof adapter.disposeSession === 'function') {
         try {
           const result = adapter.disposeSession({ sessionId, stopActivity: true });
@@ -951,11 +981,13 @@ const __maesgateSdk = (() => {
       }
     }
 
-    async function resolveAgentCliIdentity() {
-      if (agentCliConfig) return agentCliConfig;
+    async function resolveAgentCliIdentity(preferredHubAlias = '') {
+      const preferred = readString(preferredHubAlias) ?? '';
+      const cacheKey = preferred || '__default__';
+      if (agentCliConfigByHub.has(cacheKey)) return agentCliConfigByHub.get(cacheKey);
       const runner = runtimeConfig.agentRunner;
       if (typeof runner !== 'function') return null;
-      let hubAlias = readString(runtimeConfig.hubAlias) ?? '';
+      let hubAlias = preferred || (readString(runtimeConfig.hubAlias) ?? '');
       let agentId = readString(runtimeConfig.agentId) ?? '';
       if (!hubAlias) {
         const listed = await runner(['hub', 'list']);
@@ -974,8 +1006,12 @@ const __maesgateSdk = (() => {
         const kind = readString(adapter.kind) ?? '';
         const candidates = agents.filter((item) => item && readString(item.role) === 'executor'
           && (!kind || readString(item.host) === kind || String(readString(item.host) ?? '').startsWith(kind)));
-        const authorized = candidates.find((item) => Array.isArray(item.hubs)
-          && item.hubs.some((hub) => hub && hub.authorized === true && (!hubAlias || hub.alias === hubAlias)))
+        const exactId = candidates.find((item) => readString(item.agent_id) === adapter.id
+          && Array.isArray(item.hubs)
+          && item.hubs.some((hub) => hub && hub.authorized === true && (!hubAlias || hub.alias === hubAlias)));
+        const authorized = exactId
+          ?? candidates.find((item) => Array.isArray(item.hubs)
+            && item.hubs.some((hub) => hub && hub.authorized === true && (!hubAlias || hub.alias === hubAlias)))
           ?? candidates[0];
         agentId = readString(authorized?.agent_id) ?? '';
         if (!hubAlias && Array.isArray(authorized?.hubs)) {
@@ -984,34 +1020,35 @@ const __maesgateSdk = (() => {
       }
       if (!hubAlias || !agentId) {
         log.warn('[maesgate-bridge] maesgate-agent pre-claim skipped: unresolved --hub/--agent identity');
-        agentCliConfig = null;
         return null;
       }
-      agentCliConfig = { hubAlias, agentId };
-      return agentCliConfig;
+      const resolved = { hubAlias, agentId };
+      agentCliConfigByHub.set(cacheKey, resolved);
+      return resolved;
     }
 
-    async function runAgentCliTask(command, taskId, extraArgs = []) {
+    async function runAgentCliTask(command, taskId, extraArgs = [], preferredHubAlias = '') {
       const runner = runtimeConfig.agentRunner;
       if (typeof runner !== 'function' || !taskId) return { ok: false, error: 'agent runner unavailable' };
-      const identity = await resolveAgentCliIdentity();
+      const identity = await resolveAgentCliIdentity(preferredHubAlias);
       if (!identity) return { ok: false, error: 'agent identity unavailable' };
       const args = ['task', command, taskId, '--hub', identity.hubAlias, '--agent', identity.agentId, ...extraArgs];
       const result = await runner(args);
       if (!result || typeof result !== 'object') return { ok: false, error: 'agent runner returned no result' };
       if (result.ok === false) return { ok: false, error: readString(result.error) ?? 'agent CLI failed' };
-      return { ok: true, body: result.body ?? null };
+      return { ok: true, body: result.body ?? null, identity };
     }
 
-    async function preClaimTask(taskId, payload) {
+    async function preClaimTask(taskId, payload, hub = {}) {
       if (runtimeConfig.preClaim === false) return null;
       if (typeof runtimeConfig.agentRunner !== 'function' || !taskId) return null;
+      const preferredHubAlias = readString(hub?.hubAlias) ?? '';
       const extra = ['--executor', adapter.id];
       const sessionId = readString(payload?.session_id);
       if (sessionId) extra.push('--session', sessionId);
-      let claimed = await runAgentCliTask('claim', taskId, extra);
+      let claimed = await runAgentCliTask('claim', taskId, extra, preferredHubAlias);
       if (!claimed.ok) {
-        const info = await runAgentCliTask('task-info', taskId);
+        const info = await runAgentCliTask('task-info', taskId, [], preferredHubAlias);
         if (info.ok) claimed = info;
       }
       if (!claimed.ok) {
@@ -1027,8 +1064,8 @@ const __maesgateSdk = (() => {
       }
       if (context.task_id && !readString(payload?.task_id)) context.task_id = taskId;
       const epoch = normalizePositiveEpoch(context.lease_epoch);
-      if (epoch > 0) noteLease(context.task_id || taskId, '', epoch);
-      return context;
+      if (epoch > 0) noteLease(context.task_id || taskId, '', epoch, hub?.hubId ?? '');
+      return { context, identity: claimed.identity };
     }
 
     function readToken() {
@@ -1271,13 +1308,18 @@ const __maesgateSdk = (() => {
       lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true });
       if (optionSignal) optionSignal.addEventListener('abort', onOptionAbort, { once: true });
       try {
+        const headers = {
+          'x-maesgate-local-secret': target.secret,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        };
+        const hubId = readString(options?.hubId);
+        const hubAlias = readString(options?.hubAlias);
+        if (hubId) headers['x-maesgate-hub-id'] = hubId;
+        if (hubAlias) headers['x-maesgate-hub-alias'] = hubAlias;
         const response = await fetch(`${target.url}${localPath}`, {
           method,
-          headers: {
-            'x-maesgate-local-secret': target.secret,
-            'content-type': 'application/json',
-            accept: 'application/json',
-          },
+          headers,
           body: payload === undefined ? undefined : JSON.stringify(payload),
           signal: controller.signal,
         });
@@ -1396,12 +1438,13 @@ const __maesgateSdk = (() => {
           cached_input_tokens: state.usage.cachedInputTokens,
         };
       }
+      const hubOpts = sessionHubOptions(sessionId);
       const previous = stateQueues.get(sessionId) || Promise.resolve();
       const next = previous.then(async () => {
         if (stopped || lifetime.signal.aborted) return;
         const taskId = managedSessions.get(sessionId);
         if (!taskId) return;
-        await request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/session-state`, payload);
+        await request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/session-state`, payload, hubOpts);
       }).catch((err) => {
         if (!stopped && !lifetime.signal.aborted) {
           log.debug(`[maesgate-bridge] session-state report for ${sessionId} failed (${describeError(err)})`);
@@ -1488,12 +1531,16 @@ const __maesgateSdk = (() => {
 
     function unmarkManaged(sessionId) {
       const had = managedSessions.delete(sessionId);
+      sessionHubs.delete(sessionId);
       sessionStates.delete(sessionId);
       if (had) notifyManaged(sessionId, null);
     }
 
-    async function hydrateManagedSessions() {
-      const result = await request('GET', '/api/v1/tasks');
+    async function hydrateManagedSessions(hubTarget = {}) {
+      const hubOpts = (hubTarget?.hubId || hubTarget?.hubAlias)
+        ? { hubId: hubTarget.hubId || '', hubAlias: hubTarget.hubAlias || '' }
+        : {};
+      const result = await request('GET', '/api/v1/tasks', undefined, hubOpts);
       if (!result.ok) return;
       const tasks = Array.isArray(result.body?.tasks) ? result.body.tasks : [];
       for (const task of tasks) {
@@ -1506,6 +1553,9 @@ const __maesgateSdk = (() => {
         if (assignedExecutor && assignedExecutor !== adapter.id) continue;
         const status = readString(task?.status);
         if (status && TERMINAL_TASK_STATUSES.has(status)) continue;
+        if (hubOpts.hubId || hubOpts.hubAlias) {
+          sessionHubs.set(sessionId, hubOpts);
+        }
         if (!managedSessions.has(sessionId)) markManaged(sessionId, taskId);
         // Reconnect sync: immediately re-report already-running sessions so stale
         // disconnected/stalled flags clear right away instead of waiting for the next heartbeat.
@@ -1613,13 +1663,14 @@ const __maesgateSdk = (() => {
         return passThrough();
       };
 
+      const hubOpts = sessionHubOptions(sessionId);
       try {
         void reportState(sessionId, { runtimeStatus: 'waiting_question', pendingInput: 'question' });
         const created = await request(
           'POST',
           `/api/v1/tasks/${encodeURIComponent(taskId)}/questions`,
           { source: 'bridge_modal', questions: userQuestionRequest?.questions },
-          { signal: flow.signal },
+          { signal: flow.signal, ...hubOpts },
         );
         const qid = readString(created?.body?.question?.question_id) ?? readString(created?.body?.question_id);
         if (!created.ok || !qid) return delegate();
@@ -1629,7 +1680,7 @@ const __maesgateSdk = (() => {
             'GET',
             `/api/v1/tasks/${encodeURIComponent(taskId)}/questions/${encodeURIComponent(qid)}`,
             undefined,
-            { signal: flow.signal },
+            { signal: flow.signal, ...hubOpts },
           );
           if (!fetched.ok) return delegate();
           const question = fetched.body?.question;
@@ -1790,9 +1841,14 @@ const __maesgateSdk = (() => {
       return registerInFlight;
     }
 
-    function hasManagedTask(taskId) {
-      for (const mappedTaskId of managedSessions.values()) {
-        if (mappedTaskId === taskId) return true;
+    function hasManagedTask(taskId, hubId = '') {
+      for (const [sessionId, mappedTaskId] of managedSessions.entries()) {
+        if (mappedTaskId !== taskId) continue;
+        if (hubId) {
+          const mappedHubId = sessionHubs.get(sessionId)?.hubId ?? '';
+          if (mappedHubId && mappedHubId !== hubId) continue;
+        }
+        return true;
       }
       return false;
     }
@@ -1802,43 +1858,51 @@ const __maesgateSdk = (() => {
       const worktreePath = readString(payload?.worktree_path);
       const title = readString(payload?.title) ?? '';
       const prompt = typeof payload?.prompt === 'string' ? payload.prompt : '';
+      const hub = readFrameHub(payload);
+      const hubOpts = (hub.hubId || hub.hubAlias) ? hub : {};
       if (!taskId || !worktreePath) {
         log.warn('[maesgate-bridge] launch_session ignored: task_id or worktree_path missing');
         return;
       }
-      if (isStaleEpochFrame(payload, '', taskId)) return;
-      if (launchingTasks.has(taskId)) {
+      if (isStaleEpochFrame(payload, '', taskId, hub.hubId)) return;
+      const launchKey = scopedKey(hub.hubId, taskId);
+      if (launchingTasks.has(launchKey)) {
         log.debug(`[maesgate-bridge] launch_session for ${taskId} skipped: launch already in flight`);
         return;
       }
-      if (hasManagedTask(taskId)) {
+      if (hasManagedTask(taskId, hub.hubId)) {
         log.debug(`[maesgate-bridge] launch_session for ${taskId} skipped: active managed session already bound`);
         return;
       }
-      launchingTasks.add(taskId);
+      launchingTasks.add(launchKey);
       try {
-        const preClaim = await preClaimTask(taskId, payload);
+        const preClaimResult = await preClaimTask(taskId, payload, hub);
+        const preClaim = preClaimResult?.context ?? null;
+        const preClaimIdentity = preClaimResult?.identity ?? null;
         if (stopped) return;
-        if (preClaim && isStaleEpochFrame({ lease_epoch: normalizePositiveEpoch(preClaim.lease_epoch) }, '', taskId)) {
+        if (preClaim && isStaleEpochFrame({ lease_epoch: normalizePositiveEpoch(preClaim.lease_epoch) }, '', taskId, hub.hubId)) {
           return;
         }
         const sessionMode = resolveManagedSessionMode(payload);
         const mergedContext = preClaim
           ? { ...preClaim, ...stripEmptyContextValues(payload) }
           : normalizePreClaimContext(payload);
+        const effectiveHubAlias = hub.hubAlias || preClaimIdentity?.hubAlias || runtimeConfig.hubAlias;
+        const effectiveAgentId = preClaimIdentity?.agentId || runtimeConfig.agentId;
         const injectedPrompt = preClaim || sessionMode !== MANAGED_SESSION_MODES.task
           ? buildManagedSessionPrompt({
             basePrompt: prompt,
             claim: mergedContext,
             mode: sessionMode,
-            hubAlias: agentCliConfig?.hubAlias ?? runtimeConfig.hubAlias,
-            agentId: agentCliConfig?.agentId ?? runtimeConfig.agentId,
+            hubAlias: effectiveHubAlias,
+            agentId: effectiveAgentId,
           })
           : prompt;
         const lease = await request(
           'POST',
           `/api/v1/tasks/${encodeURIComponent(taskId)}/launch-lease`,
           { instance_id: instanceId, executor_id: adapter.id },
+          hubOpts,
         );
         if (!lease.ok) {
           // 409 means another Web/Desktop instance already owns this task or session is already bound: skip silently.
@@ -1872,26 +1936,29 @@ const __maesgateSdk = (() => {
           log.warn(`[maesgate-bridge] adapter.createSession for ${taskId} failed (${describeError(err)}), sibling conversation not opened`);
           return;
         }
-      const sessionId = readString(created?.sessionId);
-      if (!sessionId) {
-        log.warn(`[maesgate-bridge] adapter.createSession returned no sessionId for ${taskId}`);
-        return;
-      }
-      if (stopped) return;
+        const sessionId = readString(created?.sessionId);
+        if (!sessionId) {
+          log.warn(`[maesgate-bridge] adapter.createSession returned no sessionId for ${taskId}`);
+          return;
+        }
+        if (stopped) return;
 
-      const managedChanged = setManagedSession(sessionId, taskId);
-      const leaseRecord = noteLease(taskId, sessionId, preClaim?.lease_epoch);
-      if (leaseRecord && !preClaim?.lease_epoch) {
-        const frameEpoch = readFrameEpoch(payload);
-        if (frameEpoch > 0) leaseRecord.leaseEpoch = frameEpoch;
-      }
+        if (hub.hubId || hub.hubAlias) {
+          sessionHubs.set(sessionId, hub);
+        }
+        const managedChanged = setManagedSession(sessionId, taskId);
+        const leaseRecord = noteLease(taskId, sessionId, preClaim?.lease_epoch, hub.hubId);
+        if (leaseRecord && !preClaim?.lease_epoch) {
+          const frameEpoch = readFrameEpoch(payload);
+          if (frameEpoch > 0) leaseRecord.leaseEpoch = frameEpoch;
+        }
         const boundPayload = { session_id: sessionId, instance_id: instanceId };
         const boundEpoch = leaseRecord?.leaseEpoch ?? 0;
         if (boundEpoch > 0) boundPayload.lease_epoch = boundEpoch;
-        await request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/session-bound`, boundPayload);
+        await request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/session-bound`, boundPayload, hubOpts);
         if (managedChanged && !stopped) notifyManaged(sessionId, taskId);
       } finally {
-        launchingTasks.delete(taskId);
+        launchingTasks.delete(launchKey);
       }
     }
 
@@ -1899,19 +1966,23 @@ const __maesgateSdk = (() => {
       const sessionId = readString(payload?.session_id);
       const taskId = readString(payload?.task_id);
       const message = typeof payload?.message === 'string' ? payload.message : '';
+      const hub = readFrameHub(payload);
       if (!sessionId || !message) {
         log.warn('[maesgate-bridge] wake_session ignored: session_id or message missing');
         return;
       }
-      if (isStaleEpochFrame(payload, sessionId, taskId)) {
+      if (isStaleEpochFrame(payload, sessionId, taskId, hub.hubId)) {
         discardManagedSession(sessionId);
         return;
+      }
+      if ((hub.hubId || hub.hubAlias) && !sessionHubs.has(sessionId)) {
+        sessionHubs.set(sessionId, hub);
       }
       if (taskId && !managedSessions.has(sessionId)) markManaged(sessionId, taskId);
       if (!managedSessions.has(sessionId)) {
         log.warn(`[maesgate-bridge] wake_session for ${sessionId} has no task_id; approval forwarding stays off`);
       }
-      noteLease(taskId || managedSessions.get(sessionId) || '', sessionId, readFrameEpoch(payload));
+      noteLease(taskId || managedSessions.get(sessionId) || '', sessionId, readFrameEpoch(payload), hub.hubId);
       if (payload?.interrupt === true) {
         // Architect explicitly judged the active turn is deadlocked/stuck: force-abort the current
         // turn first; a cold/already-idle session is tolerated so the follow-up prompt still delivers.
@@ -1938,17 +2009,19 @@ const __maesgateSdk = (() => {
 
     async function handleCancelSession(payload) {
       const sessionId = readString(payload?.session_id);
+      const hub = readFrameHub(payload);
       if (!sessionId) {
         log.warn('[maesgate-bridge] cancel_session ignored: session_id missing');
         return;
       }
-      if (isStaleEpochFrame(payload, sessionId, readString(payload?.task_id))) return;
+      if (isStaleEpochFrame(payload, sessionId, readString(payload?.task_id), hub.hubId)) return;
       try {
         await adapter.cancelTurn({ sessionId });
       } catch (err) {
         log.debug(`[maesgate-bridge] adapter.cancelTurn(${sessionId}) failed (${describeError(err)})`);
       }
       if (payload?.remove_managed === true) {
+        clearLease(readString(payload?.task_id), sessionId, hub.hubId);
         unmarkManaged(sessionId);
         if (typeof adapter.disposeSession === 'function') {
           try {
@@ -1962,11 +2035,12 @@ const __maesgateSdk = (() => {
 
     async function handleArchiveSession(payload) {
       const sessionId = readString(payload?.session_id) ?? readString(payload?.sessionId);
+      const hub = readFrameHub(payload);
       if (!sessionId) {
         log.warn('[maesgate-bridge] archive_session ignored: session_id missing');
         return;
       }
-      if (isStaleEpochFrame(payload, sessionId, readString(payload?.task_id))) return;
+      if (isStaleEpochFrame(payload, sessionId, readString(payload?.task_id), hub.hubId)) return;
       const stopActivity = payload?.stop_activity === true;
       if (stopActivity) {
         try {
@@ -1975,8 +2049,8 @@ const __maesgateSdk = (() => {
           log.debug(`[maesgate-bridge] adapter.cancelTurn(${sessionId}) before archive failed (${describeError(err)})`);
         }
       }
+      clearLease(readString(payload?.task_id), sessionId, hub.hubId);
       unmarkManaged(sessionId);
-      clearLease('', sessionId);
       const req = {
         sessionId,
         groupId: readString(payload?.group_id) ?? readString(payload?.groupId) ?? '',
@@ -2123,12 +2197,13 @@ const __maesgateSdk = (() => {
       return payload;
     }
 
-    async function postHelperResult(runId, normalized) {
+    async function postHelperResult(runId, normalized, hubOpts = {}) {
       if (stopped || lifetime.signal.aborted) return;
       const posted = await request(
         'POST',
         `/api/v1/helper/runs/${encodeURIComponent(runId)}/result`,
         helperCallbackPayload(normalized),
+        hubOpts,
       );
       if (!posted.ok && posted.status !== 0) {
         log.debug(`[maesgate-bridge] helper result for ${runId} rejected with status ${posted.status}`);
@@ -2142,8 +2217,11 @@ const __maesgateSdk = (() => {
         log.warn('[maesgate-bridge] helper_request ignored: run_id missing');
         return;
       }
+      const hub = readFrameHub(payload);
+      const hubOpts = (hub.hubId || hub.hubAlias) ? hub : {};
       const runId = helperRequest.runId;
-      if (helperRuns.has(runId)) return;
+      const runKey = scopedKey(hub.hubId, runId);
+      if (helperRuns.has(runKey)) return;
       if (helperRuns.size >= helperMaxConcurrency) {
         const busy = normalizeHelperResult({
           status: 'error',
@@ -2151,16 +2229,17 @@ const __maesgateSdk = (() => {
           errorCode: 'helper_busy',
           errorMessage: `helper concurrency limit ${helperMaxConcurrency} reached`,
         });
-        await postHelperResult(runId, busy);
+        await postHelperResult(runId, busy, hubOpts);
         return;
       }
       const controller = new AbortController();
-      helperRuns.set(runId, { runId, controller });
+      helperRuns.set(runKey, { runId, hubId: hub.hubId, controller });
       try {
         const claim = await request(
           'POST',
           `/api/v1/helper/runs/${encodeURIComponent(runId)}/claim`,
           { instance_id: instanceId, executor_id: adapter.id },
+          hubOpts,
         );
         if (claim.status === 409) {
           log.debug(`[maesgate-bridge] helper run ${runId} already claimed, skipping`);
@@ -2214,9 +2293,9 @@ const __maesgateSdk = (() => {
           };
         }
         const normalized = normalizeHelperResult(rawResult, { maxTotalBytes: MAX_HELPER_CALLBACK_BYTES });
-        await postHelperResult(runId, normalized);
+        await postHelperResult(runId, normalized, hubOpts);
       } finally {
-        helperRuns.delete(runId);
+        helperRuns.delete(runKey);
       }
     }
 
@@ -2224,7 +2303,8 @@ const __maesgateSdk = (() => {
       if (!payload || typeof payload !== 'object') return;
       const runId = readString(payload.run_id) ?? readString(payload.runId);
       if (!runId) return;
-      const record = helperRuns.get(runId);
+      const hub = readFrameHub(payload);
+      const record = helperRuns.get(scopedKey(hub.hubId, runId)) ?? helperRuns.get(runId);
       if (!record) return;
       if (!record.controller.signal.aborted) {
         record.controller.abort(new Error(readString(payload.reason) ?? 'helper cancelled'));
@@ -2245,7 +2325,14 @@ const __maesgateSdk = (() => {
       }
       if (dataLines.length === 0) return;
       if (eventName === 'hub_connected') {
-        void hydrateManagedSessions();
+        let hubTarget = {};
+        try {
+          const parsed = JSON.parse(dataLines.join('\n'));
+          hubTarget = readFrameHub(parsed);
+        } catch {
+          hubTarget = {};
+        }
+        void hydrateManagedSessions(hubTarget);
         return;
       }
       const isHelperFrame = eventName === 'helper_request' || eventName === 'helper_cancel';
@@ -2486,6 +2573,7 @@ const __maesgateSdk = (() => {
       }
       for (const sessionId of Array.from(managedSessions.keys())) notifyManaged(sessionId, null);
       managedSessions.clear();
+      sessionHubs.clear();
       sessionStates.clear();
       stateQueues.clear();
       lifetime.abort(new Error('bridge disposed'));

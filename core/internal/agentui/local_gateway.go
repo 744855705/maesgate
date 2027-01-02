@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,18 +23,39 @@ import (
 )
 
 const (
-	localSecretFileName      = "local.secret"
-	localClientHeaderSecret  = "X-Maesgate-Local-Secret"
-	localClientTTL           = 75 * time.Second
-	localSSEKeepalive        = 20 * time.Second
-	upstreamHeartbeatPeriod  = 25 * time.Second
-	hubBridgeRetryBaseDelay  = 500 * time.Millisecond
-	hubBridgeRetryMaxDelay   = 5 * time.Second
+	localSecretFileName     = "local.secret"
+	localClientHeaderSecret = "X-Maesgate-Local-Secret"
+	localClientHeaderHubID  = "X-Maesgate-Hub-Id"
+	localClientHeaderHub    = "X-Maesgate-Hub-Alias"
+	localClientTTL          = 75 * time.Second
+	localSSEKeepalive       = 20 * time.Second
+	upstreamHeartbeatPeriod = 25 * time.Second
+	hubBridgeRetryBaseDelay = 500 * time.Millisecond
+	hubBridgeRetryMaxDelay  = 5 * time.Second
 )
 
 type localSSEFrame struct {
 	Event string
 	Data  string
+}
+
+type localClientHubLink struct {
+	HubID     string
+	HubAlias  string
+	HubURL    string
+	HubStatus string // "pending_approval" | "authorized" | "error"
+	NodeID    string
+	HubError  string
+	cancel    context.CancelFunc
+}
+
+type localClientHubSnapshot struct {
+	HubID     string `json:"hub_id"`
+	HubAlias  string `json:"hub_alias"`
+	HubURL    string `json:"hub_url"`
+	HubStatus string `json:"hub_status"`
+	NodeID    string `json:"node_id,omitempty"`
+	HubError  string `json:"hub_error,omitempty"`
 }
 
 type localClient struct {
@@ -50,16 +72,8 @@ type localClient struct {
 	RegisteredAt time.Time
 	LastSeenAt   time.Time
 
-	HubAlias  string
-	HubID     string
-	HubURL    string
-	HubStatus string // "unbound" | "pending_approval" | "authorized" | "error"
-	NodeID    string
-	HubError  string
-
-	sseSubs      map[chan localSSEFrame]struct{}
-	bridgeCancel context.CancelFunc
-	bridgeHubID  string
+	hubs    map[string]*localClientHubLink // keyed by HubID
+	sseSubs map[chan localSSEFrame]struct{}
 }
 
 type localClientSnapshot struct {
@@ -74,12 +88,41 @@ type localClientSnapshot struct {
 	PID          int
 	RegisteredAt time.Time
 	LastSeenAt   time.Time
-	HubAlias     string
-	HubID        string
-	HubURL       string
-	HubStatus    string
-	NodeID       string
-	HubError     string
+	Hubs         map[string]localClientHubSnapshot
+}
+
+func (s localClientSnapshot) primaryHub(defaultHubID string) (localClientHubSnapshot, bool) {
+	if len(s.Hubs) == 0 {
+		return localClientHubSnapshot{}, false
+	}
+	if defaultHubID != "" {
+		if link, ok := s.Hubs[defaultHubID]; ok {
+			return link, true
+		}
+	}
+	ids := make([]string, 0, len(s.Hubs))
+	for id := range s.Hubs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return s.Hubs[ids[0]], true
+}
+
+func (s localClientSnapshot) sortedHubList() []localClientHubSnapshot {
+	if len(s.Hubs) == 0 {
+		return []localClientHubSnapshot{}
+	}
+	out := make([]localClientHubSnapshot, 0, len(s.Hubs))
+	for _, link := range s.Hubs {
+		out = append(out, link)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].HubAlias != out[j].HubAlias {
+			return out[i].HubAlias < out[j].HubAlias
+		}
+		return out[i].HubID < out[j].HubID
+	})
+	return out
 }
 
 func loadOrCreateLocalSecret(stateDir string) (string, error) {
@@ -127,7 +170,40 @@ func (s *Server) registerLocalGatewayRoutes() {
 	s.mux.HandleFunc("POST /local/v1/clients/{client_id}/heartbeat", s.handleLocalClientHeartbeat)
 	s.mux.HandleFunc("DELETE /local/v1/clients/{client_id}", s.handleLocalClientUnregister)
 	s.mux.HandleFunc("GET /local/v1/clients/{client_id}/events", s.handleLocalClientEvents)
+	s.mux.HandleFunc("/local/v1/clients/{client_id}/hubs/{hub_ref}/{path...}", s.handleLocalClientHubProxy)
 	s.mux.HandleFunc("/local/v1/clients/{client_id}/hub/{path...}", s.handleLocalClientHubProxy)
+}
+
+func (s *Server) defaultHubID() string {
+	if def, err := s.store.DefaultHub(); err == nil && def != nil {
+		return def.HubID
+	}
+	return ""
+}
+
+func (s *Server) localClientStatusPayload(snap localClientSnapshot) map[string]any {
+	hubList := snap.sortedHubList()
+	primary, hasHub := snap.primaryHub(s.defaultHubID())
+	hubStatus := "unbound"
+	hubAlias := ""
+	nodeID := ""
+	authorized := false
+	if hasHub {
+		hubStatus = primary.HubStatus
+		hubAlias = primary.HubAlias
+		nodeID = primary.NodeID
+		authorized = primary.HubStatus == "authorized"
+	}
+	return map[string]any{
+		"ok":         true,
+		"client_id":  snap.ClientID,
+		"hub_bound":  hasHub,
+		"hub_alias":  hubAlias,
+		"hub_status": hubStatus,
+		"authorized": authorized,
+		"node_id":    nodeID,
+		"hubs":       hubList,
+	}
 }
 
 func (s *Server) handleLocalClientRegister(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +257,6 @@ func (s *Server) handleLocalClientRegister(w http.ResponseWriter, r *http.Reques
 	now := time.Now().UTC()
 
 	var needPushModels bool
-	var activeHub *agentcli.HubProfile
 
 	s.localMu.Lock()
 	existing, exists := s.localClients[clientID]
@@ -189,7 +264,7 @@ func (s *Server) handleLocalClientRegister(w http.ResponseWriter, r *http.Reques
 		existing = &localClient{
 			ClientID:     clientID,
 			RegisteredAt: now,
-			HubStatus:    "unbound",
+			hubs:         make(map[string]*localClientHubLink),
 			sseSubs:      make(map[chan localSSEFrame]struct{}),
 		}
 		s.localClients[clientID] = existing
@@ -203,7 +278,7 @@ func (s *Server) handleLocalClientRegister(w http.ResponseWriter, r *http.Reques
 	}
 	if body.Models != nil {
 		existing.Models = body.Models
-		needPushModels = existing.HubStatus == "authorized" && existing.Role == agentcli.RoleExecutor
+		needPushModels = existing.Role == agentcli.RoleExecutor
 	}
 	if body.GitIdentity != nil {
 		existing.GitIdentity = body.GitIdentity
@@ -214,25 +289,14 @@ func (s *Server) handleLocalClientRegister(w http.ResponseWriter, r *http.Reques
 	existing.LastSeenAt = now
 	s.localMu.Unlock()
 
-	s.syncLocalClientToActiveHub(clientID)
+	s.syncLocalClientToAllHubs(clientID)
 	s.notifyUIStateChanged("client_registered")
 	if needPushModels {
-		if defHub, err := s.store.DefaultHub(); err == nil && defHub != nil {
-			activeHub = defHub
-			go s.pushExecutorRegistrationIfAuthorized(context.Background(), clientID, activeHub)
-		}
+		s.pushExecutorRegistrationToAllAuthorizedHubs(clientID)
 	}
 
 	snap, _ := s.snapshotLocalClient(clientID)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"client_id":  clientID,
-		"hub_bound":  snap.HubAlias != "",
-		"hub_alias":  snap.HubAlias,
-		"hub_status": snap.HubStatus,
-		"authorized": snap.HubStatus == "authorized",
-		"node_id":    snap.NodeID,
-	})
+	writeJSON(w, http.StatusOK, s.localClientStatusPayload(snap))
 }
 
 func (s *Server) handleLocalClientHeartbeat(w http.ResponseWriter, r *http.Request) {
@@ -264,7 +328,7 @@ func (s *Server) handleLocalClientHeartbeat(w http.ResponseWriter, r *http.Reque
 	c.LastSeenAt = time.Now().UTC()
 	if body.Models != nil {
 		c.Models = body.Models
-		pushRefresh = c.HubStatus == "authorized" && c.Role == agentcli.RoleExecutor
+		pushRefresh = c.Role == agentcli.RoleExecutor
 	}
 	if body.GitIdentity != nil {
 		c.GitIdentity = body.GitIdentity
@@ -273,20 +337,23 @@ func (s *Server) handleLocalClientHeartbeat(w http.ResponseWriter, r *http.Reque
 	s.localMu.Unlock()
 
 	if pushRefresh {
-		if defHub, err := s.store.DefaultHub(); err == nil && defHub != nil {
-			go s.pushExecutorRegistrationIfAuthorized(context.Background(), clientID, defHub)
-		}
+		s.pushExecutorRegistrationToAllAuthorizedHubs(clientID)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"client_id":  clientID,
-		"hub_bound":  snap.HubAlias != "",
-		"hub_alias":  snap.HubAlias,
-		"hub_status": snap.HubStatus,
-		"authorized": snap.HubStatus == "authorized",
-		"node_id":    snap.NodeID,
-	})
+	writeJSON(w, http.StatusOK, s.localClientStatusPayload(snap))
+}
+
+func (s *Server) pushExecutorRegistrationToAllAuthorizedHubs(clientID string) {
+	hubs, err := s.store.ListHubs()
+	if err != nil {
+		return
+	}
+	for i := range hubs {
+		hubCopy := hubs[i]
+		go func(h agentcli.HubProfile) {
+			_ = s.pushExecutorRegistrationIfAuthorized(context.Background(), clientID, &h)
+		}(hubCopy)
+	}
 }
 
 func (s *Server) handleLocalClientUnregister(w http.ResponseWriter, r *http.Request) {
@@ -305,16 +372,23 @@ func (s *Server) handleLocalClientUnregister(w http.ResponseWriter, r *http.Requ
 func (s *Server) removeLocalClient(clientID string) {
 	s.localMu.Lock()
 	c, ok := s.localClients[clientID]
+	var cancels []context.CancelFunc
 	if ok {
 		delete(s.localClients, clientID)
+		for _, link := range c.hubs {
+			if link.cancel != nil {
+				cancels = append(cancels, link.cancel)
+			}
+		}
+		c.hubs = make(map[string]*localClientHubLink)
 	}
 	s.localMu.Unlock()
 	if !ok {
 		return
 	}
 	s.notifyUIStateChanged("client_unregistered")
-	if c.bridgeCancel != nil {
-		c.bridgeCancel()
+	for _, cancel := range cancels {
+		cancel()
 	}
 	s.localMu.Lock()
 	for ch := range c.sseSubs {
@@ -329,7 +403,7 @@ func (s *Server) handleLocalClientEvents(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	clientID := strings.TrimSpace(r.PathValue("client_id"))
-	ch := make(chan localSSEFrame, 32)
+	ch := make(chan localSSEFrame, 64)
 
 	s.localMu.Lock()
 	c, ok := s.localClients[clientID]
@@ -340,8 +414,18 @@ func (s *Server) handleLocalClientEvents(w http.ResponseWriter, r *http.Request)
 	}
 	c.LastSeenAt = time.Now().UTC()
 	c.sseSubs[ch] = struct{}{}
-	hubAuthorized := c.HubStatus == "authorized"
-	hubAlias := c.HubAlias
+	authorizedHubs := make([]localClientHubSnapshot, 0, len(c.hubs))
+	for _, link := range c.hubs {
+		if link.HubStatus == "authorized" {
+			authorizedHubs = append(authorizedHubs, localClientHubSnapshot{
+				HubID:     link.HubID,
+				HubAlias:  link.HubAlias,
+				HubURL:    link.HubURL,
+				HubStatus: link.HubStatus,
+				NodeID:    link.NodeID,
+			})
+		}
+	}
 	s.localMu.Unlock()
 
 	defer func() {
@@ -361,8 +445,12 @@ func (s *Server) handleLocalClientEvents(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(w, ": connected\n\n")
-	if hubAuthorized {
-		payload, _ := json.Marshal(map[string]any{"hub_alias": hubAlias, "client_id": clientID})
+	for _, h := range authorizedHubs {
+		payload, _ := json.Marshal(map[string]any{
+			"hub_id":    h.HubID,
+			"hub_alias": h.HubAlias,
+			"client_id": clientID,
+		})
 		_, _ = fmt.Fprintf(w, "event: hub_connected\ndata: %s\n\n", payload)
 	}
 	if flusher != nil {
@@ -424,6 +512,30 @@ func (s *Server) publishLocalSSE(clientID string, frame localSSEFrame) {
 	}
 }
 
+func (s *Server) resolveProxyHub(r *http.Request) (*agentcli.HubProfile, error) {
+	ref := strings.TrimSpace(r.PathValue("hub_ref"))
+	if ref == "" {
+		ref = strings.TrimSpace(r.Header.Get(localClientHeaderHubID))
+	}
+	if ref == "" {
+		ref = strings.TrimSpace(r.Header.Get(localClientHeaderHub))
+	}
+	if ref != "" {
+		hubs, err := s.store.ListHubs()
+		if err != nil {
+			return nil, err
+		}
+		for i := range hubs {
+			if hubs[i].HubID == ref || hubs[i].Alias == ref {
+				copyHub := hubs[i]
+				return &copyHub, nil
+			}
+		}
+		return nil, fmt.Errorf("%w: %q", agentcli.ErrHubNotFound, ref)
+	}
+	return s.store.DefaultHub()
+}
+
 func (s *Server) handleLocalClientHubProxy(w http.ResponseWriter, r *http.Request) {
 	if !s.verifyLocalSecret(w, r) {
 		return
@@ -438,14 +550,18 @@ func (s *Server) handleLocalClientHubProxy(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "client_not_found", "local client is not registered")
 		return
 	}
-	hub, err := s.store.DefaultHub()
+	hub, err := s.resolveProxyHub(r)
 	if err != nil || hub == nil {
+		if errors.Is(err, agentcli.ErrHubNotFound) {
+			writeError(w, http.StatusNotFound, "hub_not_found", err.Error())
+			return
+		}
 		writeError(w, http.StatusServiceUnavailable, "hub_not_bound", "no MaesGate Hub is bound")
 		return
 	}
 	cred, err := s.store.LoadCredential(hub.HubID, clientID)
 	if err != nil || cred == nil || strings.TrimSpace(cred.Token) == "" {
-		writeError(w, http.StatusUnauthorized, "client_unauthorized", "client is not yet authorized on the bound Hub")
+		writeError(w, http.StatusUnauthorized, "client_unauthorized", "client is not yet authorized on Hub "+hub.Alias)
 		return
 	}
 
@@ -486,9 +602,9 @@ func (s *Server) handleLocalClientHubProxy(w http.ResponseWriter, r *http.Reques
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		// Token revoked or invalid on Hub: drop cached token and re-enter pending approval.
+		// Token revoked or invalid on this Hub: drop ONLY this Hub's cached token and re-enter pending approval.
 		_ = s.store.DeleteCredential(hub.HubID, clientID)
-		go s.resyncLocalClient(clientID)
+		go s.resyncLocalClientHub(clientID, hub.HubID)
 	}
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
@@ -501,6 +617,17 @@ func (s *Server) handleLocalClientHubProxy(w http.ResponseWriter, r *http.Reques
 func (c *localClient) snapshotLocked() localClientSnapshot {
 	modelsCopy := make([]executorModelView, len(c.Models))
 	copy(modelsCopy, c.Models)
+	hubsCopy := make(map[string]localClientHubSnapshot, len(c.hubs))
+	for id, link := range c.hubs {
+		hubsCopy[id] = localClientHubSnapshot{
+			HubID:     link.HubID,
+			HubAlias:  link.HubAlias,
+			HubURL:    link.HubURL,
+			HubStatus: link.HubStatus,
+			NodeID:    link.NodeID,
+			HubError:  link.HubError,
+		}
+	}
 	return localClientSnapshot{
 		ClientID:     c.ClientID,
 		DisplayName:  c.DisplayName,
@@ -513,12 +640,7 @@ func (c *localClient) snapshotLocked() localClientSnapshot {
 		PID:          c.PID,
 		RegisteredAt: c.RegisteredAt,
 		LastSeenAt:   c.LastSeenAt,
-		HubAlias:     c.HubAlias,
-		HubID:        c.HubID,
-		HubURL:       c.HubURL,
-		HubStatus:    c.HubStatus,
-		NodeID:       c.NodeID,
-		HubError:     c.HubError,
+		Hubs:         hubsCopy,
 	}
 }
 
@@ -553,8 +675,9 @@ func (s *Server) listActiveLocalClients() []localClientSnapshot {
 	return out
 }
 
-// resyncAllLocalClients reconciles every active local client against the current default Hub
-// (called whenever a Hub is bound, switched, or unbound).
+// resyncAllLocalClients reconciles every active local client and registered architect
+// against ALL currently bound Hubs simultaneously: newly added Hubs start bridges,
+// removed Hubs tear down their bridges, and unaffected Hubs stay connected uninterrupted.
 func (s *Server) resyncAllLocalClients() {
 	s.localMu.Lock()
 	ids := make([]string, 0, len(s.localClients))
@@ -563,19 +686,23 @@ func (s *Server) resyncAllLocalClients() {
 	}
 	s.localMu.Unlock()
 	for _, id := range ids {
-		s.resyncLocalClient(id)
+		s.syncLocalClientToAllHubs(id)
 	}
 	s.syncRegisteredArchitectWaiters()
 	s.notifyUIStateChanged("hub_resync")
 }
 
+func archWaitKey(hubID, agentID string) string {
+	return hubID + "::" + agentID
+}
+
 // syncRegisteredArchitectWaiters ensures every registered unauthorized architect
-// automatically holds an open /api/v1/nodes/pending/stream listener on the bound
-// default Hub, so Admin one-click approval pushes and saves the Node Token right away
-// without requiring the user to click "等待一键授权" first or fall back to Pairing Codes.
+// simultaneously holds an open /api/v1/nodes/pending/stream listener on EVERY bound
+// Hub, so Admin one-click approval on any Hub pushes and saves that Hub's Node Token
+// immediately without disturbing connections to other Hubs.
 func (s *Server) syncRegisteredArchitectWaiters() {
-	hub, err := s.store.DefaultHub()
-	if err != nil || hub == nil {
+	hubs, err := s.store.ListHubs()
+	if err != nil || len(hubs) == 0 {
 		s.stopAllArchitectWaiters()
 		return
 	}
@@ -584,57 +711,55 @@ func (s *Server) syncRegisteredArchitectWaiters() {
 		return
 	}
 
+	type waitSpec struct {
+		hub   agentcli.HubProfile
+		agent agentcli.AgentIdentity
+	}
+	want := make(map[string]waitSpec)
+	for i := range hubs {
+		hub := hubs[i]
+		for _, ag := range agents {
+			if ag.Role != agentcli.RoleArchitect {
+				continue
+			}
+			if _, hasLocal := s.snapshotLocalClient(ag.AgentID); hasLocal {
+				continue
+			}
+			if cred, cErr := s.store.LoadCredential(hub.HubID, ag.AgentID); cErr == nil && cred != nil && strings.TrimSpace(cred.Token) != "" {
+				continue
+			}
+			want[archWaitKey(hub.HubID, ag.AgentID)] = waitSpec{hub: hub, agent: ag}
+		}
+	}
+
 	s.archWaitMu.Lock()
-	if s.archWaitHubID != "" && s.archWaitHubID != hub.HubID {
-		for id, cancel := range s.archWaiters {
+	for key, cancel := range s.archWaiters {
+		if _, needed := want[key]; !needed {
 			cancel()
-			delete(s.archWaiters, id)
+			delete(s.archWaiters, key)
 		}
 	}
-	s.archWaitHubID = hub.HubID
-
-	want := make(map[string]agentcli.AgentIdentity)
-	for _, ag := range agents {
-		if ag.Role != agentcli.RoleArchitect {
-			continue
-		}
-		if _, hasLocal := s.snapshotLocalClient(ag.AgentID); hasLocal {
-			continue
-		}
-		if cred, cErr := s.store.LoadCredential(hub.HubID, ag.AgentID); cErr == nil && cred != nil && strings.TrimSpace(cred.Token) != "" {
-			continue
-		}
-		want[ag.AgentID] = ag
-	}
-
-	for id, cancel := range s.archWaiters {
-		if _, needed := want[id]; !needed {
-			cancel()
-			delete(s.archWaiters, id)
-		}
-	}
-
-	hubCopy := *hub
-	for id, ag := range want {
-		if _, already := s.archWaiters[id]; already {
+	for key, spec := range want {
+		if _, already := s.archWaiters[key]; already {
 			continue
 		}
 		waitCtx, cancel := context.WithCancel(context.Background())
-		s.archWaiters[id] = cancel
+		s.archWaiters[key] = cancel
 		s.archWaitWG.Add(1)
-		agCopy := ag
-		go func() {
+		hubCopy := spec.hub
+		agCopy := spec.agent
+		go func(k string) {
 			defer s.archWaitWG.Done()
-			s.runRegisteredArchitectApprovalLoop(waitCtx, &hubCopy, &agCopy)
-		}()
+			s.runRegisteredArchitectApprovalLoop(waitCtx, k, &hubCopy, &agCopy)
+		}(key)
 	}
 	s.archWaitMu.Unlock()
 }
 
-func (s *Server) runRegisteredArchitectApprovalLoop(ctx context.Context, hub *agentcli.HubProfile, agent *agentcli.AgentIdentity) {
+func (s *Server) runRegisteredArchitectApprovalLoop(ctx context.Context, key string, hub *agentcli.HubProfile, agent *agentcli.AgentIdentity) {
 	defer func() {
 		s.archWaitMu.Lock()
-		delete(s.archWaiters, agent.AgentID)
+		delete(s.archWaiters, key)
 		s.archWaitMu.Unlock()
 	}()
 	backoff := hubBridgeRetryBaseDelay
@@ -683,97 +808,125 @@ func (s *Server) stopAllArchitectWaiters() {
 		cancel()
 		delete(s.archWaiters, id)
 	}
-	s.archWaitHubID = ""
 	s.archWaitMu.Unlock()
 	s.archWaitWG.Wait()
 }
 
-// resyncLocalClient forces a restart of the client's upstream Hub bridge.
-func (s *Server) resyncLocalClient(clientID string) {
+// resyncLocalClientHub restarts ONLY the specified (clientID, hubID) upstream bridge,
+// leaving all other Hub connections for this client uninterrupted.
+func (s *Server) resyncLocalClientHub(clientID, hubID string) {
+	var cancel context.CancelFunc
 	s.localMu.Lock()
 	if c, ok := s.localClients[clientID]; ok {
-		if c.bridgeCancel != nil {
-			c.bridgeCancel()
-			c.bridgeCancel = nil
+		if link, exists := c.hubs[hubID]; exists {
+			cancel = link.cancel
+			delete(c.hubs, hubID)
 		}
-		c.bridgeHubID = ""
 	}
 	s.localMu.Unlock()
-	s.syncLocalClientToActiveHub(clientID)
+	if cancel != nil {
+		cancel()
+	}
+	s.syncLocalClientToAllHubs(clientID)
+	s.notifyUIStateChanged("client_hub_resync")
 }
 
-func (s *Server) syncLocalClientToActiveHub(clientID string) {
-	hub, err := s.store.DefaultHub()
-	if err != nil || hub == nil {
-		s.localMu.Lock()
-		if c, ok := s.localClients[clientID]; ok {
-			if c.bridgeCancel != nil {
-				c.bridgeCancel()
-				c.bridgeCancel = nil
+// syncLocalClientToAllHubs reconciles a local client's upstream bridges against ALL bound Hubs.
+// Existing healthy links for unchanged Hubs are never restarted.
+func (s *Server) syncLocalClientToAllHubs(clientID string) {
+	hubs, err := s.store.ListHubs()
+	if err != nil {
+		return
+	}
+	want := make(map[string]agentcli.HubProfile, len(hubs))
+	for _, h := range hubs {
+		want[h.HubID] = h
+	}
+
+	var toCancel []context.CancelFunc
+	type startSpec struct {
+		ctx context.Context
+		hub agentcli.HubProfile
+	}
+	var toStart []startSpec
+
+	s.localMu.Lock()
+	c, ok := s.localClients[clientID]
+	if !ok {
+		s.localMu.Unlock()
+		return
+	}
+	for hubID, link := range c.hubs {
+		desired, stillBound := want[hubID]
+		if !stillBound || link.HubURL != desired.URL {
+			if link.cancel != nil {
+				toCancel = append(toCancel, link.cancel)
 			}
-			c.bridgeHubID = ""
-			c.HubAlias = ""
-			c.HubID = ""
-			c.HubURL = ""
-			c.HubStatus = "unbound"
-			c.HubError = ""
+			delete(c.hubs, hubID)
+		} else {
+			// Keep existing live connection untouched; refresh alias metadata if changed.
+			link.HubAlias = desired.Alias
 		}
-		s.localMu.Unlock()
-		return
 	}
-
-	s.localMu.Lock()
-	c, ok := s.localClients[clientID]
-	if !ok {
-		s.localMu.Unlock()
-		return
-	}
-	if c.bridgeCancel != nil && c.bridgeHubID == hub.HubID {
-		s.localMu.Unlock()
-		return
-	}
-	if c.bridgeCancel != nil {
-		c.bridgeCancel()
-	}
-	bridgeCtx, cancel := context.WithCancel(context.Background())
-	c.bridgeCancel = cancel
-	c.bridgeHubID = hub.HubID
-	c.HubAlias = hub.Alias
-	c.HubID = hub.HubID
-	c.HubURL = hub.URL
-	if cred, credErr := s.store.LoadCredential(hub.HubID, clientID); credErr == nil && cred != nil && strings.TrimSpace(cred.Token) != "" {
-		c.HubStatus = "authorized"
-		if cred.NodeID != "" {
-			c.NodeID = cred.NodeID
+	for hubID, hub := range want {
+		if _, already := c.hubs[hubID]; already {
+			continue
 		}
-	} else {
-		c.HubStatus = "pending_approval"
+		bridgeCtx, cancel := context.WithCancel(context.Background())
+		link := &localClientHubLink{
+			HubID:     hub.HubID,
+			HubAlias:  hub.Alias,
+			HubURL:    hub.URL,
+			HubStatus: "pending_approval",
+			cancel:    cancel,
+		}
+		if cred, credErr := s.store.LoadCredential(hub.HubID, clientID); credErr == nil && cred != nil && strings.TrimSpace(cred.Token) != "" {
+			link.HubStatus = "authorized"
+			if cred.NodeID != "" {
+				link.NodeID = cred.NodeID
+			}
+		}
+		c.hubs[hubID] = link
+		s.localWG.Add(1)
+		toStart = append(toStart, startSpec{ctx: bridgeCtx, hub: hub})
 	}
-	c.HubError = ""
-	hubCopy := *hub
-	s.localWG.Add(1)
 	s.localMu.Unlock()
 
-	go func() {
-		defer s.localWG.Done()
-		s.runClientHubBridge(bridgeCtx, clientID, &hubCopy)
-	}()
+	for _, cancel := range toCancel {
+		cancel()
+	}
+	for _, spec := range toStart {
+		hubCopy := spec.hub
+		go func(ctx context.Context, h agentcli.HubProfile) {
+			defer s.localWG.Done()
+			s.runClientHubBridge(ctx, clientID, &h)
+		}(spec.ctx, hubCopy)
+	}
 }
 
-func (s *Server) setLocalClientHubState(clientID, status, nodeID, hubErr string) {
+func (s *Server) setLocalClientHubState(clientID, hubID, status, nodeID, hubErr string) {
+	changed := false
 	s.localMu.Lock()
-	defer s.localMu.Unlock()
-	c, ok := s.localClients[clientID]
-	if !ok {
-		return
+	if c, ok := s.localClients[clientID]; ok {
+		if link, exists := c.hubs[hubID]; exists {
+			if status != "" && link.HubStatus != status {
+				link.HubStatus = status
+				changed = true
+			}
+			if nodeID != "" && link.NodeID != nodeID {
+				link.NodeID = nodeID
+				changed = true
+			}
+			if link.HubError != hubErr {
+				link.HubError = hubErr
+				changed = true
+			}
+		}
 	}
-	if status != "" {
-		c.HubStatus = status
+	s.localMu.Unlock()
+	if changed {
+		s.notifyUIStateChanged("client_hub_state")
 	}
-	if nodeID != "" {
-		c.NodeID = nodeID
-	}
-	c.HubError = hubErr
 }
 
 func (s *Server) runClientHubBridge(ctx context.Context, clientID string, hub *agentcli.HubProfile) {
@@ -783,9 +936,10 @@ func (s *Server) runClientHubBridge(ctx context.Context, clientID string, hub *a
 		if !ok {
 			return
 		}
+		linkSnap := snap.Hubs[hub.HubID]
 		cred, credErr := s.store.LoadCredential(hub.HubID, clientID)
 		token := ""
-		nodeID := snap.NodeID
+		nodeID := linkSnap.NodeID
 		if credErr == nil && cred != nil {
 			token = strings.TrimSpace(cred.Token)
 			if strings.TrimSpace(cred.NodeID) != "" {
@@ -793,9 +947,9 @@ func (s *Server) runClientHubBridge(ctx context.Context, clientID string, hub *a
 			}
 		}
 
-		// 1. Unauthorized: announce client to Hub and wait for Admin one-click approval.
+		// 1. Unauthorized: announce client to this Hub and wait for Admin one-click approval.
 		if token == "" {
-			s.setLocalClientHubState(clientID, "pending_approval", nodeID, "")
+			s.setLocalClientHubState(clientID, hub.HubID, "pending_approval", nodeID, "")
 			agentIdent := &agentcli.AgentIdentity{
 				AgentID: snap.ClientID,
 				Host:    snap.Host,
@@ -806,7 +960,7 @@ func (s *Server) runClientHubBridge(ctx context.Context, clientID string, hub *a
 				return
 			}
 			if err != nil {
-				s.setLocalClientHubState(clientID, "pending_approval", nodeID, err.Error())
+				s.setLocalClientHubState(clientID, hub.HubID, "pending_approval", nodeID, err.Error())
 				if !sleepContext(ctx, backoff) {
 					return
 				}
@@ -814,14 +968,14 @@ func (s *Server) runClientHubBridge(ctx context.Context, clientID string, hub *a
 				continue
 			}
 			if saveErr := s.saveClientNodeToken(hub, snap, approvedNodeID, approvedToken); saveErr != nil {
-				s.setLocalClientHubState(clientID, "error", approvedNodeID, saveErr.Error())
+				s.setLocalClientHubState(clientID, hub.HubID, "error", approvedNodeID, saveErr.Error())
 				if !sleepContext(ctx, backoff) {
 					return
 				}
 				continue
 			}
 			backoff = hubBridgeRetryBaseDelay
-			s.setLocalClientHubState(clientID, "authorized", approvedNodeID, "")
+			s.setLocalClientHubState(clientID, hub.HubID, "authorized", approvedNodeID, "")
 			continue
 		}
 
@@ -833,12 +987,12 @@ func (s *Server) runClientHubBridge(ctx context.Context, clientID string, hub *a
 			}
 			if errors.Is(err, errUpstreamUnauthorized) {
 				_ = s.store.DeleteCredential(hub.HubID, clientID)
-				s.setLocalClientHubState(clientID, "pending_approval", nodeID, "token revoked or expired on Hub")
+				s.setLocalClientHubState(clientID, hub.HubID, "pending_approval", nodeID, "token revoked or expired on Hub")
 				backoff = hubBridgeRetryBaseDelay
 				continue
 			}
 			if err != nil {
-				s.setLocalClientHubState(clientID, "authorized", nodeID, err.Error())
+				s.setLocalClientHubState(clientID, hub.HubID, "authorized", nodeID, err.Error())
 			}
 		} else {
 			err := s.runAuthorizedArchitectUpstream(ctx, clientID, hub, token, nodeID)
@@ -847,12 +1001,12 @@ func (s *Server) runClientHubBridge(ctx context.Context, clientID string, hub *a
 			}
 			if errors.Is(err, errUpstreamUnauthorized) {
 				_ = s.store.DeleteCredential(hub.HubID, clientID)
-				s.setLocalClientHubState(clientID, "pending_approval", nodeID, "token revoked or expired on Hub")
+				s.setLocalClientHubState(clientID, hub.HubID, "pending_approval", nodeID, "token revoked or expired on Hub")
 				backoff = hubBridgeRetryBaseDelay
 				continue
 			}
 			if err != nil {
-				s.setLocalClientHubState(clientID, "authorized", nodeID, err.Error())
+				s.setLocalClientHubState(clientID, hub.HubID, "authorized", nodeID, err.Error())
 			}
 		}
 		if !sleepContext(ctx, backoff) {
@@ -933,6 +1087,36 @@ func (s *Server) registerExecutorUpstream(ctx context.Context, snap localClientS
 	return nil
 }
 
+// tagSSEFrameWithHub injects originating Hub routing metadata (_hub_id / _hub_alias)
+// into every JSON SSE frame forwarded to the local executor bridge so concurrent
+// tasks/helpers from multiple Hubs route callbacks and CLI hints to the exact Hub.
+func tagSSEFrameWithHub(rawData string, hub *agentcli.HubProfile) string {
+	if hub == nil {
+		return rawData
+	}
+	trimmed := strings.TrimSpace(rawData)
+	if !strings.HasPrefix(trimmed, "{") {
+		return rawData
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+		return rawData
+	}
+	obj["_hub_id"] = hub.HubID
+	obj["_hub_alias"] = hub.Alias
+	if _, exists := obj["hub_id"]; !exists {
+		obj["hub_id"] = hub.HubID
+	}
+	if _, exists := obj["hub_alias"]; !exists {
+		obj["hub_alias"] = hub.Alias
+	}
+	encoded, err := json.Marshal(obj)
+	if err != nil {
+		return rawData
+	}
+	return string(encoded)
+}
+
 func (s *Server) runAuthorizedExecutorUpstream(ctx context.Context, clientID string, hub *agentcli.HubProfile, token, nodeID string) error {
 	snap, ok := s.snapshotLocalClient(clientID)
 	if !ok {
@@ -944,10 +1128,14 @@ func (s *Server) runAuthorizedExecutorUpstream(ctx context.Context, clientID str
 	if err != nil {
 		return err
 	}
-	s.setLocalClientHubState(clientID, "authorized", nodeID, "")
+	s.setLocalClientHubState(clientID, hub.HubID, "authorized", nodeID, "")
 
-	// Notify local bridge that Hub channel is live (so it can run reconnect hydration).
-	connPayload, _ := json.Marshal(map[string]any{"hub_alias": hub.Alias, "client_id": clientID})
+	// Notify local bridge that this Hub channel is live (so it can hydrate managed sessions for this Hub).
+	connPayload, _ := json.Marshal(map[string]any{
+		"hub_id":    hub.HubID,
+		"hub_alias": hub.Alias,
+		"client_id": clientID,
+	})
 	s.publishLocalSSE(clientID, localSSEFrame{Event: "hub_connected", Data: string(connPayload)})
 
 	// Background executor heartbeat while SSE stream is open.
@@ -999,7 +1187,7 @@ func (s *Server) runAuthorizedExecutorUpstream(ctx context.Context, clientID str
 			if len(dataLines) > 0 {
 				s.publishLocalSSE(clientID, localSSEFrame{
 					Event: eventName,
-					Data:  strings.Join(dataLines, "\n"),
+					Data:  tagSSEFrameWithHub(strings.Join(dataLines, "\n"), hub),
 				})
 			}
 			eventName = ""
@@ -1057,7 +1245,7 @@ func (s *Server) runAuthorizedArchitectUpstream(ctx context.Context, clientID st
 		if nid := stringField(body, "node_id"); nid != "" {
 			nodeID = nid
 		}
-		s.setLocalClientHubState(clientID, "authorized", nodeID, "")
+		s.setLocalClientHubState(clientID, hub.HubID, "authorized", nodeID, "")
 		return nil
 	}
 	if err := sendHello(); err != nil {
@@ -1118,15 +1306,22 @@ func (s *Server) shutdownLocalClients() {
 	}
 	s.localMu.Unlock()
 	for _, c := range clients {
-		if c.bridgeCancel != nil {
-			c.bridgeCancel()
-		}
 		s.localMu.Lock()
+		cancels := make([]context.CancelFunc, 0, len(c.hubs))
+		for _, link := range c.hubs {
+			if link.cancel != nil {
+				cancels = append(cancels, link.cancel)
+			}
+		}
+		c.hubs = make(map[string]*localClientHubLink)
 		for ch := range c.sseSubs {
 			close(ch)
 			delete(c.sseSubs, ch)
 		}
 		s.localMu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
 	}
 	s.localWG.Wait()
 }

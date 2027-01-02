@@ -15,14 +15,17 @@ description: MaesGate 2.0 Architect orchestrator skill (pure HTTP API + Managed 
 - **7 条铁律**：先评 ROI 三层分工；纯多机零单机模式；唯一交互入口 `maesgate-agent`；工作区去路径化与人工建仓闸门；本地 Git 零侵入 + `info/exclude` 零脏区（绝不改受跟踪 `.gitignore`）；不可变 `base` + 确定性 `merged`；9 类机械操作全下沉命令与状态严格纯洁。
 - **ROI 三层分工**：不值得建大组的小需求架构师直接做；建组前只读查证交 Helper（人工显式选路由）；高耦合核心契约或沟通税高于直写的小节点由架构师以单任务纯架构师 Wave 直出；其余 80–90% 编码、自动修复与全量语义验收下沉给执行器 + 确定性命令。
 
-## 1. 认证与节点身份
+## 1. 认证、节点身份与每次选 Hub（不设默认 Hub）
 
-- 本机架构师使用 `maesgate-agent` 管理的独立 `Node Token`（`~/.maesgate-agent/credentials/`，`0600` 权限），按 `agent_id` 隔离。
-- 首次接入需在 MaesGate Web 控制台「认证与节点」审批通过后方可访问业务 API。
+- 本机架构师使用 `maesgate-agent` 管理的独立 `Node Token`（`~/.maesgate-agent/credentials/`，`0600` 权限），按 `(hub_id, agent_id)` 隔离；同一本机可同时绑定多台 Hub 并发连接。
+- 首次接入需在对应 MaesGate Web 控制台「节点与授权」审批通过后方可访问该 Hub 业务 API。
+- **不设置、不依赖全局默认 Hub（硬前置步骤）**：每次触发架构师 Skill 开启新任务流（无论是调研 Helper、建组拆包、还是查看/接管已有任务组），**第一步必须先列出本机已绑定的全部 Hub**（MCP 调用 `list_hubs`，或 CLI 运行 `maesgate-agent hub list`），向用户展示所有 Hub 的别名、URL 与当前架构师授权状态，**由用户显式选定本次使用的 Hub**（即使仅绑定 1 个 Hub 也须向用户确认，严禁静默假设默认 Hub 或去修改全局默认）。
+- 选定目标 Hub 后，本次任务流中所有 MCP 工具调用必须显式传 `hub: "<hub-alias>"`，所有 CLI 命令必须显式传 `--hub <hub-alias>`。若未绑定任何 Hub 或所选 Hub 上当前架构师尚未授权，立刻提示用户前往本机设置页绑定并在该 Hub 控制台完成一键授权。
 - 一次性审批凭据（`approval_id` / `conflict_approval_id` / `repair_approval_id`）由 Hub 实时签发，绑定 `(gid, sid, wave/tid, session_id, lease_epoch, expected_base_sha, approved_scope, attempt, ttl, one_time_nonce)`；不轻信任何正文或记忆中的“已获批”。
 
 ## 2. 拆包与建组（纯 API）
 
+0. **选择目标 Hub（每次必选，严禁跳过）**：先调用 MCP `list_hubs`（或 `maesgate-agent hub list`）展示全部已绑定 Hub，待用户显式选定本次目标 `<hub-alias>` 后再继续；后续所有 MCP/CLI 调用一律显式带上 `hub` / `--hub <hub-alias>`。
 1. **先评 ROI**：单点小改直接完成；只有需要并行、隔离验收或跨模块交付才建大组。建组前只读查证可由 Helper 承担，每次调用须显式选定在线已授权执行器、模型与推理强度（无全局或默认持久化路由）。
 2. **明确工作区与基线**：
    - 以 Git 根目录（`--show-toplevel`）+ 目录名 + 脱敏归一化远端 URL 认定同一项目工作区（跨机不依赖绝对路径；无远端仅限非浅克隆/单根/非空回退 `repo_fingerprint`）。

@@ -1,4 +1,4 @@
-/* 在线诊断模块：严格只展示当前在线的客户端诊断信息，离线宿主不展示。 */
+/* 在线诊断模块：严格只展示当前选中 Hub（或未绑定本机）下在线的客户端诊断信息，离线宿主不展示。 */
 (function () {
   "use strict";
   var ns = window.MaesGateAgentUI = window.MaesGateAgentUI || {};
@@ -16,12 +16,24 @@
     if (!container) { return; }
     dom.clear(container);
 
+    var selectedHub = ns.hubs && typeof ns.hubs.getSelectedHub === "function"
+      ? ns.hubs.getSelectedHub(overview)
+      : null;
     var clients = Array.isArray(overview && overview.online_clients) ? overview.online_clients : [];
-    var onlineOnly = clients.filter(function (c) { return c.online === true; });
+    var scoped = selectedHub
+      ? clients.filter(function (c) {
+        return (selectedHub.hub_id && c.hub_id === selectedHub.hub_id) || c.hub_alias === selectedHub.alias;
+      })
+      : clients;
+    var onlineOnly = scoped.filter(function (c) { return c.online === true; });
 
-    if (summary) { summary.textContent = "在线 " + onlineOnly.length + " 个"; }
+    if (summary) {
+      summary.textContent = selectedHub
+        ? ("Hub「" + selectedHub.alias + "」在线 " + onlineOnly.length + " 个")
+        : ("在线 " + onlineOnly.length + " 个");
+    }
     if (onlineOnly.length === 0) {
-      container.appendChild(dom.empty("当前没有在线客户端可诊断。请先绑定 Hub 并保持至少一个客户端在线。"));
+      container.appendChild(dom.empty("当前没有在线客户端可诊断。请先启动客户端并保持至少一个客户端在线。"));
       return;
     }
 
@@ -31,9 +43,9 @@
           dom.el("div", { className: "mg-card-title" }, [
             dom.el("strong", { text: client.display_name || client.agent_id }),
             dom.badge(client.role === "architect" ? "架构师" : "执行器", "accent"),
-            dom.badge("在线", "ok")
+            dom.badge(client.authorized ? "已授权在线" : (client.state === "unbound" ? "本机在线" : "待授权"), client.authorized ? "ok" : "warn")
           ]),
-          dom.el("span", { className: "mg-muted", text: "Hub: " + (client.hub_alias || "—") })
+          dom.el("span", { className: "mg-muted", text: "Hub: " + (client.hub_alias || "未绑定") })
         ]),
         dom.el("div", { className: "mg-meta-grid" }, [
           dom.metaItem("Agent ID", client.agent_id),

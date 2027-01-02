@@ -41,15 +41,17 @@ type onlineClientView struct {
 	Role           string              `json:"role"`
 	Profile        string              `json:"profile,omitempty"`
 	Source         string              `json:"source"`
+	HubID          string              `json:"hub_id,omitempty"`
 	HubAlias       string              `json:"hub_alias"`
 	HubURL         string              `json:"hub_url"`
+	HubError       string              `json:"hub_error,omitempty"`
 	NodeID         string              `json:"node_id,omitempty"`
 	Hostname       string              `json:"hostname,omitempty"`
 	IsLocalHost    bool                `json:"is_local_host"`
 	Online         bool                `json:"online"`
 	Authorized     bool                `json:"authorized"`
 	AuthStatus     string              `json:"auth_status"`
-	State          string              `json:"state"` // "online" | "pending_approval"
+	State          string              `json:"state"` // "unbound" | "pending_approval" | "online"
 	ModelsCount    int                 `json:"models_count"`
 	Models         []executorModelView `json:"models,omitempty"`
 	ActiveTasks    int                 `json:"active_tasks"`
@@ -67,10 +69,12 @@ type onlineClientView struct {
 
 type hubView struct {
 	agentcli.HubProfile
-	IsDefault   bool            `json:"is_default"`
-	OnlineCount int             `json:"online_count"`
-	HubError    string          `json:"hub_error,omitempty"`
-	Agents      []hubAgentState `json:"agents"`
+	IsDefault       bool            `json:"is_default"`
+	OnlineCount     int             `json:"online_count"`
+	AuthorizedCount int             `json:"authorized_count"`
+	PendingCount    int             `json:"pending_count"`
+	HubError        string          `json:"hub_error,omitempty"`
+	Agents          []hubAgentState `json:"agents"`
 }
 
 type hubAgentState struct {
@@ -151,10 +155,24 @@ func (s *Server) snapshotConnections() map[string]connectionView {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
 	out := make(map[string]connectionView, len(s.connections))
-	for id, st := range s.connections {
-		out[id] = st.viewLocked()
+	for key, st := range s.connections {
+		out[key] = st.viewLocked()
 	}
 	return out
+}
+
+func findConnection(conns map[string]connectionView, hubAlias, agentID string) (connectionView, bool) {
+	if hubAlias != "" {
+		if c, ok := conns[connKey(hubAlias, agentID)]; ok {
+			return c, true
+		}
+	}
+	for _, c := range conns {
+		if c.AgentID == agentID && (hubAlias == "" || c.Hub == hubAlias) {
+			return c, true
+		}
+	}
+	return connectionView{}, false
 }
 
 func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewPayload, error) {
@@ -186,12 +204,14 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 	hubViews := make([]hubView, 0, len(hubs))
 	hubExecutorGroups := make([]hubExecutorGroup, 0, len(hubs))
 	executorByKey := make(map[string]*hubExecutorView)
-	var defaultHubProfile *agentcli.HubProfile
+	executorsByHub := make(map[string]map[string]*hubExecutorView, len(hubs))
+	hubIndexByID := make(map[string]int, len(hubs))
+
 	for i := range hubs {
 		hub := &hubs[i]
-		if hub.Alias == defaultAlias || (defaultAlias == "" && i == 0) {
-			defaultHubProfile = hub
-		}
+		hubIndexByID[hub.HubID] = i
+		perHubIndex := make(map[string]*hubExecutorView)
+		executorsByHub[hub.HubID] = perHubIndex
 		view := hubView{HubProfile: *hub, IsDefault: hub.Alias == defaultAlias, Agents: []hubAgentState{}}
 		for _, agent := range agents {
 			state := hubAgentState{AgentID: agent.AgentID, Role: agent.Role, Source: "cli"}
@@ -213,7 +233,7 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 		}
 		if includeExecutors {
 			group := hubExecutorGroup{HubID: hub.HubID, Alias: hub.Alias, URL: hub.URL, Executors: []hubExecutorView{}}
-			executors, hubErr := s.fetchHubExecutors(ctx, hub, executorByKey)
+			executors, hubErr := s.fetchHubExecutors(ctx, hub, executorByKey, perHubIndex)
 			if hubErr != nil {
 				// Not having an approved credential yet is the normal pending state, not a connection error.
 				if !strings.Contains(hubErr.Error(), "no authorized local credential") {
@@ -222,93 +242,122 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 				}
 			} else {
 				group.Executors = executors
-				for _, ex := range executors {
-					if ex.Status == "online" {
-						view.OnlineCount++
-					}
-				}
 			}
 			hubExecutorGroups = append(hubExecutorGroups, group)
 		}
 		hubViews = append(hubViews, view)
 	}
 
-	// Build local live clients FIRST: every client connected to local maesgate-agent
-	// is visible immediately regardless of whether a Hub is bound or authorized.
 	agentViews := make([]agentView, 0, len(agents)+len(bridges))
 	localHost := hostname()
 	onlineClients := make([]onlineClientView, 0, len(agents)+len(bridges))
-	seenClientKeys := make(map[string]bool)
+	seenByHub := make(map[string]bool) // key: hubID + ":" + clientID (or ":" + clientID when unbound)
 
 	activeLocal := s.listActiveLocalClients()
+	localClientIDs := make(map[string]bool, len(activeLocal))
 	for _, lc := range activeLocal {
-		hubAlias := lc.HubAlias
-		hubURL := lc.HubURL
-		if hubAlias == "" && defaultHubProfile != nil {
-			hubAlias = defaultHubProfile.Alias
-			hubURL = defaultHubProfile.URL
-		}
-		state := "unbound"
-		authorized := false
-		authStatus := "unbound"
-		switch lc.HubStatus {
-		case "authorized":
-			state = "online"
-			authorized = true
-			authStatus = "authorized"
-		case "pending_approval":
-			state = "pending_approval"
-			authStatus = "pending"
-		default:
-			if defaultHubProfile != nil {
-				state = "pending_approval"
-				authStatus = "pending"
-			}
-		}
-		credPath := ""
-		if defaultHubProfile != nil && authorized {
-			if p, pErr := s.store.CredentialPath(defaultHubProfile.HubID, lc.ClientID); pErr == nil {
-				credPath = p
-			}
-		}
-		key := hubAlias + ":" + lc.ClientID
-		seenClientKeys[key] = true
-		seenClientKeys[lc.ClientID] = true
-		activeTasks := 0
-		if ex := findExecutor(executorByKey, lc.ClientID, lc.NodeID); ex != nil {
-			activeTasks = ex.ActiveTasks
-		}
-		onlineClients = append(onlineClients, onlineClientView{
-			ID:             lc.ClientID,
-			AgentID:        lc.ClientID,
-			DisplayName:    firstNonEmptyStr(lc.DisplayName, hostDisplayName(lc.Host, lc.Profile)),
-			Host:           lc.Host,
-			Role:           lc.Role,
-			Profile:        lc.Profile,
-			Source:         "local_client",
-			HubAlias:       hubAlias,
-			HubURL:         hubURL,
-			NodeID:         lc.NodeID,
-			Hostname:       localHost,
-			IsLocalHost:    true,
-			Online:         true,
-			Authorized:     authorized,
-			AuthStatus:     authStatus,
-			State:          state,
-			ModelsCount:    len(lc.Models),
-			Models:         lc.Models,
-			ActiveTasks:    activeTasks,
-			LastSeenAt:     lc.LastSeenAt.UTC().Format(time.RFC3339),
-			Connected:      true,
-			CredentialPath: credPath,
-			MCPCommand:     "maesgate-agent mcp --host " + lc.Host + " --role " + lc.Role,
-			CanWaitAuth:    hubAlias != "" && !authorized,
-			CanPair:        hubAlias != "" && !authorized,
-			CanTest:        hubAlias != "" && authorized,
-			CanUnbind:      hubAlias != "" && authorized,
-		})
+		localClientIDs[lc.ClientID] = true
 	}
 
+	// 1. Local live clients (executors & MCP-online architects connected to local maesgate-agent).
+	// Before any Hub is bound, emit unbound cards; once Hubs are bound, emit one status card per
+	// bound Hub so every Hub Tab independently reflects that client's authorization & online state.
+	if len(hubs) == 0 {
+		for _, lc := range activeLocal {
+			seenByHub[":"+lc.ClientID] = true
+			onlineClients = append(onlineClients, onlineClientView{
+				ID:          lc.ClientID,
+				AgentID:     lc.ClientID,
+				DisplayName: firstNonEmptyStr(lc.DisplayName, hostDisplayName(lc.Host, lc.Profile)),
+				Host:        lc.Host,
+				Role:        lc.Role,
+				Profile:     lc.Profile,
+				Source:      "local_client",
+				Hostname:    localHost,
+				IsLocalHost: true,
+				Online:      true,
+				Authorized:  false,
+				AuthStatus:  "unbound",
+				State:       "unbound",
+				ModelsCount: len(lc.Models),
+				Models:      lc.Models,
+				LastSeenAt:  lc.LastSeenAt.UTC().Format(time.RFC3339),
+				Connected:   true,
+				MCPCommand:  "maesgate-agent mcp --host " + lc.Host + " --role " + lc.Role,
+			})
+		}
+	} else {
+		for i := range hubs {
+			hub := &hubs[i]
+			perHubExec := executorsByHub[hub.HubID]
+			for _, lc := range activeLocal {
+				link, hasLink := lc.Hubs[hub.HubID]
+				state := "pending_approval"
+				authorized := false
+				authStatus := "pending"
+				nodeID := ""
+				hubErr := ""
+				if hasLink {
+					nodeID = link.NodeID
+					hubErr = link.HubError
+					if link.HubStatus == "authorized" {
+						state = "online"
+						authorized = true
+						authStatus = "authorized"
+					}
+				} else if cred, cErr := s.store.LoadCredential(hub.HubID, lc.ClientID); cErr == nil && cred != nil && strings.TrimSpace(cred.Token) != "" {
+					state = "online"
+					authorized = true
+					authStatus = "authorized"
+					nodeID = cred.NodeID
+				}
+				credPath := ""
+				if authorized {
+					if p, pErr := s.store.CredentialPath(hub.HubID, lc.ClientID); pErr == nil {
+						credPath = p
+					}
+				}
+				activeTasks := 0
+				if ex := findExecutor(perHubExec, lc.ClientID, nodeID); ex != nil {
+					activeTasks = ex.ActiveTasks
+				}
+				seenByHub[hub.HubID+":"+lc.ClientID] = true
+				onlineClients = append(onlineClients, onlineClientView{
+					ID:             lc.ClientID,
+					AgentID:        lc.ClientID,
+					DisplayName:    firstNonEmptyStr(lc.DisplayName, hostDisplayName(lc.Host, lc.Profile)),
+					Host:           lc.Host,
+					Role:           lc.Role,
+					Profile:        lc.Profile,
+					Source:         "local_client",
+					HubID:          hub.HubID,
+					HubAlias:       hub.Alias,
+					HubURL:         hub.URL,
+					HubError:       hubErr,
+					NodeID:         nodeID,
+					Hostname:       localHost,
+					IsLocalHost:    true,
+					Online:         true,
+					Authorized:     authorized,
+					AuthStatus:     authStatus,
+					State:          state,
+					ModelsCount:    len(lc.Models),
+					Models:         lc.Models,
+					ActiveTasks:    activeTasks,
+					LastSeenAt:     lc.LastSeenAt.UTC().Format(time.RFC3339),
+					Connected:      true,
+					CredentialPath: credPath,
+					MCPCommand:     "maesgate-agent mcp --host " + lc.Host + " --role " + lc.Role,
+					CanWaitAuth:    !authorized,
+					CanPair:        !authorized,
+					CanTest:        authorized,
+					CanUnbind:      authorized,
+				})
+			}
+		}
+	}
+
+	// 2. Registered CLI identities (including architects not currently connected via /local/v1).
 	for _, agent := range agents {
 		view := agentView{AgentIdentity: agent, Source: "cli", Hubs: []agentHubState{}, Hostname: localHost, IsLocalHost: true}
 		lookupKeys := []string{agent.AgentID}
@@ -326,8 +375,7 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 			view.Hubs = append(view.Hubs, state)
 		}
 		applyExecutorOverlay(&view, findExecutor(executorByKey, lookupKeys...))
-		conn, hasConn := conns[agent.AgentID]
-		if hasConn && conn.Status == "running" {
+		if conn, hasConn := findConnection(conns, "", agent.AgentID); hasConn && conn.Status == "running" {
 			view.Online = true
 			view.AuthStatus = "active"
 			if conn.NodeID != "" {
@@ -338,14 +386,8 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 			}
 		}
 
-		// Architect identities (e.g. Antigravity, Claude Code, DSH architect) are never
-		// listed in /api/v1/executors. Before a Hub is bound, show them in online_clients
-		// with state="unbound" using the exact same local-first lifecycle as executors;
-		// once a Hub is bound, refresh their live status via POST /api/v1/nodes/hello so:
-		//   1) Unauthorized architects immediately appear in Hub Console for one-click approval;
-		//   2) Authorized architects immediately reflect Online=true.
-		if agent.Role == agentcli.RoleArchitect && defaultHubProfile == nil && !seenClientKeys[agent.AgentID] {
-			seenClientKeys[agent.AgentID] = true
+		if agent.Role == agentcli.RoleArchitect && len(hubs) == 0 && !localClientIDs[agent.AgentID] && !seenByHub[":"+agent.AgentID] {
+			seenByHub[":"+agent.AgentID] = true
 			view.Online = true
 			view.AuthStatus = "unbound"
 			onlineClients = append(onlineClients, onlineClientView{
@@ -364,79 +406,103 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 				MCPCommand:  "maesgate-agent mcp --host " + agent.Host + " --role " + agent.Role,
 			})
 		}
-		if includeExecutors && agent.Role == agentcli.RoleArchitect && defaultHubProfile != nil && !seenClientKeys[agent.AgentID] {
-			hubAuth := false
-			credPath := ""
-			if _, cErr := s.store.LoadCredential(defaultHubProfile.HubID, agent.AgentID); cErr == nil {
-				hubAuth = true
-				if p, pErr := s.store.CredentialPath(defaultHubProfile.HubID, agent.AgentID); pErr == nil {
-					credPath = p
-				}
-			}
-			hello := s.pingAgentHello(ctx, defaultHubProfile, agent)
-			if hello.NodeID != "" {
-				view.NodeID = hello.NodeID
-			}
-			if hello.Error == "" {
-				if hubAuth || strings.EqualFold(hello.Status, "active") {
-					view.Online = true
-					view.AuthStatus = "active"
-					view.LastSeenAt = time.Now().UTC().Format(time.RFC3339)
-				} else {
-					view.AuthStatus = "pending"
-				}
-			} else if hubAuth && !view.Online {
-				view.AuthStatus = "offline"
-			} else if !hubAuth {
-				view.AuthStatus = "pending"
-			}
 
-			state := "pending_approval"
-			if view.Online {
-				state = "online"
-				for i := range hubViews {
-					if hubViews[i].Alias == defaultHubProfile.Alias {
-						hubViews[i].OnlineCount++
+		if includeExecutors && agent.Role == agentcli.RoleArchitect && len(hubs) > 0 && !localClientIDs[agent.AgentID] {
+			for i := range hubs {
+				hub := &hubs[i]
+				if seenByHub[hub.HubID+":"+agent.AgentID] {
+					continue
+				}
+				hubAuth := false
+				credPath := ""
+				nodeID := ""
+				if cred, cErr := s.store.LoadCredential(hub.HubID, agent.AgentID); cErr == nil && cred != nil {
+					hubAuth = true
+					nodeID = strings.TrimSpace(cred.NodeID)
+					if p, pErr := s.store.CredentialPath(hub.HubID, agent.AgentID); pErr == nil {
+						credPath = p
 					}
 				}
-			}
-			// Show architect in OnlineClients whenever online OR awaiting one-click approval on the bound Hub.
-			if (view.Online || !hubAuth) && !seenClientKeys[agent.AgentID] {
-				key := defaultHubProfile.Alias + ":" + agent.AgentID
-				seenClientKeys[key] = true
-				onlineClients = append(onlineClients, onlineClientView{
-					ID:             agent.AgentID,
-					AgentID:        agent.AgentID,
-					DisplayName:    hostDisplayName(agent.Host, ""),
-					Host:           agent.Host,
-					Role:           agent.Role,
-					Source:         "architect",
-					HubAlias:       defaultHubProfile.Alias,
-					HubURL:         defaultHubProfile.URL,
-					NodeID:         view.NodeID,
-					Hostname:       localHost,
-					IsLocalHost:    true,
-					Online:         view.Online,
-					Authorized:     hubAuth,
-					AuthStatus:     firstNonEmptyStr(view.AuthStatus, "pending"),
-					State:          state,
-					LastSeenAt:     view.LastSeenAt,
-					Connected:      hasConn && conn.Status == "running",
-					CredentialPath: credPath,
-					MCPCommand:     "maesgate-agent mcp --host " + agent.Host + " --role " + agent.Role,
-					ConnectCommand: "maesgate-agent connect --hub " + defaultHubProfile.Alias + " --agent " + agent.AgentID,
-					CanWaitAuth:    !hubAuth,
-					CanPair:        !hubAuth,
-					CanTest:        hubAuth,
-					CanUnbind:      hubAuth,
-					CanConnect:     hubAuth,
-				})
+				conn, hasConn := findConnection(conns, hub.Alias, agent.AgentID)
+				hubOnline := hasConn && conn.Status == "running"
+				authStatus := ""
+				lastSeen := ""
+				if hasConn && conn.LastHeartbeatAt != "" {
+					lastSeen = conn.LastHeartbeatAt
+				}
+				if hasConn && conn.NodeID != "" && nodeID == "" {
+					nodeID = conn.NodeID
+				}
+				hello := s.pingAgentHello(ctx, hub, agent)
+				if hello.NodeID != "" {
+					nodeID = hello.NodeID
+					if view.NodeID == "" {
+						view.NodeID = hello.NodeID
+					}
+				}
+				hubErr := ""
+				if hello.Error == "" {
+					if hubAuth || strings.EqualFold(hello.Status, "active") {
+						hubOnline = true
+						authStatus = "active"
+						lastSeen = time.Now().UTC().Format(time.RFC3339)
+						view.Online = true
+						view.AuthStatus = "active"
+						view.LastSeenAt = lastSeen
+					} else {
+						authStatus = "pending"
+					}
+				} else if hubAuth && !hubOnline {
+					authStatus = "offline"
+					hubErr = hello.Error
+				} else if !hubAuth {
+					authStatus = "pending"
+					hubErr = hello.Error
+				}
+
+				state := "pending_approval"
+				if hubOnline {
+					state = "online"
+				}
+				if hubOnline || !hubAuth {
+					seenByHub[hub.HubID+":"+agent.AgentID] = true
+					onlineClients = append(onlineClients, onlineClientView{
+						ID:             agent.AgentID,
+						AgentID:        agent.AgentID,
+						DisplayName:    hostDisplayName(agent.Host, ""),
+						Host:           agent.Host,
+						Role:           agent.Role,
+						Source:         "architect",
+						HubID:          hub.HubID,
+						HubAlias:       hub.Alias,
+						HubURL:         hub.URL,
+						HubError:       hubErr,
+						NodeID:         nodeID,
+						Hostname:       localHost,
+						IsLocalHost:    true,
+						Online:         hubOnline,
+						Authorized:     hubAuth,
+						AuthStatus:     firstNonEmptyStr(authStatus, "pending"),
+						State:          state,
+						LastSeenAt:     lastSeen,
+						Connected:      hasConn && conn.Status == "running",
+						CredentialPath: credPath,
+						MCPCommand:     "maesgate-agent mcp --host " + agent.Host + " --role " + agent.Role,
+						ConnectCommand: "maesgate-agent connect --hub " + hub.Alias + " --agent " + agent.AgentID,
+						CanWaitAuth:    !hubAuth,
+						CanPair:        !hubAuth,
+						CanTest:        hubAuth,
+						CanUnbind:      hubAuth,
+						CanConnect:     hubAuth,
+					})
+				}
 			}
 		}
 
 		agentViews = append(agentViews, view)
 	}
 
+	// 3. Legacy bridge credential files (for compatibility with direct-mode bridges).
 	for _, bridge := range bridges {
 		view := agentView{
 			AgentIdentity: agentcli.AgentIdentity{
@@ -464,8 +530,8 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 		agentViews = append(agentViews, view)
 	}
 
-	// Add every genuinely online (or pending_approval) executor from bound Hub(s).
-	// Each running DSH profile (e.g. dsh-web, dsh-desktop) gets its own distinct card.
+	// 4. Hub-reported online/pending executors (e.g. remote executors in the cluster or
+	// direct-mode executors not connected via this machine's local gateway).
 	for _, group := range hubExecutorGroups {
 		for _, ex := range group.Executors {
 			isOnline := ex.Status == "online"
@@ -473,11 +539,11 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 			if !isOnline && !isPending {
 				continue
 			}
-			key := group.Alias + ":" + ex.ExecutorID
-			if seenClientKeys[key] || seenClientKeys[ex.ExecutorID] {
+			key := group.HubID + ":" + ex.ExecutorID
+			if seenByHub[key] {
 				continue
 			}
-			seenClientKeys[key] = true
+			seenByHub[key] = true
 			bridge, hasBridge := bridgeByID[ex.ExecutorID]
 			hostApp := strings.ToLower(strings.TrimSpace(ex.Kind))
 			if hostApp == "" {
@@ -491,12 +557,12 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 			if !isOnline && isPending {
 				state = "pending_approval"
 			}
-			authorized := !isPending && (strings.EqualFold(ex.AuthStatus, "active") || hasBridge && bridge.HasToken || isOnline)
+			authorized := !isPending && (strings.EqualFold(ex.AuthStatus, "active") || strings.EqualFold(ex.AuthStatus, "authorized") || (hasBridge && bridge.HasToken) || isOnline)
 			credPath := ""
 			if hasBridge {
 				credPath = bridge.FilePath
 			}
-			conn, hasConn := conns[ex.ExecutorID]
+			conn, hasConn := findConnection(conns, group.Alias, ex.ExecutorID)
 			onlineClients = append(onlineClients, onlineClientView{
 				ID:             ex.ExecutorID,
 				AgentID:        ex.ExecutorID,
@@ -505,6 +571,7 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 				Role:           agentcli.RoleExecutor,
 				Profile:        ex.Profile,
 				Source:         "hub_executor",
+				HubID:          group.HubID,
 				HubAlias:       group.Alias,
 				HubURL:         group.URL,
 				NodeID:         ex.NodeID,
@@ -527,7 +594,25 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 		}
 	}
 
+	// Tally per-Hub authorized/online/pending counts directly from onlineClients so
+	// every Hub Tab badge matches its card list 1-for-1.
+	for _, c := range onlineClients {
+		idx, ok := hubIndexByID[c.HubID]
+		if !ok {
+			continue
+		}
+		if c.Authorized && c.State == "online" {
+			hubViews[idx].AuthorizedCount++
+			hubViews[idx].OnlineCount++
+		} else if c.State == "pending_approval" {
+			hubViews[idx].PendingCount++
+		}
+	}
+
 	sort.Slice(onlineClients, func(i, j int) bool {
+		if onlineClients[i].HubAlias != onlineClients[j].HubAlias {
+			return onlineClients[i].HubAlias < onlineClients[j].HubAlias
+		}
 		if onlineClients[i].IsLocalHost != onlineClients[j].IsLocalHost {
 			return onlineClients[i].IsLocalHost
 		}
@@ -580,7 +665,7 @@ func firstNonEmptyStr(values ...string) string {
 	return ""
 }
 
-func (s *Server) fetchHubExecutors(ctx context.Context, hub *agentcli.HubProfile, executorByKey map[string]*hubExecutorView) ([]hubExecutorView, error) {
+func (s *Server) fetchHubExecutors(ctx context.Context, hub *agentcli.HubProfile, globalIndex, hubIndex map[string]*hubExecutorView) ([]hubExecutorView, error) {
 	credential, err := s.pickHubCredential(hub)
 	if err != nil {
 		return nil, err
@@ -611,13 +696,27 @@ func (s *Server) fetchHubExecutors(ctx context.Context, hub *agentcli.HubProfile
 		executors[i].IsLocalHost = executors[i].Hostname != "" && strings.EqualFold(executors[i].Hostname, localHost)
 		snapshot := executors[i]
 		if snapshot.ExecutorID != "" {
-			if _, exists := executorByKey[snapshot.ExecutorID]; !exists {
-				executorByKey[snapshot.ExecutorID] = &snapshot
+			if hubIndex != nil {
+				if _, exists := hubIndex[snapshot.ExecutorID]; !exists {
+					hubIndex[snapshot.ExecutorID] = &snapshot
+				}
+			}
+			if globalIndex != nil {
+				if _, exists := globalIndex[snapshot.ExecutorID]; !exists {
+					globalIndex[snapshot.ExecutorID] = &snapshot
+				}
 			}
 		}
 		if snapshot.NodeID != "" {
-			if _, exists := executorByKey[snapshot.NodeID]; !exists {
-				executorByKey[snapshot.NodeID] = &snapshot
+			if hubIndex != nil {
+				if _, exists := hubIndex[snapshot.NodeID]; !exists {
+					hubIndex[snapshot.NodeID] = &snapshot
+				}
+			}
+			if globalIndex != nil {
+				if _, exists := globalIndex[snapshot.NodeID]; !exists {
+					globalIndex[snapshot.NodeID] = &snapshot
+				}
 			}
 		}
 	}

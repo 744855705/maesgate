@@ -1,4 +1,4 @@
-/* 在线客户端模块：仅展示在线或等待 Hub 一键授权的客户端卡片（不显示离线占位）。 */
+/* 在线客户端模块：按当前选中的 Hub 标签展示该 Hub 下所有在线客户端与授权状态；未绑定任何 Hub 时展示本机在线客户端。 */
 (function () {
   "use strict";
   var ns = window.MaesGateAgentUI = window.MaesGateAgentUI || {};
@@ -25,7 +25,7 @@
           .catch(function () { return null; });
       })
       .then(function () {
-        ns.api.setStatus(client.display_name + " 已获 Hub 授权并上线", "ok");
+        ns.api.setStatus(client.display_name + " 已获 Hub " + client.hub_alias + " 授权并上线", "ok");
         return ns.app.refresh();
       });
   }
@@ -42,7 +42,7 @@
           .catch(function () { return null; });
       })
       .then(function () {
-        ns.api.setStatus(client.display_name + " 已通过配对码完成授权并上线", "ok");
+        ns.api.setStatus(client.display_name + " 已通过配对码完成 Hub " + client.hub_alias + " 授权并上线", "ok");
         return ns.app.refresh();
       });
   }
@@ -59,25 +59,25 @@
   }
 
   function unbindClient(client) {
-    if (!window.confirm("确认解绑 " + client.display_name + " 在 Hub " + client.hub_alias + " 上的凭证？")) {
+    if (!window.confirm("确认解绑 " + client.display_name + " 在 Hub " + client.hub_alias + " 上的凭证？（不影响该客户端在其他 Hub 上的授权）")) {
       return Promise.resolve();
     }
     return ns.api.del("/api/v1/agents/" + ns.api.enc(client.agent_id) + "/hubs/" + ns.api.enc(client.hub_alias) + "/credential")
       .then(function () {
-        ns.api.setStatus("已解绑凭证：" + client.display_name, "ok");
+        ns.api.setStatus("已解绑凭证：" + client.display_name + "（Hub：" + client.hub_alias + "）", "ok");
         return ns.app.refresh();
       });
   }
 
   function toggleConnection(client) {
     if (client.connected) {
-      return ns.api.post("/api/v1/connections/" + ns.api.enc(client.agent_id) + "/stop", {}).then(function () {
-        ns.api.setStatus("已停止 " + client.display_name + " 长连接心跳", "ok");
+      return ns.api.post("/api/v1/connections/" + ns.api.enc(client.agent_id) + "/stop", { hub: client.hub_alias }).then(function () {
+        ns.api.setStatus("已停止 " + client.display_name + " 对 Hub " + client.hub_alias + " 的长连接心跳", "ok");
         return ns.app.refresh();
       });
     }
     return ns.api.post("/api/v1/connections/" + ns.api.enc(client.agent_id) + "/start", { hub: client.hub_alias }).then(function () {
-      ns.api.setStatus("已启动 " + client.display_name + " 长连接心跳", "ok");
+      ns.api.setStatus("已启动 " + client.display_name + " 对 Hub " + client.hub_alias + " 的长连接心跳", "ok");
       return ns.app.refresh();
     });
   }
@@ -135,12 +135,18 @@
     if (client.state === "unbound") {
       children.push(dom.el("p", {
         className: "mg-callout",
-        text: "该客户端已连入本机 maesgate-agent；请在页面顶部绑定 Hub，绑定后将自动上报 Hub 等待授权。"
+        text: "该客户端已连入本机 maesgate-agent；请在页面顶部绑定 Hub，绑定后将自动向所有已绑定 Hub 上报等待授权。"
       }));
     } else if (client.state === "pending_approval") {
       children.push(dom.el("p", {
         className: "mg-callout",
-        text: "maesgate-agent 已将该客户端上报至 Hub，请前往 Hub 控制台「节点与授权」点击一键授权，或在此等待授权 / 输入配对码。"
+        text: "maesgate-agent 已将该客户端上报至 Hub「" + client.hub_alias + "」，请前往该 Hub 控制台「节点与授权」点击一键授权，或在此输入配对码。"
+      }));
+    }
+    if (client.hub_error) {
+      children.push(dom.el("p", {
+        className: "mg-warn-text",
+        text: "Hub 通信提示：" + client.hub_error
       }));
     }
 
@@ -183,22 +189,37 @@
     dom.clear(container);
 
     var hubs = Array.isArray(overview && overview.hubs) ? overview.hubs : [];
-    var clients = Array.isArray(overview && overview.online_clients) ? overview.online_clients : [];
+    var allClients = Array.isArray(overview && overview.online_clients) ? overview.online_clients : [];
+    var selectedHub = ns.hubs && typeof ns.hubs.getSelectedHub === "function"
+      ? ns.hubs.getSelectedHub(overview)
+      : null;
 
-    var onlineCount = clients.filter(function (c) { return c.online; }).length;
+    var clients = selectedHub
+      ? allClients.filter(function (c) {
+        return (selectedHub.hub_id && c.hub_id === selectedHub.hub_id) || c.hub_alias === selectedHub.alias;
+      })
+      : allClients;
+
+    var authorizedCount = clients.filter(function (c) { return c.authorized && c.state === "online"; }).length;
     var pendingCount = clients.filter(function (c) { return c.state === "pending_approval"; }).length;
     var unboundCount = clients.filter(function (c) { return c.state === "unbound"; }).length;
     if (summary) {
-      var parts = ["本机在线 " + onlineCount + " 个"];
-      if (pendingCount > 0) { parts.push("待 Hub 授权 " + pendingCount + " 个"); }
-      if (unboundCount > 0) { parts.push("未绑定 Hub " + unboundCount + " 个"); }
+      var parts = [];
+      if (selectedHub) {
+        parts.push("当前查看 Hub：" + selectedHub.alias);
+        parts.push("已授权在线 " + authorizedCount + " 个");
+        if (pendingCount > 0) { parts.push("待 Hub 授权 " + pendingCount + " 个"); }
+      } else {
+        parts.push("本机在线 " + clients.length + " 个");
+        if (unboundCount > 0) { parts.push("未绑定 Hub " + unboundCount + " 个"); }
+      }
       summary.textContent = parts.join(" · ");
     }
 
     if (clients.length === 0) {
       var emptyMsg = hubs.length === 0
         ? "当前尚未检测到连接到本机 maesgate-agent 的客户端。请启动客户端（或在上方绑定 Hub）。"
-        : "当前没有在线客户端。请启动已安装的宿主客户端，或切换到「客户端安装」查看安装命令。";
+        : "Hub「" + (selectedHub ? selectedHub.alias : "") + "」下当前没有在线客户端。请启动已安装的宿主客户端，或切换到「客户端安装」查看安装命令。";
       container.appendChild(dom.empty(emptyMsg));
       return;
     }

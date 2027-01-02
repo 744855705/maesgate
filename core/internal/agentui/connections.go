@@ -54,17 +54,21 @@ func (c *connectionState) viewLocked() connectionView {
 	}
 }
 
+func connKey(hubAlias, agentID string) string {
+	return strings.TrimSpace(hubAlias) + "::" + strings.TrimSpace(agentID)
+}
+
 func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	ids := make([]string, 0, len(s.connections))
-	for id := range s.connections {
-		ids = append(ids, id)
+	keys := make([]string, 0, len(s.connections))
+	for key := range s.connections {
+		keys = append(keys, key)
 	}
-	sort.Strings(ids)
-	views := make([]connectionView, 0, len(ids))
-	for _, id := range ids {
-		views = append(views, s.connections[id].viewLocked())
+	sort.Strings(keys)
+	views := make([]connectionView, 0, len(keys))
+	for _, key := range keys {
+		views = append(views, s.connections[key].viewLocked())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "connections": views})
 }
@@ -107,8 +111,9 @@ func (s *Server) handleStartConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "credential_required", message)
 		return
 	}
+	key := connKey(hub.Alias, agentID)
 	s.connMu.Lock()
-	if existing, ok := s.connections[agentID]; ok {
+	if existing, ok := s.connections[key]; ok {
 		view := existing.viewLocked()
 		s.connMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -129,7 +134,7 @@ func (s *Server) handleStartConnection(w http.ResponseWriter, r *http.Request) {
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 		cancel:    cancel,
 	}
-	s.connections[agentID] = state
+	s.connections[key] = state
 	s.connWG.Add(1)
 	s.connMu.Unlock()
 
@@ -150,16 +155,42 @@ func (s *Server) handleStopConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_agent_id", "agent_id is required")
 		return
 	}
+	var body struct {
+		Hub string `json:"hub"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	hubAlias := strings.TrimSpace(body.Hub)
+	if hubAlias == "" {
+		hubAlias = strings.TrimSpace(r.URL.Query().Get("hub"))
+	}
+	var cancels []context.CancelFunc
 	s.connMu.Lock()
-	state, ok := s.connections[agentID]
-	if ok {
-		delete(s.connections, agentID)
+	if hubAlias != "" {
+		key := connKey(hubAlias, agentID)
+		if state, ok := s.connections[key]; ok {
+			delete(s.connections, key)
+			if state.cancel != nil {
+				cancels = append(cancels, state.cancel)
+			}
+		}
+	} else {
+		for key, state := range s.connections {
+			if state.AgentID == agentID {
+				delete(s.connections, key)
+				if state.cancel != nil {
+					cancels = append(cancels, state.cancel)
+				}
+			}
+		}
 	}
 	s.connMu.Unlock()
-	if ok && state.cancel != nil {
-		state.cancel()
+	for _, cancel := range cancels {
+		cancel()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent_id": agentID, "stopped": ok})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent_id": agentID, "hub": hubAlias, "stopped": len(cancels) > 0})
 }
 
 func (s *Server) runConnectionLoop(ctx context.Context, state *connectionState) {

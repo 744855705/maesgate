@@ -51,7 +51,6 @@ type Server struct {
 	localWG        sync.WaitGroup
 	archWaitMu     sync.Mutex
 	archWaiters    map[string]context.CancelFunc
-	archWaitHubID  string
 	archWaitWG     sync.WaitGroup
 	uiEventsMu     sync.Mutex
 	uiEventSubs    map[chan string]struct{}
@@ -495,12 +494,12 @@ func (s *Server) handleUnbind(w http.ResponseWriter, r *http.Request) {
 					writeError(w, statusForStoreError(err), "unbind_failed", err.Error())
 					return
 				}
-				s.resyncLocalClient(agentID)
+				s.resyncLocalClientHub(agentID, hub.HubID)
 				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agentID, "unbound": true, "source": "bridge"})
 				return
 			}
 		}
-		s.resyncLocalClient(agentID)
+		s.resyncLocalClientHub(agentID, hub.HubID)
 		s.syncRegisteredArchitectWaiters()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agentID, "unbound": true, "source": "cli"})
 		return
@@ -510,7 +509,7 @@ func (s *Server) handleUnbind(w http.ResponseWriter, r *http.Request) {
 			writeError(w, statusForStoreError(err), "unbind_failed", err.Error())
 			return
 		}
-		s.resyncLocalClient(agentID)
+		s.resyncLocalClientHub(agentID, hub.HubID)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agentID, "unbound": true, "source": "local_client"})
 		return
 	}
@@ -547,6 +546,8 @@ func (s *Server) handleWaitAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save_credential_failed", err.Error())
 		return
 	}
+	s.resyncLocalClientHub(agent.AgentID, hub.HubID)
+	s.syncRegisteredArchitectWaiters()
 	helloRes := s.pingAgentHello(r.Context(), hub, *agent)
 	if helloRes.NodeID != "" {
 		nodeID = helloRes.NodeID
@@ -607,7 +608,8 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save_credential_failed", err.Error())
 		return
 	}
-	s.resyncLocalClient(agent.AgentID)
+	s.resyncLocalClientHub(agent.AgentID, hub.HubID)
+	s.syncRegisteredArchitectWaiters()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "authorized": true, "hub": hub.Alias, "agent_id": agent.AgentID})
 }
 

@@ -76,7 +76,7 @@
 
   <div id="global-status" class="mg-status-bar" role="status" aria-live="polite"></div>
 
-  <!-- 顶部常驻：Hub 绑定中心（未绑定直接展示绑定表单，已绑定展示当前 Hub 并可继续添加） -->
+  <!-- 顶部常驻：多 Hub 并发标签中心（支持同时接入多个 Hub，点击标签查看对应 Hub 的节点授权状态，不会断开其他 Hub） -->
   <section id="hub-banner" class="mg-hub-banner" aria-label="Hub 绑定">
     <div id="hub-banner-body"></div>
     <div id="hub-add-drawer" class="mg-hub-add-drawer mg-hidden">
@@ -110,7 +110,7 @@
       <div class="mg-section-head">
         <div>
           <h2>在线客户端</h2>
-          <p class="mg-hint">仅展示当前在线与待 Hub 授权的客户端；未运行的客户端自动隐藏。同宿主多实例（如 DSH web / desktop）分别独立展示。</p>
+          <p class="mg-hint">展示当前选中 Hub 标签下的在线与待授权客户端；所有已绑定 Hub 同时在线接单，切换 Hub 标签不会断开其他 Hub。同宿主多实例（如 DSH web / desktop）分别独立展示。</p>
         </div>
         <span id="online-clients-summary" class="mg-muted"></span>
       </div>

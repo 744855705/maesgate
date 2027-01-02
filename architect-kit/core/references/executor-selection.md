@@ -1,11 +1,19 @@
-# 执行器、模型与推理强度三步选型（核心参考）
+# Hub、执行器、模型与推理强度选型（核心参考）
 
-> 权威源 `docs/ARCHITECTURE.md` §7 与 §2.1：执行器默认模型绑定到 Group，Wave 绑定 `wave_executor`；本文件只使用 `maesgate-agent` 命令面。
+> 权威源 `docs/ARCHITECTURE.md` §7 与 §2.1：不设默认 Hub，每次使用架构师 Skill 必须先选定目标 Hub；执行器默认模型绑定到 Group，Wave 绑定 `wave_executor`；本文件只使用 `maesgate-agent` 命令面与 MCP 工具。
+
+## 0. 第 0 步 — 选择目标 Hub（每次必选，无默认 Hub）
+
+- **无论走暂存路线还是执行路线，也无论本机绑定了 1 个还是多个 Hub**，开始前都必须先列出已绑定 Hub：
+  - MCP：`list_hubs`
+  - CLI：`maesgate-agent hub list`
+- 向用户展示所有已绑定 Hub 的 `alias · url · authorized（架构师是否已授权）`，由用户显式选定本次操作的 `<hub-alias>`。
+- 严禁依赖、预设或切换全局默认 Hub；选定后后续每条 MCP 调用均显式传 `hub: "<hub-alias>"`，每条 CLI 命令均显式传 `--hub <hub-alias>`。
 
 ## 1. 两条唯一路线（无静默默认）
 
-- **暂存路线**：用户选择暂存（`staged`）→ **不询问执行器、模型或推理强度**，直接落库并终止。
-- **执行路线**：用户选择启动（`start-stage` / 派发）→ 必须严格按序完成 **执行器 → 模型 → 推理强度** 三步确认；服务端对缺失任意一项的启动/派发请求直接返回 **HTTP 400**（`missing_executor` / `missing_model` / `missing_reasoning_effort`），绝不做静默默认回退。
+- **暂存路线**：用户选定目标 Hub 并选择暂存（`staged`）→ **不询问执行器、模型或推理强度**，直接落库并终止。
+- **执行路线**：用户选定目标 Hub 并选择启动（`start-stage` / 派发）→ 必须严格按序完成 **执行器 → 模型 → 推理强度** 三步确认；服务端对缺失任意一项的启动/派发请求直接返回 **HTTP 400**（`missing_executor` / `missing_model` / `missing_reasoning_effort`），绝不做静默默认回退。
 
 ## 2. 命令与响应
 

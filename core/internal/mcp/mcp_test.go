@@ -212,3 +212,106 @@ func TestDynamicTargetResolverStaysAliveAndHotActivates(t *testing.T) {
 		t.Fatalf("expected resolved bearer token on Hub call, got %q", seenAuth)
 	}
 }
+
+// TestMultiHubListAndExplicitHubRouting 验证 list_hubs 暴露、schema 自动注入 hub 参数、以及按调用参数动态路由到不同 Hub。
+func TestMultiHubListAndExplicitHubRouting(t *testing.T) {
+	var seenHubs []string
+	hubA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenHubs = append(seenHubs, "mine:"+r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tasks":[{"task_id":"T-A"}]}`))
+	}))
+	defer hubA.Close()
+	hubB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenHubs = append(seenHubs, "team:"+r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tasks":[{"task_id":"T-B"}]}`))
+	}))
+	defer hubB.Close()
+
+	resolver := func(ctx context.Context) (Target, error) {
+		switch HubFromContext(ctx) {
+		case "mine":
+			return Target{BaseURL: hubA.URL, Token: "tok-a"}, nil
+		case "team":
+			return Target{BaseURL: hubB.URL, Token: "tok-b"}, nil
+		default:
+			return Target{}, errors.New("missing explicit hub")
+		}
+	}
+
+	var input bytes.Buffer
+	for _, req := range []map[string]any{
+		{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": map[string]any{}},
+		{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "list_hubs", "arguments": map[string]any{}}},
+		{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "list_tasks", "arguments": map[string]any{}}},
+		{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": map[string]any{"name": "list_tasks", "arguments": map[string]any{"hub": "mine"}}},
+		{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": map[string]any{"name": "list_tasks", "arguments": map[string]any{"hub": "team"}}},
+	} {
+		raw, _ := json.Marshal(req)
+		input.Write(raw)
+		input.WriteString("\n")
+	}
+
+	var output bytes.Buffer
+	server, err := NewWithResolver(RoleArchitect, "arch-1", resolver, &input, &output)
+	if err != nil {
+		t.Fatalf("NewWithResolver: %v", err)
+	}
+	server.SetHubLister(func(context.Context) ([]HubSummary, error) {
+		return []HubSummary{
+			{HubID: "hub_a", Alias: "mine", URL: hubA.URL, Authorized: true},
+			{HubID: "hub_b", Alias: "team", URL: hubB.URL, Authorized: false},
+		}, nil
+	})
+	if err := server.Serve(context.Background()); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 responses, got %d: %s", len(lines), output.String())
+	}
+
+	// 1. tools/list must include list_hubs AND inject `hub` into remote tool inputSchemas.
+	var listResp map[string]any
+	_ = json.Unmarshal([]byte(lines[0]), &listResp)
+	rawTools, _ := listResp["result"].(map[string]any)["tools"].([]any)
+	var sawListHubs, sawHubProp bool
+	for _, raw := range rawTools {
+		toolMap, _ := raw.(map[string]any)
+		if toolMap["name"] == "list_hubs" {
+			sawListHubs = true
+		}
+		if toolMap["name"] == "list_tasks" {
+			schema, _ := toolMap["inputSchema"].(map[string]any)
+			props, _ := schema["properties"].(map[string]any)
+			if _, ok := props["hub"]; ok {
+				sawHubProp = true
+			}
+		}
+	}
+	if !sawListHubs || !sawHubProp {
+		t.Fatalf("expected list_hubs=%v and hub schema prop=%v", sawListHubs, sawHubProp)
+	}
+
+	// 2. list_hubs returns both hubs without hitting any remote Hub.
+	if !strings.Contains(lines[1], "mine") || !strings.Contains(lines[1], "team") {
+		t.Fatalf("list_hubs response missing bound hubs: %s", lines[1])
+	}
+
+	// 3. Omitting hub returns isError=true.
+	var omittedResp map[string]any
+	_ = json.Unmarshal([]byte(lines[2]), &omittedResp)
+	if isErr, _ := omittedResp["result"].(map[string]any)["isError"].(bool); !isErr {
+		t.Fatalf("expected error when hub omitted, got %s", lines[2])
+	}
+
+	// 4 & 5. Explicit hub routes independently to mine & team.
+	if !strings.Contains(lines[3], "T-A") || !strings.Contains(lines[4], "T-B") {
+		t.Fatalf("expected mine->T-A and team->T-B, got:\n%s\n%s", lines[3], lines[4])
+	}
+	if len(seenHubs) != 2 || seenHubs[0] != "mine:Bearer tok-a" || seenHubs[1] != "team:Bearer tok-b" {
+		t.Fatalf("unexpected hub routing trace: %v", seenHubs)
+	}
+}

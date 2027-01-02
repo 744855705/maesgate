@@ -2035,3 +2035,236 @@ func TestUIEventsSSEBroadcastsLiveStateChanges(t *testing.T) {
 		t.Fatal("timed out waiting for SSE state_changed event")
 	}
 }
+
+func TestMultiHubConcurrentExecutorAndArchitectConnections(t *testing.T) {
+	type realHubFixture struct {
+		ts        *httptest.Server
+		adminCall func(method, path string, body any) (int, map[string]any)
+	}
+	startRealHub := func(t *testing.T) realHubFixture {
+		t.Helper()
+		coreSrv, err := server.New(server.Options{
+			HomeDir: t.TempDir(),
+			Logger:  log.New(io.Discard, "", 0),
+		})
+		if err != nil {
+			t.Fatalf("server.New: %v", err)
+		}
+		t.Cleanup(func() { _ = coreSrv.Close() })
+		ts := httptest.NewServer(coreSrv.Handler())
+		t.Cleanup(ts.Close)
+
+		setupResp, err := http.Post(ts.URL+"/api/v1/auth/setup", "application/json",
+			strings.NewReader(`{"username":"admin","password":"test-password-123","confirm_password":"test-password-123"}`))
+		if err != nil {
+			t.Fatalf("setup hub: %v", err)
+		}
+		var setupData map[string]any
+		_ = json.NewDecoder(setupResp.Body).Decode(&setupData)
+		_ = setupResp.Body.Close()
+		var cookie string
+		for _, c := range setupResp.Cookies() {
+			if c.Name == "maesgate_admin_session" {
+				cookie = c.Name + "=" + c.Value
+			}
+		}
+		csrf, _ := setupData["csrf_token"].(string)
+		adminCall := func(method, path string, body any) (int, map[string]any) {
+			t.Helper()
+			var r io.Reader
+			if body != nil {
+				b, _ := json.Marshal(body)
+				r = strings.NewReader(string(b))
+			}
+			req, err := http.NewRequest(method, ts.URL+path, r)
+			if err != nil {
+				t.Fatalf("new hub req: %v", err)
+			}
+			req.Header.Set("Cookie", cookie)
+			req.Header.Set("X-CSRF-Token", csrf)
+			if body != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s: %v", method, path, err)
+			}
+			defer resp.Body.Close()
+			out := map[string]any{}
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			return resp.StatusCode, out
+		}
+		return realHubFixture{ts: ts, adminCall: adminCall}
+	}
+
+	hubA := startRealHub(t)
+	hubB := startRealHub(t)
+
+	store, err := agentcli.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	arch, err := store.RegisterAgent(agentcli.AgentIdentity{Host: "antigravity", Role: agentcli.RoleArchitect})
+	if err != nil {
+		t.Fatalf("RegisterAgent: %v", err)
+	}
+	ui, err := agentui.New(store)
+	if err != nil {
+		t.Fatalf("agentui.New: %v", err)
+	}
+	t.Cleanup(ui.Close)
+	agentTS := httptest.NewServer(ui.Handler())
+	t.Cleanup(agentTS.Close)
+
+	localSecret := ui.LocalSecret()
+	localCall := func(method, path string, headers map[string]string, body any) (int, map[string]any) {
+		t.Helper()
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = strings.NewReader(string(b))
+		}
+		req, err := http.NewRequest(method, agentTS.URL+path, r)
+		if err != nil {
+			t.Fatalf("new local req: %v", err)
+		}
+		req.Header.Set("X-Maesgate-Local-Secret", localSecret)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		out := map[string]any{}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// Register one local executor (dsh-web).
+	if code, resp := localCall(http.MethodPost, "/local/v1/clients/register", nil, map[string]any{
+		"client_id": "dsh-web", "display_name": "DeepSeek Harness (web)", "host": "dsh", "role": "executor", "profile": "web",
+	}); code != http.StatusOK || resp["hub_status"] != "unbound" {
+		t.Fatalf("register dsh-web = (%d, %+v)", code, resp)
+	}
+
+	// Bind BOTH Hub A ("mine") and Hub B ("team").
+	if code, resp := apiCall(t, http.MethodPost, agentTS.URL+"/api/v1/hubs", map[string]any{"url": hubA.ts.URL, "alias": "mine"}); code != http.StatusCreated {
+		t.Fatalf("bind hubA = (%d, %+v)", code, resp)
+	}
+	if code, resp := apiCall(t, http.MethodPost, agentTS.URL+"/api/v1/hubs", map[string]any{"url": hubB.ts.URL, "alias": "team"}); code != http.StatusCreated {
+		t.Fatalf("bind hubB = (%d, %+v)", code, resp)
+	}
+
+	// Wait for dsh-web and antigravity to appear as pending on BOTH Hub A and Hub B simultaneously.
+	waitNodeID := func(fix realHubFixture, wantAgentID string) string {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			_, nodesResp := fix.adminCall(http.MethodGet, "/api/v1/auth/nodes", nil)
+			nodes, _ := nodesResp["nodes"].([]any)
+			for _, raw := range nodes {
+				m, _ := raw.(map[string]any)
+				if m["agent_id"] == wantAgentID {
+					if nid, _ := m["node_id"].(string); nid != "" {
+						return nid
+					}
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for agent %q on hub %s", wantAgentID, fix.ts.URL)
+		return ""
+	}
+
+	dshNodeA := waitNodeID(hubA, "dsh-web")
+	archNodeA := waitNodeID(hubA, arch.AgentID)
+	dshNodeB := waitNodeID(hubB, "dsh-web")
+	_ = waitNodeID(hubB, arch.AgentID)
+
+	// Approve dsh-web on BOTH Hub A and Hub B, and approve architect ONLY on Hub A (leaving pending on Hub B).
+	if code, resp := hubA.adminCall(http.MethodPost, "/api/v1/auth/nodes/"+dshNodeA+"/approve", map[string]any{}); code != http.StatusOK || resp["ok"] != true {
+		t.Fatalf("approve dsh on hubA = (%d, %+v)", code, resp)
+	}
+	if code, resp := hubB.adminCall(http.MethodPost, "/api/v1/auth/nodes/"+dshNodeB+"/approve", map[string]any{}); code != http.StatusOK || resp["ok"] != true {
+		t.Fatalf("approve dsh on hubB = (%d, %+v)", code, resp)
+	}
+	if code, resp := hubA.adminCall(http.MethodPost, "/api/v1/auth/nodes/"+archNodeA+"/approve", map[string]any{}); code != http.StatusOK || resp["ok"] != true {
+		t.Fatalf("approve arch on hubA = (%d, %+v)", code, resp)
+	}
+
+	// Verify dsh-web registers online simultaneously on BOTH Hub A and Hub B!
+	waitExecutorOnline := func(fix realHubFixture, label string) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			_, listResp := fix.adminCall(http.MethodGet, "/api/v1/executors", nil)
+			list, _ := listResp["executors"].([]any)
+			for _, raw := range list {
+				m, _ := raw.(map[string]any)
+				if m["executor_id"] == "dsh-web" && m["status"] == "online" {
+					return
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("dsh-web did not come online on %s", label)
+	}
+	waitExecutorOnline(hubA, "hubA")
+	waitExecutorOnline(hubB, "hubB")
+
+	// Switching CLI/MCP default hub to "team" must NOT disconnect Hub A ("mine")!
+	if code, resp := apiCall(t, http.MethodPost, agentTS.URL+"/api/v1/hubs/team/default", nil); code != http.StatusOK || resp["default_hub"] != "team" {
+		t.Fatalf("set default hub = (%d, %+v)", code, resp)
+	}
+
+	// Verify overview reports independent per-Hub cards and accurate Tab counts for BOTH Hubs.
+	var ov map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, ov = apiCall(t, http.MethodGet, agentTS.URL+"/api/v1/overview", nil)
+		hubsList, _ := ov["hubs"].([]any)
+		mineHub := findObjectBy(t, hubsList, "alias", "mine")
+		teamHub := findObjectBy(t, hubsList, "alias", "team")
+		mineAuth, _ := mineHub["authorized_count"].(float64)
+		teamAuth, _ := teamHub["authorized_count"].(float64)
+		teamPend, _ := teamHub["pending_count"].(float64)
+		if mineAuth == 2 && teamAuth == 1 && teamPend == 1 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	hubsList, _ := ov["hubs"].([]any)
+	mineHub := findObjectBy(t, hubsList, "alias", "mine")
+	teamHub := findObjectBy(t, hubsList, "alias", "team")
+	if mineHub["authorized_count"] != float64(2) || mineHub["pending_count"] != float64(0) {
+		t.Fatalf("unexpected mine hub counts: %+v", mineHub)
+	}
+	if teamHub["authorized_count"] != float64(1) || teamHub["pending_count"] != float64(1) {
+		t.Fatalf("unexpected team hub counts: %+v", teamHub)
+	}
+
+	// Verify explicit per-Hub proxy routing works simultaneously for BOTH Hub A and Hub B
+	// (via X-Maesgate-Hub-Alias header AND via /hubs/{ref}/... route).
+	if code, resp := localCall(http.MethodGet, "/local/v1/clients/dsh-web/hub/api/v1/tasks", map[string]string{"X-Maesgate-Hub-Alias": "mine"}, nil); code != http.StatusOK || resp["ok"] != true {
+		t.Fatalf("proxy to hubA via header failed: (%d, %+v)", code, resp)
+	}
+	if code, resp := localCall(http.MethodGet, "/local/v1/clients/dsh-web/hubs/team/api/v1/tasks", nil, nil); code != http.StatusOK || resp["ok"] != true {
+		t.Fatalf("proxy to hubB via /hubs/team/ failed: (%d, %+v)", code, resp)
+	}
+
+	// Remove Hub B -> Hub A MUST remain authorized & online undisturbed!
+	if code, _ := apiCall(t, http.MethodDelete, agentTS.URL+"/api/v1/hubs/team", nil); code != http.StatusOK {
+		t.Fatalf("remove team hub = %d", code)
+	}
+	if code, resp := localCall(http.MethodGet, "/local/v1/clients/dsh-web/hub/api/v1/tasks", map[string]string{"X-Maesgate-Hub-Alias": "mine"}, nil); code != http.StatusOK || resp["ok"] != true {
+		t.Fatalf("hubA proxy must keep working after removing hubB: (%d, %+v)", code, resp)
+	}
+	if code, _ := localCall(http.MethodGet, "/local/v1/clients/dsh-web/hub/api/v1/tasks", map[string]string{"X-Maesgate-Hub-Alias": "team"}, nil); code != http.StatusNotFound {
+		t.Fatalf("removed hubB proxy should return 404, got %d", code)
+	}
+}

@@ -686,6 +686,83 @@ pre {
   word-break: break-all;
 }
 
+.mg-hub-tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mg-space-2);
+  padding-bottom: var(--mg-space-3);
+  border-bottom: 1px solid var(--mg-border-subtle);
+}
+
+.mg-hub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mg-space-2);
+  min-width: 0;
+}
+
+.mg-hub-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mg-space-2);
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--mg-border);
+  border-radius: var(--mg-radius-md);
+  background: var(--mg-inset);
+  color: var(--mg-text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--mg-font-size-sm);
+  transition: background var(--mg-transition-fast), border-color var(--mg-transition-fast), color var(--mg-transition-fast);
+}
+
+.mg-hub-tab:hover {
+  background: var(--mg-surface-hover);
+  color: var(--mg-text);
+}
+
+.mg-hub-tab.active {
+  border-color: var(--mg-accent);
+  background: var(--mg-accent-soft);
+  color: var(--mg-accent-strong);
+  font-weight: 600;
+}
+
+.mg-hub-tab-name {
+  white-space: nowrap;
+}
+
+.mg-hub-dot {
+  width: 0.52rem;
+  height: 0.52rem;
+  border-radius: var(--mg-radius-full);
+  flex: 0 0 auto;
+  background: var(--mg-text-muted);
+}
+
+.mg-hub-dot-ok {
+  background: var(--mg-ok);
+}
+
+.mg-hub-dot-pending {
+  background: var(--mg-warn);
+}
+
+.mg-hub-dot-warn {
+  background: var(--mg-danger);
+}
+
+.mg-hub-add-btn {
+  flex: 0 0 auto;
+}
+
+.mg-hub-tab-panel {
+  padding-top: var(--mg-space-2);
+}
+
 .mg-hub-others {
   display: flex;
   flex-wrap: wrap;

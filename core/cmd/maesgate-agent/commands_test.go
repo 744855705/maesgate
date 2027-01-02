@@ -935,3 +935,82 @@ func TestMCPStaysAliveWithoutHubAndReusesHostBridgeCredential(t *testing.T) {
 		t.Fatalf("expected MCP to reuse authorized opencode bridge token, got %q (out=%s)", seenAuth, out2.String())
 	}
 }
+
+func TestArchitectMCPRequiresExplicitHubSelectionNoDefaultFallback(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("MAESGATE_AGENT_STATE_DIR", stateDir)
+
+	var seenA, seenB string
+	hubASrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenA = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tasks":[{"task_id":"TASK-MINE"}]}`))
+	}))
+	defer hubASrv.Close()
+	hubBSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenB = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tasks":[{"task_id":"TASK-TEAM"}]}`))
+	}))
+	defer hubBSrv.Close()
+
+	store, err := agentcli.NewStore(stateDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	hubA, err := store.AddHub(hubASrv.URL, "mine")
+	if err != nil {
+		t.Fatalf("AddHub mine: %v", err)
+	}
+	hubB, err := store.AddHub(hubBSrv.URL, "team")
+	if err != nil {
+		t.Fatalf("AddHub team: %v", err)
+	}
+	arch, err := store.RegisterAgent(agentcli.AgentIdentity{
+		Host: "antigravity",
+		Role: agentcli.RoleArchitect,
+	})
+	if err != nil {
+		t.Fatalf("RegisterAgent: %v", err)
+	}
+	if _, err := store.SaveCredential(&agentcli.NodeCredential{
+		HubID: hubA.HubID, AgentID: arch.AgentID, Role: agentcli.RoleArchitect, Token: "tok-mine",
+	}); err != nil {
+		t.Fatalf("SaveCredential mine: %v", err)
+	}
+	if _, err := store.SaveCredential(&agentcli.NodeCredential{
+		HubID: hubB.HubID, AgentID: arch.AgentID, Role: agentcli.RoleArchitect, Token: "tok-team",
+	}); err != nil {
+		t.Fatalf("SaveCredential team: %v", err)
+	}
+
+	var in bytes.Buffer
+	in.WriteString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_hubs","arguments":{}}}` + "\n")
+	in.WriteString(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_tasks","arguments":{}}}` + "\n")
+	in.WriteString(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_tasks","arguments":{"hub":"mine"}}}` + "\n")
+	in.WriteString(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_tasks","arguments":{"hub":"team"}}}` + "\n")
+
+	var out, errBuf bytes.Buffer
+	e := newEnv(&out, &errBuf)
+	e.stdin = &in
+	if code := runWithEnv(context.Background(), e, []string{"mcp", "--host", "antigravity", "--role", "architect"}); code != 0 {
+		t.Fatalf("architect mcp exited %d, stderr=%s", code, errBuf.String())
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 MCP responses, got %d: %s", len(lines), out.String())
+	}
+	if !strings.Contains(lines[0], "mine") || !strings.Contains(lines[0], "team") {
+		t.Fatalf("list_hubs must list both hubs, got: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "不设默认 Hub") {
+		t.Fatalf("architect calling list_tasks without hub must fail with no-default-hub hint, got: %s", lines[1])
+	}
+	if !strings.Contains(lines[2], "TASK-MINE") || seenA != "Bearer tok-mine" {
+		t.Fatalf("hub=mine call did not hit hubA: line=%s auth=%q", lines[2], seenA)
+	}
+	if !strings.Contains(lines[3], "TASK-TEAM") || seenB != "Bearer tok-team" {
+		t.Fatalf("hub=team call did not hit hubB: line=%s auth=%q", lines[3], seenB)
+	}
+}

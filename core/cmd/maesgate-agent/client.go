@@ -32,6 +32,19 @@ func (e *env) resolveHub(alias string) (*agentcli.HubProfile, error) {
 	if alias == "" {
 		return store.DefaultHub()
 	}
+	if hub, err := store.GetHub(alias); err == nil {
+		return hub, nil
+	}
+	// Also allow resolving by HubID so callers passing hub_id work seamlessly.
+	hubs, listErr := store.ListHubs()
+	if listErr == nil {
+		for i := range hubs {
+			if hubs[i].HubID == alias {
+				copyHub := hubs[i]
+				return &copyHub, nil
+			}
+		}
+	}
 	return store.GetHub(alias)
 }
 

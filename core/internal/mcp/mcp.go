@@ -57,18 +57,51 @@ type Target struct {
 	Token   string
 }
 
-// TargetResolver 在每次工具调用时动态解析当前绑定的 Hub 与授权令牌，
-// 使 MCP 进程在未绑定 Hub 或待授权时仍能保持存活并在授权完成后热生效。
+// HubSummary 描述本机已绑定的单个 Hub 及其对当前节点的授权状态（供 list_hubs 展示）。
+type HubSummary struct {
+	HubID      string `json:"hub_id"`
+	Alias      string `json:"alias"`
+	URL        string `json:"url"`
+	Authorized bool   `json:"authorized"`
+	NodeID     string `json:"node_id,omitempty"`
+}
+
+// TargetResolver 在每次工具调用时动态解析目标 Hub 与授权令牌，
+// 使 MCP 进程在未绑定 Hub 或待授权时仍能保持存活并在授权完成后热生效；
+// 可通过 HubFromContext(ctx) 读取本次工具调用显式传入的 hub 参数。
 type TargetResolver func(ctx context.Context) (Target, error)
+
+// HubLister 列出本机 maesgate-agent 已绑定的全部 Hub（不发起远端调用）。
+type HubLister func(ctx context.Context) ([]HubSummary, error)
+
+type mcpHubContextKey struct{}
+
+// HubFromContext 返回当前 MCP 工具调用显式传入的目标 Hub（别名或 hub_id）；未传返回空串。
+func HubFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(mcpHubContextKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
+func withMCPHub(ctx context.Context, hub string) context.Context {
+	trimmed := strings.TrimSpace(hub)
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, mcpHubContextKey{}, trimmed)
+}
 
 // Server 是 stdio MCP 服务端。
 type Server struct {
-	role     Role
-	client   *daemon.Client
-	resolver TargetResolver
-	in       io.Reader
-	out      io.Writer
-	tools    []tool
+	role      Role
+	client    *daemon.Client
+	resolver  TargetResolver
+	hubLister HubLister
+	in        io.Reader
+	out       io.Writer
+	tools     []tool
 }
 
 // New 构造分角色 MCP Server；token 由调用方按角色选择。
@@ -173,6 +206,45 @@ func newMCPRequestID() string {
 	return hex.EncodeToString(buf)
 }
 
+// SetHubLister 注入本机 Hub 列表查询函数，并注册 list_hubs 工具供每次调用前显式选 Hub。
+func (s *Server) SetHubLister(lister HubLister) {
+	s.hubLister = lister
+	if lister == nil {
+		return
+	}
+	for _, t := range s.tools {
+		if t.Name == "list_hubs" {
+			return
+		}
+	}
+	s.tools = append([]tool{s.listHubsTool()}, s.tools...)
+}
+
+func (s *Server) listHubsTool() tool {
+	return tool{
+		Name:        "list_hubs",
+		Description: "列出本机 maesgate-agent 已绑定的全部 Hub（别名、URL、当前角色授权状态）。不设默认 Hub：架构师每次使用 Skill 时须先调用本工具让用户选定目标 Hub，并在后续每次工具调用中显式传入 hub 参数。",
+		InputSchema: jsonObject(map[string]any{}),
+		handler: func(ctx context.Context, _ json.RawMessage) (any, error) {
+			if s.hubLister == nil {
+				return nil, fmt.Errorf("mcp: hub lister is unavailable")
+			}
+			hubs, err := s.hubLister(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if hubs == nil {
+				hubs = []HubSummary{}
+			}
+			return map[string]any{
+				"ok":   true,
+				"hubs": hubs,
+				"hint": "不设默认 Hub；请由用户选定目标 Hub 后，在后续每次工具调用中显式传入 hub 参数（别名或 hub_id）。",
+			}, nil
+		},
+	}
+}
+
 // Tools 返回当前角色暴露的工具名（供 CLI 自检与测试断言）。
 func (s *Server) Tools() []string {
 	names := make([]string, 0, len(s.tools))
@@ -269,13 +341,66 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) (rpcResponse, bool)
 	return respond(nil, &rpcError{Code: jsonrpcMethodNotFound, Message: "method not found: " + req.Method})
 }
 
-// toolSpecs 返回当前角色的工具清单。
+// toolSpecs 返回当前角色的工具清单；动态解析模式下自动为所有远端工具注入可选/显式 hub 参数。
 func (s *Server) toolSpecs() []toolSpec {
 	specs := make([]toolSpec, 0, len(s.tools))
 	for _, t := range s.tools {
-		specs = append(specs, toolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema})
+		schema := t.InputSchema
+		if s.resolver != nil && t.Name != "list_hubs" {
+			schema = injectHubSchemaProperty(schema)
+		}
+		specs = append(specs, toolSpec{Name: t.Name, Description: t.Description, InputSchema: schema})
 	}
 	return specs
+}
+
+func injectHubSchemaProperty(raw json.RawMessage) json.RawMessage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return raw
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil || schema == nil {
+		return raw
+	}
+	props, ok := schema["properties"].(map[string]any)
+	if !ok || props == nil {
+		props = map[string]any{}
+		schema["properties"] = props
+	}
+	if _, exists := props["hub"]; !exists {
+		props["hub"] = strProp("目标 Hub 别名或 hub_id（不设默认 Hub；架构师调用时必填，请先调用 list_hubs 由用户选定）")
+	}
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
+// extractHubArgument 从 tools/call 的 arguments JSON 中剥离顶层 hub 字段并透传剩余参数。
+func extractHubArgument(raw json.RawMessage) (string, json.RawMessage) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" || trimmed[0] != '{' {
+		return "", raw
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return "", raw
+	}
+	rawHub, exists := obj["hub"]
+	if !exists {
+		return "", raw
+	}
+	var hub string
+	if err := json.Unmarshal(rawHub, &hub); err != nil {
+		return "", raw
+	}
+	delete(obj, "hub")
+	cleaned, err := json.Marshal(obj)
+	if err != nil {
+		return strings.TrimSpace(hub), raw
+	}
+	return strings.TrimSpace(hub), cleaned
 }
 
 // callTool 执行 tools/call。
@@ -291,7 +416,15 @@ func (s *Server) callTool(ctx context.Context, rawParams json.RawMessage) (any, 
 		if t.Name != params.Name {
 			continue
 		}
-		value, err := t.handler(ctx, params.Arguments)
+		callCtx := ctx
+		callArgs := params.Arguments
+		if t.Name != "list_hubs" {
+			if hub, cleaned := extractHubArgument(params.Arguments); hub != "" {
+				callCtx = withMCPHub(ctx, hub)
+				callArgs = cleaned
+			}
+		}
+		value, err := t.handler(callCtx, callArgs)
 		if err != nil {
 			return toolErrorContent(err), nil
 		}

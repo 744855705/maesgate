@@ -1408,3 +1408,171 @@ test('pre-claim payload helpers normalize context and resolve modes without exte
   assert.equal(resolveManagedSessionMode({ session_mode: 'task' }), 'task');
   assert.equal(resolveManagedSessionMode({}), 'task');
 });
+
+test('multi-hub localAgent mode multiplexes concurrent tasks and helpers with identical IDs back to their originating Hub', async (t) => {
+  const secretValue = 'multi-hub-secret-123';
+  const sseStreams = new Set();
+  const proxiedCalls = [];
+  const cliCalls = [];
+
+  const localAgent = await createServer(async (req, res) => {
+    assert.equal(req.headers['x-maesgate-local-secret'], secretValue);
+    if (req.method === 'POST' && req.url === '/local/v1/clients/register') {
+      await readBody(req);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, client_id: 'multi-exec' }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/local/v1/clients/multi-exec/events') {
+      writeSseHead(res);
+      sseStreams.add(res);
+      req.on('close', () => sseStreams.delete(res));
+      return;
+    }
+    if (req.url.startsWith('/local/v1/clients/multi-exec/hub/')) {
+      const subPath = req.url.slice('/local/v1/clients/multi-exec/hub'.length);
+      const body = await readBody(req);
+      proxiedCalls.push({
+        method: req.method,
+        path: subPath,
+        hubId: req.headers['x-maesgate-hub-id'] || '',
+        hubAlias: req.headers['x-maesgate-hub-alias'] || '',
+        body,
+      });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (subPath === '/api/v1/tasks') {
+        res.end(JSON.stringify({ ok: true, tasks: [] }));
+      } else {
+        res.end(JSON.stringify({ ok: true }));
+      }
+      return;
+    }
+    if (req.method === 'DELETE' && req.url.startsWith('/local/v1/clients/')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(async () => {
+    for (const s of sseStreams) s.destroy();
+    await localAgent.close();
+  });
+
+  let sessionSeq = 0;
+  const { adapter, calls, emitter } = makeAdapter({
+    id: 'multi-exec',
+    kind: 'mock',
+    createSession: async () => {
+      sessionSeq += 1;
+      return { sessionId: `sess-mh-${sessionSeq}` };
+    },
+  });
+
+  const helperExecutor = {
+    id: 'multi-exec',
+    async execute(req) {
+      return { status: 'ok', answer: `helper-done:${req.runId}:${req.prompt}` };
+    },
+  };
+
+  const runtime = createBridgeRuntime(adapter, {
+    localAgent: true,
+    localAgentUrl: localAgent.baseUrl,
+    localAgentSecret: secretValue,
+    reconnectBaseMs: 15,
+    reconnectMaxMs: 30,
+    helperExecutor,
+    agentId: 'multi-exec',
+    agentRunner: async (args) => {
+      cliCalls.push(args);
+      if (args[0] === 'task' && args[1] === 'claim') {
+        const hubIdx = args.indexOf('--hub');
+        const hubAlias = hubIdx >= 0 ? args[hubIdx + 1] : '';
+        return {
+          ok: true,
+          body: {
+            task_id: args[2],
+            group_id: `G-${hubAlias}`,
+            title: `Task from ${hubAlias}`,
+            lease_epoch: 1,
+          },
+        };
+      }
+      return { ok: false, error: 'unexpected cli call' };
+    },
+  });
+  runtime.start();
+  t.after(() => runtime.dispose());
+
+  assert.ok(await waitFor(() => sseStreams.size === 1, { timeout: 3000 }), 'bridge must open local SSE stream');
+
+  // Dispatch TWO tasks with the EXACT SAME task_id ("T-SAME") from two different Hubs,
+  // plus TWO helper_request frames with the EXACT SAME run_id ("H-SAME")!
+  for (const stream of sseStreams) {
+    writeSseEvent(stream, 'launch_session', {
+      _hub_id: 'hub-a',
+      _hub_alias: 'mine',
+      task_id: 'T-SAME',
+      worktree_path: '/tmp/wt-a',
+      prompt: 'from hub A',
+    });
+    writeSseEvent(stream, 'launch_session', {
+      _hub_id: 'hub-b',
+      _hub_alias: 'team',
+      task_id: 'T-SAME',
+      worktree_path: '/tmp/wt-b',
+      prompt: 'from hub B',
+    });
+    writeSseEvent(stream, 'helper_request', {
+      _hub_id: 'hub-a',
+      _hub_alias: 'mine',
+      run_id: 'H-SAME',
+      prompt: 'inspect A',
+    });
+    writeSseEvent(stream, 'helper_request', {
+      _hub_id: 'hub-b',
+      _hub_alias: 'team',
+      run_id: 'H-SAME',
+      prompt: 'inspect B',
+    });
+  }
+
+  assert.ok(
+    await waitFor(() => calls.create.length === 2
+      && proxiedCalls.filter((c) => c.path === '/api/v1/helper/runs/H-SAME/result').length === 2, { timeout: 3000 }),
+    'both Hub A and Hub B tasks and helpers must execute concurrently without ID collision',
+  );
+
+  // Verify prompts received the exact originating --hub flag for each Hub.
+  assert.match(calls.create[0].prompt, /--hub mine\b/);
+  assert.match(calls.create[1].prompt, /--hub team\b/);
+  assert.ok(cliCalls.some((args) => args.includes('--hub') && args.includes('mine')));
+  assert.ok(cliCalls.some((args) => args.includes('--hub') && args.includes('team')));
+
+  // Emit status telemetry for each session and assert it routes back to its own Hub.
+  emitter.emit({ type: 'status', sessionId: 'sess-mh-1', status: 'running' });
+  emitter.emit({ type: 'status', sessionId: 'sess-mh-2', status: 'running' });
+  assert.ok(
+    await waitFor(() => proxiedCalls.filter((c) => c.path === '/api/v1/tasks/T-SAME/session-state').length >= 2, { timeout: 3000 }),
+    'session-state telemetry must route back for both sessions',
+  );
+
+  const boundA = proxiedCalls.find((c) => c.path === '/api/v1/tasks/T-SAME/session-bound' && c.body.session_id === 'sess-mh-1');
+  const boundB = proxiedCalls.find((c) => c.path === '/api/v1/tasks/T-SAME/session-bound' && c.body.session_id === 'sess-mh-2');
+  assert.equal(boundA?.hubId, 'hub-a');
+  assert.equal(boundA?.hubAlias, 'mine');
+  assert.equal(boundB?.hubId, 'hub-b');
+  assert.equal(boundB?.hubAlias, 'team');
+
+  const stateA = proxiedCalls.find((c) => c.path === '/api/v1/tasks/T-SAME/session-state' && c.body.session_id === 'sess-mh-1');
+  const stateB = proxiedCalls.find((c) => c.path === '/api/v1/tasks/T-SAME/session-state' && c.body.session_id === 'sess-mh-2');
+  assert.equal(stateA?.hubId, 'hub-a');
+  assert.equal(stateB?.hubId, 'hub-b');
+
+  const helperA = proxiedCalls.find((c) => c.path === '/api/v1/helper/runs/H-SAME/result' && c.hubId === 'hub-a');
+  const helperB = proxiedCalls.find((c) => c.path === '/api/v1/helper/runs/H-SAME/result' && c.hubId === 'hub-b');
+  assert.equal(helperA?.body?.answer, 'helper-done:H-SAME:inspect A');
+  assert.equal(helperB?.body?.answer, 'helper-done:H-SAME:inspect B');
+});

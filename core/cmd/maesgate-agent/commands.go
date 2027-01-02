@@ -822,36 +822,86 @@ func cmdMCP(ctx context.Context, e *env, args []string) error {
 		architectID = agent.AgentID
 	}
 	trimmedHubAlias := strings.TrimSpace(*hubAlias)
-	resolver := func(context.Context) (mcp.Target, error) {
-		target, resolveErr := e.resolveTarget(trimmedHubAlias, resolvedAgentID, true)
-		if resolveErr != nil && explicitAgentID == "" && errors.Is(resolveErr, agentcli.ErrCredentialNotFound) {
-			// 通用 --host/--role 模式下，复用同宿主同角色已获 Hub 授权的凭证（如 opencode/dsh-web/codex 桥接节点）。
-			if hub, hubErr := e.resolveHub(trimmedHubAlias); hubErr == nil && hub != nil {
-				if agents, listErr := store.ListAgents(); listErr == nil {
-					for i := range agents {
-						cand := agents[i]
-						if !strings.EqualFold(cand.Host, agent.Host) || !strings.EqualFold(cand.Role, agent.Role) {
-							continue
-						}
-						cred, credErr := store.LoadCredential(hub.HubID, cand.AgentID)
-						if credErr == nil && cred != nil && strings.TrimSpace(cred.Token) != "" && cred.Role == agent.Role {
-							return mcp.Target{BaseURL: hub.URL, Token: cred.Token}, nil
-						}
+	findAuthorizedCred := func(hub *agentcli.HubProfile) (*agentcli.NodeCredential, error) {
+		cred, credErr := store.LoadCredential(hub.HubID, resolvedAgentID)
+		if credErr == nil && cred != nil && strings.TrimSpace(cred.Token) != "" {
+			if cred.Role != agent.Role {
+				return nil, fmt.Errorf("%w: credential role %q, agent role %q", agentcli.ErrRoleMismatch, cred.Role, agent.Role)
+			}
+			return cred, nil
+		}
+		if explicitAgentID == "" && errors.Is(credErr, agentcli.ErrCredentialNotFound) {
+			// 通用 --host/--role 模式下，复用同宿主同角色已获该 Hub 授权的凭证（如 opencode/dsh-web/codex 桥接节点）。
+			if agents, listErr := store.ListAgents(); listErr == nil {
+				for i := range agents {
+					cand := agents[i]
+					if !strings.EqualFold(cand.Host, agent.Host) || !strings.EqualFold(cand.Role, agent.Role) {
+						continue
+					}
+					c, cErr := store.LoadCredential(hub.HubID, cand.AgentID)
+					if cErr == nil && c != nil && strings.TrimSpace(c.Token) != "" && c.Role == agent.Role {
+						return c, nil
 					}
 				}
 			}
 		}
-		if resolveErr != nil {
-			switch {
-			case errors.Is(resolveErr, agentcli.ErrNoDefaultHub):
-				return mcp.Target{}, fmt.Errorf("本机 maesgate-agent 尚未绑定 Hub，请先在 maesgate-agent 本机设置（http://127.0.0.1:7421）绑定 Hub 后重试（无需重启宿主）")
-			case errors.Is(resolveErr, agentcli.ErrCredentialNotFound):
-				return mcp.Target{}, fmt.Errorf("当前节点（%s / %s）尚未获得 Hub 授权，请前往 Hub 控制台「节点与授权」一键授权后重试（无需重启宿主）", agent.Host, agent.Role)
-			default:
-				return mcp.Target{}, resolveErr
-			}
+		return nil, credErr
+	}
+	hubLister := func(context.Context) ([]mcp.HubSummary, error) {
+		hubs, listErr := store.ListHubs()
+		if listErr != nil {
+			return nil, listErr
 		}
-		return mcp.Target{BaseURL: target.Hub.URL, Token: target.Credential.Token}, nil
+		out := make([]mcp.HubSummary, 0, len(hubs))
+		for i := range hubs {
+			h := hubs[i]
+			summary := mcp.HubSummary{
+				HubID: h.HubID,
+				Alias: h.Alias,
+				URL:   h.URL,
+			}
+			if cred, cErr := findAuthorizedCred(&h); cErr == nil && cred != nil {
+				summary.Authorized = true
+				summary.NodeID = cred.NodeID
+			}
+			out = append(out, summary)
+		}
+		return out, nil
+	}
+	resolver := func(callCtx context.Context) (mcp.Target, error) {
+		requestedHub := mcp.HubFromContext(callCtx)
+		if requestedHub == "" {
+			requestedHub = trimmedHubAlias
+		}
+		hubs, listErr := store.ListHubs()
+		if listErr != nil {
+			return mcp.Target{}, listErr
+		}
+		if len(hubs) == 0 {
+			return mcp.Target{}, fmt.Errorf("本机 maesgate-agent 尚未绑定 Hub，请先在 maesgate-agent 本机设置（http://127.0.0.1:7421）绑定 Hub 后重试（无需重启宿主）")
+		}
+		if requestedHub == "" {
+			if agent.Role == agentcli.RoleArchitect || len(hubs) > 1 {
+				labels := make([]string, 0, len(hubs))
+				for _, h := range hubs {
+					labels = append(labels, fmt.Sprintf("%s (%s)", h.Alias, h.URL))
+				}
+				return mcp.Target{}, fmt.Errorf("未指定目标 Hub（不设默认 Hub）。当前已绑定 Hub：%s。请先调用 list_hubs 让用户选择本次使用的 Hub，再在工具参数中显式传入 hub", strings.Join(labels, "、"))
+			}
+			requestedHub = hubs[0].Alias
+		}
+		hub, hubErr := e.resolveHub(requestedHub)
+		if hubErr != nil {
+			return mcp.Target{}, hubErr
+		}
+		cred, credErr := findAuthorizedCred(hub)
+		if credErr != nil {
+			if errors.Is(credErr, agentcli.ErrCredentialNotFound) {
+				return mcp.Target{}, fmt.Errorf("当前节点（%s / %s）在 Hub %q（%s）上尚未获得授权，请前往该 Hub 控制台「节点与授权」一键授权后重试（无需重启宿主）", agent.Host, agent.Role, hub.Alias, hub.URL)
+			}
+			return mcp.Target{}, credErr
+		}
+		return mcp.Target{BaseURL: hub.URL, Token: cred.Token}, nil
 	}
 
 	in := e.stdin
@@ -866,6 +916,7 @@ func cmdMCP(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
+	server.SetHubLister(hubLister)
 	return server.Serve(ctx)
 }
 

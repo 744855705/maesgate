@@ -68,6 +68,16 @@
     }
   }
 
+  function renderActiveHubView() {
+    if (!state.overview) { return; }
+    state.lastHubsSig = "";
+    state.lastClientsSig = "";
+    state.lastHostsSig = "";
+    ns.hubs.render(state.overview);
+    ns.overview.renderOnlineClients(state.overview, state.connections);
+    ns.hosts.render(state.overview);
+  }
+
   function refresh(options) {
     var silent = Boolean(options && options.silent);
     if (state.refreshing) {
@@ -102,7 +112,7 @@
         online_clients: state.overview.online_clients || [],
         connections: state.connections
       });
-      if (!silent || (clientsSig !== state.lastClientsSig && !isEditingInside("online-clients"))) {
+      if (!silent || (clientsSig !== state.lastClientsSig && !isEditingInside("online-clients-list"))) {
         state.lastClientsSig = clientsSig;
         ns.overview.renderOnlineClients(state.overview, state.connections);
       }
@@ -196,7 +206,7 @@
     startAutoRefresh();
   }
 
-  ns.app = { selectSection: selectSection, refresh: refresh, state: state };
+  ns.app = { selectSection: selectSection, refresh: refresh, renderActiveHubView: renderActiveHubView, state: state };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);
