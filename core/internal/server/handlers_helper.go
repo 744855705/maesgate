@@ -75,7 +75,7 @@ func (s *Server) helperReadScope(r *http.Request) (admin bool, architectID, exec
 }
 
 func (s *Server) helperCanReadRun(r *http.Request, rec *model.HelperRunRecord) bool {
-	admin, architectID, executorID, ok := s.helperReadScope(r)
+	admin, architectID, _, ok := s.helperReadScope(r)
 	if !ok || rec == nil {
 		return false
 	}
@@ -85,8 +85,8 @@ func (s *Server) helperCanReadRun(r *http.Request, rec *model.HelperRunRecord) b
 	if architectID != "" {
 		return strings.EqualFold(strings.TrimSpace(rec.ArchitectID), architectID)
 	}
-	if executorID != "" {
-		return strings.TrimSpace(rec.ExecutorID) == executorID
+	if p, hasP := principalOf(r); hasP && p.isExecutorNode() {
+		return p.matchesExecutor(rec.ExecutorID)
 	}
 	return false
 }
@@ -102,6 +102,26 @@ func (s *Server) authenticatedExecutorID(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return id, true
+}
+
+// resolveExecutorHelperIdentity 解析认证执行器在指定 helper_run 上的权威 executor_id
+// （兼容多机 node_id 身份与历史单机 agent_id 身份，严禁跨节点认领/回传）。
+func (s *Server) resolveExecutorHelperIdentity(r *http.Request, runID string) (string, authPrincipal, bool) {
+	p, ok := principalOf(r)
+	if !ok || p.admin || p.role != RoleExecutor {
+		return "", authPrincipal{}, false
+	}
+	if rec, err := s.helper.GetRun(r.Context(), runID); err == nil && rec != nil {
+		if p.matchesExecutor(rec.ExecutorID) {
+			return strings.TrimSpace(rec.ExecutorID), p, true
+		}
+		return "", p, false
+	}
+	id := helperNodeIdentity(p)
+	if id == "" {
+		return "", p, false
+	}
+	return id, p, true
 }
 
 // handleHelperCreateRun 同步执行一次 Helper 调用并返回紧凑结果（每次调用必须显式指定 executor_id / model_id / reasoning_effort）。
@@ -158,11 +178,13 @@ func (s *Server) handleHelperListRuns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden", "helper runs require an authenticated identity")
 		return
 	}
+	p, _ := principalOf(r)
+	filterByPrincipal := !admin && executorID != "" && p.isExecutorNode() && strings.TrimSpace(p.nodeID) != "" && strings.TrimSpace(p.agentID) != "" && strings.TrimSpace(p.nodeID) != strings.TrimSpace(p.agentID)
 	if !admin {
 		if architectID != "" {
 			filter.ArchitectID = architectID
 		}
-		if executorID != "" {
+		if executorID != "" && !filterByPrincipal {
 			filter.ExecutorID = executorID
 		}
 	}
@@ -170,6 +192,15 @@ func (s *Server) handleHelperListRuns(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHelperErr(w, err)
 		return
+	}
+	if filterByPrincipal {
+		scoped := make([]model.HelperRunRecord, 0, len(runs))
+		for _, run := range runs {
+			if p.matchesExecutor(run.ExecutorID) {
+				scoped = append(scoped, run)
+			}
+		}
+		runs = scoped
 	}
 	if runs == nil {
 		runs = []model.HelperRunRecord{}
@@ -269,13 +300,18 @@ func (s *Server) handleHelperClaim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "instance_id and executor_id are required")
 		return
 	}
-	executorID, ok := s.authenticatedExecutorID(r)
-	if !ok {
+	p, ok := principalOf(r)
+	if !ok || !p.isExecutorNode() {
 		writeError(w, http.StatusForbidden, "forbidden", "helper claim requires an authenticated executor node")
 		return
 	}
-	if strings.TrimSpace(in.ExecutorID) != executorID {
+	if !p.matchesExecutor(in.ExecutorID) {
 		writeFlatError(w, http.StatusForbidden, "executor_mismatch", "executor_id does not match authenticated executor identity")
+		return
+	}
+	executorID, _, matched := s.resolveExecutorHelperIdentity(r, runID)
+	if !matched {
+		writeFlatError(w, http.StatusForbidden, "executor_mismatch", "executor_id does not match target helper run executor")
 		return
 	}
 	rec, err := s.helper.Claim(r.Context(), runID, in.InstanceID, executorID)
@@ -305,9 +341,14 @@ func (s *Server) handleHelperResult(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
 		return
 	}
-	executorID, ok := s.authenticatedExecutorID(r)
-	if !ok {
+	p, ok := principalOf(r)
+	if !ok || !p.isExecutorNode() {
 		writeError(w, http.StatusForbidden, "forbidden", "helper result requires an authenticated executor node")
+		return
+	}
+	executorID, _, matched := s.resolveExecutorHelperIdentity(r, runID)
+	if !matched {
+		writeFlatError(w, http.StatusForbidden, "executor_mismatch", "executor_id does not match target helper run executor")
 		return
 	}
 	rec, err := s.helper.Complete(r.Context(), runID, executorID, payload)

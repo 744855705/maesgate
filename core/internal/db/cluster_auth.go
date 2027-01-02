@@ -359,6 +359,16 @@ func (s *Store) UpdateAgentNodeStatus(ctx context.Context, nodeID, status string
 	return nil
 }
 
+// TouchAgentNodeSeen 刷新已存在节点的活跃时间与在线标记（用于执行器注册/心跳同步）。
+func (s *Store) TouchAgentNodeSeen(ctx context.Context, nodeID string) error {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE agent_nodes SET online = 1, last_seen_at = ? WHERE node_id = ?`, nowRFC3339(), nodeID)
+	return err
+}
+
 func (s *Store) ListAgentNodes(ctx context.Context, f NodeFilter) ([]AgentNode, error) {
 	var conds []string
 	var args []any

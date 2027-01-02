@@ -735,35 +735,11 @@ func (s *Server) handleAuthNodesList(w http.ResponseWriter, r *http.Request) {
 	}
 	// Compute live online status so stale nodes whose heartbeats stopped > 90s ago
 	// do not stay stuck as "在线" forever.
-	onlineExecIDs := map[string]bool{}
-	if execs, exErr := s.executors.List(r.Context(), true); exErr == nil {
-		for _, ex := range execs {
-			onlineExecIDs[strings.TrimSpace(ex.ExecutorID)] = true
-		}
-	}
+	onlineExecs, _ := s.executors.List(r.Context(), true)
 	now := time.Now().UTC()
-	const nodeStaleThreshold = 90 * time.Second
 	filtered := make([]db.AgentNode, 0, len(nodes))
 	for _, n := range nodes {
-		live := false
-		if n.Status != "revoked" {
-			if s.pendingNodes.hasWaiter(n.NodeID) {
-				live = true
-			} else if n.Role == RoleExecutor && onlineExecIDs[strings.TrimSpace(n.AgentID)] {
-				live = true
-			} else if n.Online && strings.TrimSpace(n.LastSeenAt) != "" {
-				if ts, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(n.LastSeenAt)); parseErr == nil {
-					if now.Sub(ts) <= nodeStaleThreshold {
-						live = true
-					}
-				} else if ts, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(n.LastSeenAt)); parseErr == nil {
-					if now.Sub(ts) <= nodeStaleThreshold {
-						live = true
-					}
-				}
-			}
-		}
-		n.Online = live
+		n.Online = s.isAgentNodeLive(n, onlineExecs, now)
 		if wantOnline != nil && n.Online != *wantOnline {
 			continue
 		}
@@ -774,6 +750,60 @@ func (s *Server) handleAuthNodesList(w http.ResponseWriter, r *http.Request) {
 		"nodes": filtered,
 		"count": len(filtered),
 	})
+}
+
+const nodeStaleThreshold = 90 * time.Second
+
+// isAgentNodeLive 统一按实时活跃度判定 agent_nodes 是否在线：
+// 吊销节点一律离线；活跃通道 A 等待者在线；执行器精确匹配同 node_id（或同 hostname 的旧裸 agent_id）
+// 在线记录；否则以 90s 心跳窗口判定，避免静态 online=1 永不失效。
+func (s *Server) isAgentNodeLive(n db.AgentNode, onlineExecs []model.ExecutorRecord, now time.Time) bool {
+	if n.Status == "revoked" {
+		return false
+	}
+	if s.pendingNodes != nil && s.pendingNodes.hasWaiter(n.NodeID) {
+		return true
+	}
+	if n.Role == RoleExecutor && len(onlineExecs) > 0 {
+		nodeID := strings.TrimSpace(n.NodeID)
+		agentID := strings.TrimSpace(n.AgentID)
+		nodeHost := strings.TrimSpace(n.Hostname)
+		for _, ex := range onlineExecs {
+			exID := strings.TrimSpace(ex.ExecutorID)
+			if exID == "" {
+				continue
+			}
+			if nodeID != "" && exID == nodeID {
+				return true
+			}
+			if agentID != "" && exID == agentID {
+				exHost := strings.TrimSpace(ex.Hostname)
+				if exHost == "" || nodeHost == "" || strings.EqualFold(exHost, nodeHost) {
+					return true
+				}
+			}
+		}
+	}
+	if n.Online && strings.TrimSpace(n.LastSeenAt) != "" {
+		if ts, ok := parseTimestampRFC3339(n.LastSeenAt); ok && now.Sub(ts) <= nodeStaleThreshold {
+			return true
+		}
+	}
+	return false
+}
+
+func parseTimestampRFC3339(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return ts, true
+	}
+	if ts, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return ts, true
+	}
+	return time.Time{}, false
 }
 
 // parseTTLSeconds 解析可选 TTL（秒）；0 表示使用领域默认 TTL。

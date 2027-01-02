@@ -1540,6 +1540,9 @@ const __maesgateSdk = (() => {
       const hubOpts = (hubTarget?.hubId || hubTarget?.hubAlias)
         ? { hubId: hubTarget.hubId || '', hubAlias: hubTarget.hubAlias || '' }
         : {};
+      const acceptedExecutorIds = new Set([adapter.id]);
+      const hubExecId = readString(hubTarget?.executorId);
+      if (hubExecId) acceptedExecutorIds.add(hubExecId);
       const result = await request('GET', '/api/v1/tasks', undefined, hubOpts);
       if (!result.ok) return;
       const tasks = Array.isArray(result.body?.tasks) ? result.body.tasks : [];
@@ -1549,8 +1552,8 @@ const __maesgateSdk = (() => {
         if (!taskId || !sessionId) continue;
         const targetExecutor = readString(task?.target_executor);
         const assignedExecutor = readString(task?.executor);
-        if (targetExecutor && targetExecutor !== adapter.id) continue;
-        if (assignedExecutor && assignedExecutor !== adapter.id) continue;
+        if (targetExecutor && !acceptedExecutorIds.has(targetExecutor)) continue;
+        if (assignedExecutor && !acceptedExecutorIds.has(assignedExecutor)) continue;
         const status = readString(task?.status);
         if (status && TERMINAL_TASK_STATUSES.has(status)) continue;
         if (hubOpts.hubId || hubOpts.hubAlias) {
@@ -2329,6 +2332,8 @@ const __maesgateSdk = (() => {
         try {
           const parsed = JSON.parse(dataLines.join('\n'));
           hubTarget = readFrameHub(parsed);
+          const remoteExecId = readString(parsed?.executor_id) ?? readString(parsed?.node_id);
+          if (remoteExecId) hubTarget.executorId = remoteExecId;
         } catch {
           hubTarget = {};
         }

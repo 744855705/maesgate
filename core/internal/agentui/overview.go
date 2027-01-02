@@ -318,10 +318,13 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 					}
 				}
 				activeTasks := 0
-				if ex := findExecutor(perHubExec, lc.ClientID, nodeID); ex != nil {
+				if ex := findExecutor(perHubExec, nodeID, lc.ClientID); ex != nil {
 					activeTasks = ex.ActiveTasks
 				}
 				seenByHub[hub.HubID+":"+lc.ClientID] = true
+				if nodeID != "" {
+					seenByHub[hub.HubID+":"+nodeID] = true
+				}
 				onlineClients = append(onlineClients, onlineClientView{
 					ID:             lc.ClientID,
 					AgentID:        lc.ClientID,
@@ -466,6 +469,9 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 				}
 				if hubOnline || !hubAuth {
 					seenByHub[hub.HubID+":"+agent.AgentID] = true
+					if nodeID != "" {
+						seenByHub[hub.HubID+":"+nodeID] = true
+					}
 					onlineClients = append(onlineClients, onlineClientView{
 						ID:             agent.AgentID,
 						AgentID:        agent.AgentID,
@@ -540,10 +546,17 @@ func (s *Server) overview(ctx context.Context, includeExecutors bool) (overviewP
 				continue
 			}
 			key := group.HubID + ":" + ex.ExecutorID
-			if seenByHub[key] {
+			nodeKey := ""
+			if strings.TrimSpace(ex.NodeID) != "" {
+				nodeKey = group.HubID + ":" + strings.TrimSpace(ex.NodeID)
+			}
+			if seenByHub[key] || (nodeKey != "" && seenByHub[nodeKey]) {
 				continue
 			}
 			seenByHub[key] = true
+			if nodeKey != "" {
+				seenByHub[nodeKey] = true
+			}
 			bridge, hasBridge := bridgeByID[ex.ExecutorID]
 			hostApp := strings.ToLower(strings.TrimSpace(ex.Kind))
 			if hostApp == "" {

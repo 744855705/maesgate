@@ -1762,7 +1762,7 @@ func TestFullThreeTierClientToAgentToHubAuthChain(t *testing.T) {
 			if m["executor_id"] == "dsh-desktop" {
 				t.Fatalf("unauthorized dsh-desktop must NEVER appear in GET /api/v1/executors: %+v", m)
 			}
-			if m["executor_id"] == "dsh-web" && m["status"] == "online" && m["auth_status"] == "authorized" {
+			if m["executor_id"] == dshWebNodeID && m["status"] == "online" && m["auth_status"] == "authorized" {
 				sawDshWebOnline = true
 			}
 		}
@@ -2197,8 +2197,8 @@ func TestMultiHubConcurrentExecutorAndArchitectConnections(t *testing.T) {
 		t.Fatalf("approve arch on hubA = (%d, %+v)", code, resp)
 	}
 
-	// Verify dsh-web registers online simultaneously on BOTH Hub A and Hub B!
-	waitExecutorOnline := func(fix realHubFixture, label string) {
+	// Verify dsh-web registers online simultaneously on BOTH Hub A and Hub B using its Hub-unique node_id!
+	waitExecutorOnline := func(fix realHubFixture, wantExecID, label string) {
 		t.Helper()
 		deadline := time.Now().Add(8 * time.Second)
 		for time.Now().Before(deadline) {
@@ -2206,16 +2206,16 @@ func TestMultiHubConcurrentExecutorAndArchitectConnections(t *testing.T) {
 			list, _ := listResp["executors"].([]any)
 			for _, raw := range list {
 				m, _ := raw.(map[string]any)
-				if m["executor_id"] == "dsh-web" && m["status"] == "online" {
+				if m["executor_id"] == wantExecID && m["status"] == "online" {
 					return
 				}
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
-		t.Fatalf("dsh-web did not come online on %s", label)
+		t.Fatalf("dsh-web (%s) did not come online on %s", wantExecID, label)
 	}
-	waitExecutorOnline(hubA, "hubA")
-	waitExecutorOnline(hubB, "hubB")
+	waitExecutorOnline(hubA, dshNodeA, "hubA")
+	waitExecutorOnline(hubB, dshNodeB, "hubB")
 
 	// Switching CLI/MCP default hub to "team" must NOT disconnect Hub A ("mine")!
 	if code, resp := apiCall(t, http.MethodPost, agentTS.URL+"/api/v1/hubs/team/default", nil); code != http.StatusOK || resp["default_hub"] != "team" {
@@ -2266,5 +2266,13 @@ func TestMultiHubConcurrentExecutorAndArchitectConnections(t *testing.T) {
 	}
 	if code, _ := localCall(http.MethodGet, "/local/v1/clients/dsh-web/hub/api/v1/tasks", map[string]string{"X-Maesgate-Hub-Alias": "team"}, nil); code != http.StatusNotFound {
 		t.Fatalf("removed hubB proxy should return 404, got %d", code)
+	}
+
+	// Verify local proxy rewrites executor_id == local client_id into Hub-unique node_id
+	// so launch-lease and helper-claim callbacks match the Hub-registered node_id.
+	if code, resp := localCall(http.MethodPost, "/local/v1/clients/dsh-web/hub/api/v1/helper/runs/nonexistent/claim",
+		map[string]string{"X-Maesgate-Hub-Alias": "mine"},
+		map[string]any{"instance_id": "inst-1", "executor_id": "dsh-web"}); code != http.StatusNotFound {
+		t.Fatalf("expected 404 (identity matched, run not found) for proxied helper claim, got (%d, %+v)", code, resp)
 	}
 }

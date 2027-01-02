@@ -735,7 +735,16 @@ func (s *Server) handleLaunchLease(w http.ResponseWriter, r *http.Request) {
 	}
 	targetExecutor := strings.TrimSpace(task.TargetExecutor)
 	requestExecutor := strings.TrimSpace(req.ExecutorID)
-	if requestExecutor != "" && targetExecutor != "" && requestExecutor != targetExecutor {
+	if p, ok := principalOf(r); ok && p.isExecutorNode() {
+		if targetExecutor != "" && !p.matchesExecutor(targetExecutor) {
+			writeExecutorMismatch(w, taskID)
+			return
+		}
+		if requestExecutor != "" && !p.matchesExecutor(requestExecutor) {
+			writeExecutorMismatch(w, taskID)
+			return
+		}
+	} else if requestExecutor != "" && targetExecutor != "" && requestExecutor != targetExecutor {
 		writeExecutorMismatch(w, taskID)
 		return
 	}

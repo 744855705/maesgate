@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/744855705/maesgate/core/internal/db"
 	"github.com/744855705/maesgate/core/internal/model"
@@ -70,6 +71,9 @@ func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) 
 		s.writeErr(w, err)
 		return
 	}
+	if p, ok := principalOf(r); ok && p.isExecutorNode() && strings.TrimSpace(p.nodeID) != "" {
+		_ = s.store.TouchAgentNodeSeen(r.Context(), p.nodeID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "executor": record})
 }
 
@@ -89,6 +93,9 @@ func (s *Server) handleExecutorHeartbeat(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		s.writeErr(w, err)
 		return
+	}
+	if p, ok := principalOf(r); ok && p.isExecutorNode() && strings.TrimSpace(p.nodeID) != "" {
+		_ = s.store.TouchAgentNodeSeen(r.Context(), p.nodeID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "executor": record})
 }
@@ -121,7 +128,9 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	records, err := s.executors.List(r.Context(), onlineOnly)
+	// 始终读取全量 executors 以便与 agent_nodes 做 1:1 精确归并与去重，最终再按 onlineOnly 过滤，
+	// 防止已注册但离线的执行器落空后被误合成幽灵在线卡片。
+	records, err := s.executors.List(r.Context(), false)
 	if err != nil {
 		s.writeErr(w, err)
 		return
@@ -129,79 +138,136 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 	if records == nil {
 		records = []model.ExecutorRecord{}
 	}
+	now := time.Now().UTC()
 	nodes, nodeErr := s.store.ListAgentNodes(r.Context(), db.NodeFilter{Role: "executor"})
 	if nodeErr == nil && len(nodes) > 0 {
-		nodeByKey := make(map[string]db.AgentNode, len(nodes)*2)
+		nodeByID := make(map[string]db.AgentNode, len(nodes))
+		nodesByAgent := make(map[string][]db.AgentNode, len(nodes))
+		activeAgentCount := make(map[string]int, len(nodes))
 		for _, n := range nodes {
-			if id := strings.TrimSpace(n.AgentID); id != "" {
-				nodeByKey[id] = n
-			}
 			if id := strings.TrimSpace(n.NodeID); id != "" {
-				nodeByKey[id] = n
+				nodeByID[id] = n
+			}
+			if aid := strings.TrimSpace(n.AgentID); aid != "" {
+				nodesByAgent[aid] = append(nodesByAgent[aid], n)
+				if n.Status != "revoked" {
+					activeAgentCount[strings.ToLower(aid)]++
+				}
 			}
 		}
-		seenNode := make(map[string]bool, len(records))
+
+		seenNode := make(map[string]bool, len(nodes))
+		claimedAgentHost := make(map[string]bool, len(nodes))
+		claimedAgent := make(map[string]int, len(nodes))
+		exactMatched := make([]bool, len(records))
 		filtered := make([]model.ExecutorRecord, 0, len(records)+len(nodes))
-		for _, rec := range records {
-			if n, ok := nodeByKey[rec.ExecutorID]; ok {
-				rec.NodeID = n.NodeID
-				rec.AuthStatus = n.Status
-				if strings.TrimSpace(rec.Hostname) == "" {
-					rec.Hostname = strings.TrimSpace(n.Hostname)
-				}
-				seenNode[n.NodeID] = true
-			} else {
-				rec.AuthStatus = "pending"
+
+		appendMatched := func(rec model.ExecutorRecord, n db.AgentNode) {
+			rec.NodeID = n.NodeID
+			rec.AuthStatus = n.Status
+			if strings.TrimSpace(rec.Hostname) == "" {
+				rec.Hostname = strings.TrimSpace(n.Hostname)
+			}
+			if n.Status == "revoked" {
 				rec.Status = model.ExecutorStatusOffline
 			}
+			seenNode[n.NodeID] = true
 			if rec.AuthStatus != "authorized" && !includeUnauthorized {
+				return
+			}
+			if onlineOnly && (rec.AuthStatus != "authorized" || rec.Status != model.ExecutorStatusOnline) {
+				return
+			}
+			filtered = append(filtered, rec)
+		}
+
+		// 第一轮：按全局唯一 node_id 精确绑定（多台设备同名执行器 1:1 严格隔离）。
+		for i, rec := range records {
+			if n, ok := nodeByID[strings.TrimSpace(rec.ExecutorID)]; ok {
+				exactMatched[i] = true
+				if aid := strings.ToLower(strings.TrimSpace(n.AgentID)); aid != "" {
+					claimedAgent[aid]++
+					if host := strings.ToLower(strings.TrimSpace(n.Hostname)); host != "" {
+						claimedAgentHost[aid+"\x00"+host] = true
+					}
+				}
+				appendMatched(rec, n)
+			}
+		}
+
+		// 第二轮：兼容旧版以裸 agent_id 注册的执行器记录；严格按 hostname 配对，
+		// 禁止把 A 设备的记录错绑到 B 设备节点上，并跳过已被同设备 node_id 记录取代的陈旧裸行。
+		for i, rec := range records {
+			if exactMatched[i] {
 				continue
 			}
-			if onlineOnly && rec.AuthStatus != "authorized" {
+			execID := strings.TrimSpace(rec.ExecutorID)
+			execIDLower := strings.ToLower(execID)
+			recHost := strings.TrimSpace(rec.Hostname)
+			recHostLower := strings.ToLower(recHost)
+			if recHostLower != "" && claimedAgentHost[execIDLower+"\x00"+recHostLower] {
+				continue
+			}
+			if matched, ok := pickUnclaimedNodeForLegacyExecutor(nodesByAgent[execID], recHost, seenNode); ok {
+				appendMatched(rec, matched)
+				continue
+			}
+			if claimedAgent[execIDLower] > 0 && recHostLower == "" {
+				continue
+			}
+			rec.AuthStatus = "pending"
+			rec.Status = model.ExecutorStatusOffline
+			if !includeUnauthorized || onlineOnly {
 				continue
 			}
 			filtered = append(filtered, rec)
 		}
-		if !onlineOnly {
-			for _, n := range nodes {
-				if seenNode[n.NodeID] {
-					continue
-				}
-				if n.Status != "authorized" && !includeUnauthorized {
-					continue
-				}
-				execID := strings.TrimSpace(n.AgentID)
-				if execID == "" {
-					execID = n.NodeID
-				}
-				display := strings.TrimSpace(n.HostApp)
-				if display == "" {
-					display = execID
-				}
-				if h := strings.TrimSpace(n.Hostname); h != "" {
-					display = display + " (" + h + ")"
-				}
-				st := model.ExecutorStatusOffline
-				if n.Online {
-					st = model.ExecutorStatusOnline
-				}
-				filtered = append(filtered, model.ExecutorRecord{
-					ExecutorID:  execID,
-					DisplayName: display,
-					Kind:        n.HostApp,
-					Status:      st,
-					AuthStatus:  n.Status,
-					NodeID:      n.NodeID,
-					Hostname:    strings.TrimSpace(n.Hostname),
-					LastSeenAt:  n.LastSeenAt,
-					CreatedAt:   n.CreatedAt,
-					UpdatedAt:   n.LastSeenAt,
-				})
+
+		// 第三轮：补出尚未上报 /api/v1/executors/register 的节点（未授权待审、或刚授权等待注册），
+		// 一律使用实时活跃度判定在线/离线，杜绝过期静态节点假在线。
+		for _, n := range nodes {
+			if seenNode[n.NodeID] {
+				continue
 			}
+			if n.Status != "authorized" && !includeUnauthorized {
+				continue
+			}
+			live := s.isAgentNodeLive(n, nil, now)
+			if onlineOnly && (!live || n.Status != "authorized") {
+				continue
+			}
+			agentID := strings.TrimSpace(n.AgentID)
+			execID := agentID
+			if execID == "" || activeAgentCount[strings.ToLower(agentID)] > 1 {
+				execID = n.NodeID
+			}
+			display := strings.TrimSpace(n.HostApp)
+			if display == "" {
+				display = execID
+			}
+			if h := strings.TrimSpace(n.Hostname); h != "" {
+				display = display + " (" + h + ")"
+			}
+			st := model.ExecutorStatusOffline
+			if live {
+				st = model.ExecutorStatusOnline
+			}
+			filtered = append(filtered, model.ExecutorRecord{
+				ExecutorID:  execID,
+				DisplayName: display,
+				Kind:        n.HostApp,
+				Status:      st,
+				AuthStatus:  n.Status,
+				NodeID:      n.NodeID,
+				Hostname:    strings.TrimSpace(n.Hostname),
+				LastSeenAt:  n.LastSeenAt,
+				CreatedAt:   n.CreatedAt,
+				UpdatedAt:   n.LastSeenAt,
+			})
 		}
 		records = filtered
 	} else {
-		// agent_nodes 中尚无任何已授权执行器节点：未授权历史记录一律对任务系统隐藏。
+		// agent_nodes 中尚无任何执行器节点：未授权历史记录一律对任务系统隐藏。
 		filtered := make([]model.ExecutorRecord, 0, len(records))
 		for _, rec := range records {
 			rec.AuthStatus = "pending"
@@ -214,6 +280,64 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 		records = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "executors": records})
+}
+
+// pickUnclaimedNodeForLegacyExecutor 为按裸 agent_id 注册的旧执行器记录挑选未认领节点：
+// 多机同名场景（>1 个候选）严格按 hostname 匹配，绝不跨设备吞并节点；
+// 仅存在唯一未认领候选（如单机或设备改名）时允许直接回退匹配。
+func pickUnclaimedNodeForLegacyExecutor(candidates []db.AgentNode, recHost string, seenNode map[string]bool) (db.AgentNode, bool) {
+	if len(candidates) == 0 {
+		return db.AgentNode{}, false
+	}
+	unclaimed := make([]db.AgentNode, 0, len(candidates))
+	for _, n := range candidates {
+		if !seenNode[n.NodeID] {
+			unclaimed = append(unclaimed, n)
+		}
+	}
+	if len(unclaimed) == 0 {
+		return db.AgentNode{}, false
+	}
+	recHost = strings.TrimSpace(recHost)
+	scoreNode := func(n db.AgentNode, hostMatch int) int {
+		statusScore := 0
+		switch n.Status {
+		case "authorized":
+			statusScore = 30
+		case "pending":
+			statusScore = 20
+		default:
+			statusScore = 10
+		}
+		return hostMatch*100 + statusScore
+	}
+	var best db.AgentNode
+	bestScore := -1
+	for _, n := range unclaimed {
+		nHost := strings.TrimSpace(n.Hostname)
+		hostMatch := 0
+		switch {
+		case recHost != "" && nHost != "":
+			if !strings.EqualFold(recHost, nHost) {
+				if len(unclaimed) > 1 {
+					continue
+				}
+				hostMatch = 0
+			} else {
+				hostMatch = 3
+			}
+		case recHost == "" && nHost == "":
+			hostMatch = 2
+		default:
+			hostMatch = 1
+		}
+		sc := scoreNode(n, hostMatch)
+		if sc > bestScore || (sc == bestScore && n.LastSeenAt > best.LastSeenAt) {
+			best = n
+			bestScore = sc
+		}
+	}
+	return best, bestScore >= 0
 }
 
 // pendingAction 是架构师待办列表中的一项。

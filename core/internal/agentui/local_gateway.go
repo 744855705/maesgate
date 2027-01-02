@@ -577,6 +577,7 @@ func (s *Server) handleLocalClientHubProxy(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if len(rawBody) > 0 {
+			rawBody = rewriteProxiedExecutorIdentity(rawBody, clientID, strings.TrimSpace(cred.NodeID))
 			bodyReader = bytes.NewReader(rawBody)
 		}
 	}
@@ -1043,6 +1044,47 @@ func (s *Server) saveClientNodeToken(hub *agentcli.HubProfile, snap localClientS
 	return err
 }
 
+func effectiveHubExecutorID(nodeID, clientID string) string {
+	if trimmed := strings.TrimSpace(nodeID); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(clientID)
+}
+
+// rewriteProxiedExecutorIdentity rewrites top-level executor_id/executor fields equal to the
+// local client_id into the Hub-unique node_id so local bridges need no per-host ID mutation
+// while multi-device executors stay strictly isolated on the Hub.
+func rewriteProxiedExecutorIdentity(rawBody []byte, clientID, nodeID string) []byte {
+	clientID = strings.TrimSpace(clientID)
+	nodeID = strings.TrimSpace(nodeID)
+	if clientID == "" || nodeID == "" || clientID == nodeID {
+		return rawBody
+	}
+	trimmed := bytes.TrimSpace(rawBody)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return rawBody
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(trimmed, &payload); err != nil || payload == nil {
+		return rawBody
+	}
+	changed := false
+	for _, key := range []string{"executor_id", "executor"} {
+		if val, ok := payload[key].(string); ok && strings.TrimSpace(val) == clientID {
+			payload[key] = nodeID
+			changed = true
+		}
+	}
+	if !changed {
+		return rawBody
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return rawBody
+	}
+	return encoded
+}
+
 func (s *Server) pushExecutorRegistrationIfAuthorized(ctx context.Context, clientID string, hub *agentcli.HubProfile) error {
 	snap, ok := s.snapshotLocalClient(clientID)
 	if !ok || snap.Role != agentcli.RoleExecutor {
@@ -1054,16 +1096,16 @@ func (s *Server) pushExecutorRegistrationIfAuthorized(ctx context.Context, clien
 	}
 	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return s.registerExecutorUpstream(regCtx, snap, hub, strings.TrimSpace(cred.Token))
+	return s.registerExecutorUpstream(regCtx, snap, hub, strings.TrimSpace(cred.Token), strings.TrimSpace(cred.NodeID))
 }
 
-func (s *Server) registerExecutorUpstream(ctx context.Context, snap localClientSnapshot, hub *agentcli.HubProfile, token string) error {
+func (s *Server) registerExecutorUpstream(ctx context.Context, snap localClientSnapshot, hub *agentcli.HubProfile, token, nodeID string) error {
 	caps := snap.Capabilities
 	if caps == nil {
 		caps = map[string]any{"launch": true, "steer": true, "interrupt": true}
 	}
 	payload := map[string]any{
-		"executor_id":  snap.ClientID,
+		"executor_id":  effectiveHubExecutorID(nodeID, snap.ClientID),
 		"display_name": snap.DisplayName,
 		"kind":         snap.Host,
 		"profile":      snap.Profile,
@@ -1122,8 +1164,9 @@ func (s *Server) runAuthorizedExecutorUpstream(ctx context.Context, clientID str
 	if !ok {
 		return nil
 	}
+	hubExecID := effectiveHubExecutorID(nodeID, clientID)
 	regCtx, cancelReg := context.WithTimeout(ctx, 8*time.Second)
-	err := s.registerExecutorUpstream(regCtx, snap, hub, token)
+	err := s.registerExecutorUpstream(regCtx, snap, hub, token, nodeID)
 	cancelReg()
 	if err != nil {
 		return err
@@ -1132,9 +1175,10 @@ func (s *Server) runAuthorizedExecutorUpstream(ctx context.Context, clientID str
 
 	// Notify local bridge that this Hub channel is live (so it can hydrate managed sessions for this Hub).
 	connPayload, _ := json.Marshal(map[string]any{
-		"hub_id":    hub.HubID,
-		"hub_alias": hub.Alias,
-		"client_id": clientID,
+		"hub_id":      hub.HubID,
+		"hub_alias":   hub.Alias,
+		"client_id":   clientID,
+		"executor_id": hubExecID,
 	})
 	s.publishLocalSSE(clientID, localSSEFrame{Event: "hub_connected", Data: string(connPayload)})
 
@@ -1150,13 +1194,13 @@ func (s *Server) runAuthorizedExecutorUpstream(ctx context.Context, clientID str
 				return
 			case <-ticker.C:
 				reqCtx, cancel := context.WithTimeout(hbCtx, 5*time.Second)
-				_, _, _ = s.doHubJSONWithStatus(reqCtx, hub, token, http.MethodPost, "/api/v1/executors/"+url.PathEscape(clientID)+"/heartbeat", map[string]any{})
+				_, _, _ = s.doHubJSONWithStatus(reqCtx, hub, token, http.MethodPost, "/api/v1/executors/"+url.PathEscape(hubExecID)+"/heartbeat", map[string]any{})
 				cancel()
 			}
 		}
 	}()
 
-	endpoint := strings.TrimRight(hub.URL, "/") + "/api/v1/events/launcher?executor_id=" + url.QueryEscape(clientID)
+	endpoint := strings.TrimRight(hub.URL, "/") + "/api/v1/events/launcher?executor_id=" + url.QueryEscape(hubExecID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err

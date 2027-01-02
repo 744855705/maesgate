@@ -454,7 +454,7 @@
         api("/api/v1/groups"),
         api("/api/v1/tasks"),
         api("/api/v1/observers"),
-        api("/api/v1/executors").catch(function () { return null; })
+        api("/api/v1/executors?include_unauthorized=true").catch(function () { return null; })
       ]);
       if (seq !== requestSeq.board) { return; }
       state.groups = results[0] && Array.isArray(results[0].groups) ? results[0].groups : [];
@@ -1532,7 +1532,7 @@
 
   async function loadHelperExecutors() {
     try {
-      var payload = await api("/api/v1/executors");
+      var payload = await api("/api/v1/executors?include_unauthorized=true");
       state.executors = payload && Array.isArray(payload.executors) ? payload.executors : [];
       state.executorsError = "";
     } catch (err) {
