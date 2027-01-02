@@ -41,17 +41,24 @@ type pendingNodePush struct {
 	ExpiresAt    string `json:"expires_at,omitempty"`
 }
 
+type bufferedNodePush struct {
+	push    pendingNodePush
+	expires time.Time
+}
+
 // pendingNodeRegistry 保存 pending_token → 节点登记以及节点 → SSE 等待者。
 type pendingNodeRegistry struct {
-	mu      sync.Mutex
-	entries map[string]pendingNodeEntry
-	waiters map[string]map[chan pendingNodePush]struct{}
+	mu       sync.Mutex
+	entries  map[string]pendingNodeEntry
+	waiters  map[string]map[chan pendingNodePush]struct{}
+	buffered map[string]bufferedNodePush
 }
 
 func newPendingNodeRegistry() *pendingNodeRegistry {
 	return &pendingNodeRegistry{
-		entries: make(map[string]pendingNodeEntry),
-		waiters: make(map[string]map[chan pendingNodePush]struct{}),
+		entries:  make(map[string]pendingNodeEntry),
+		waiters:  make(map[string]map[chan pendingNodePush]struct{}),
+		buffered: make(map[string]bufferedNodePush),
 	}
 }
 
@@ -87,6 +94,12 @@ func (p *pendingNodeRegistry) forget(token string) {
 func (p *pendingNodeRegistry) subscribe(nodeID string) (chan pendingNodePush, func()) {
 	ch := make(chan pendingNodePush, 1)
 	p.mu.Lock()
+	if buf, ok := p.buffered[nodeID]; ok {
+		delete(p.buffered, nodeID)
+		if time.Now().Before(buf.expires) {
+			ch <- buf.push
+		}
+	}
 	set, ok := p.waiters[nodeID]
 	if !ok {
 		set = make(map[chan pendingNodePush]struct{})
@@ -106,7 +119,14 @@ func (p *pendingNodeRegistry) subscribe(nodeID string) (chan pendingNodePush, fu
 	}
 }
 
-// notify 将授权结果推给等待该节点的所有通道 A 订阅者，返回是否至少投递成功一次。
+func (p *pendingNodeRegistry) hasWaiter(nodeID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.waiters[nodeID]) > 0
+}
+
+// notify 将授权结果推给等待该节点的所有通道 A 订阅者；若节点刚完成 hello 尚未打开 SSE，
+// 短暂缓存一次待消费的授权结果，避免毫秒级审批竞态导致令牌丢失。
 func (p *pendingNodeRegistry) notify(nodeID string, push pendingNodePush) bool {
 	p.mu.Lock()
 	set := p.waiters[nodeID]
@@ -114,7 +134,6 @@ func (p *pendingNodeRegistry) notify(nodeID string, push pendingNodePush) bool {
 	for ch := range set {
 		waiters = append(waiters, ch)
 	}
-	p.mu.Unlock()
 	delivered := false
 	for _, ch := range waiters {
 		select {
@@ -123,6 +142,13 @@ func (p *pendingNodeRegistry) notify(nodeID string, push pendingNodePush) bool {
 		default:
 		}
 	}
+	if !delivered {
+		p.buffered[nodeID] = bufferedNodePush{
+			push:    push,
+			expires: time.Now().Add(time.Minute),
+		}
+	}
+	p.mu.Unlock()
 	return delivered
 }
 
@@ -688,14 +714,15 @@ func (s *Server) handleAuthNodesList(w http.ResponseWriter, r *http.Request) {
 		Role:   strings.TrimSpace(query.Get("role")),
 		Query:  strings.TrimSpace(query.Get("q")),
 	}
+	var wantOnline *bool
 	if raw := strings.ToLower(strings.TrimSpace(query.Get("online"))); raw != "" {
 		switch raw {
 		case "1", "true", "yes":
 			value := true
-			filter.Online = &value
+			wantOnline = &value
 		case "0", "false", "no":
 			value := false
-			filter.Online = &value
+			wantOnline = &value
 		default:
 			writeError(w, http.StatusBadRequest, "bad_request", "online must be true or false")
 			return
@@ -706,13 +733,46 @@ func (s *Server) handleAuthNodesList(w http.ResponseWriter, r *http.Request) {
 		s.writeClusterErr(w, err)
 		return
 	}
-	if nodes == nil {
-		nodes = []db.AgentNode{}
+	// Compute live online status so stale nodes whose heartbeats stopped > 90s ago
+	// do not stay stuck as "在线" forever.
+	onlineExecIDs := map[string]bool{}
+	if execs, exErr := s.executors.List(r.Context(), true); exErr == nil {
+		for _, ex := range execs {
+			onlineExecIDs[strings.TrimSpace(ex.ExecutorID)] = true
+		}
+	}
+	now := time.Now().UTC()
+	const nodeStaleThreshold = 90 * time.Second
+	filtered := make([]db.AgentNode, 0, len(nodes))
+	for _, n := range nodes {
+		live := false
+		if n.Status != "revoked" {
+			if s.pendingNodes.hasWaiter(n.NodeID) {
+				live = true
+			} else if n.Role == RoleExecutor && onlineExecIDs[strings.TrimSpace(n.AgentID)] {
+				live = true
+			} else if n.Online && strings.TrimSpace(n.LastSeenAt) != "" {
+				if ts, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(n.LastSeenAt)); parseErr == nil {
+					if now.Sub(ts) <= nodeStaleThreshold {
+						live = true
+					}
+				} else if ts, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(n.LastSeenAt)); parseErr == nil {
+					if now.Sub(ts) <= nodeStaleThreshold {
+						live = true
+					}
+				}
+			}
+		}
+		n.Online = live
+		if wantOnline != nil && n.Online != *wantOnline {
+			continue
+		}
+		filtered = append(filtered, n)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
-		"nodes": nodes,
-		"count": len(nodes),
+		"nodes": filtered,
+		"count": len(filtered),
 	})
 }
 

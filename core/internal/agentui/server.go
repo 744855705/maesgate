@@ -36,30 +36,47 @@ const AgentProtocolVersion = "v1"
 //go:embed static
 var staticFS embed.FS
 
-// Server exposes the settings page and its same-origin JSON API.
+// Server exposes the settings page, same-origin JSON API, and local client gateway.
 type Server struct {
-	store       *agentcli.Store
-	client      *http.Client
-	mux         *http.ServeMux
-	version     string
-	connMu      sync.Mutex
-	connections map[string]*connectionState
-	connWG      sync.WaitGroup
+	store          *agentcli.Store
+	client         *http.Client
+	mux            *http.ServeMux
+	version        string
+	localSecret    string
+	connMu         sync.Mutex
+	connections    map[string]*connectionState
+	connWG         sync.WaitGroup
+	localMu        sync.Mutex
+	localClients   map[string]*localClient
+	localWG        sync.WaitGroup
+	archWaitMu     sync.Mutex
+	archWaiters    map[string]context.CancelFunc
+	archWaitHubID  string
+	archWaitWG     sync.WaitGroup
 }
 
-// New builds a settings server over an existing agentcli state store.
+// New builds a settings & local gateway server over an existing agentcli state store.
 func New(store *agentcli.Store) (*Server, error) {
 	if store == nil {
 		return nil, errors.New("agentui: state store is required")
 	}
+	secret, err := loadOrCreateLocalSecret(store.StateDir())
+	if err != nil {
+		return nil, fmt.Errorf("agentui: init local secret: %w", err)
+	}
 	s := &Server{
-		store:       store,
-		client:      &http.Client{},
-		mux:         http.NewServeMux(),
-		version:     daemon.Version,
-		connections: make(map[string]*connectionState),
+		store:        store,
+		client:       &http.Client{},
+		mux:          http.NewServeMux(),
+		version:      daemon.Version,
+		localSecret:  secret,
+		connections:  make(map[string]*connectionState),
+		localClients: make(map[string]*localClient),
+		archWaiters:  make(map[string]context.CancelFunc),
 	}
 	s.registerRoutes()
+	s.registerLocalGatewayRoutes()
+	s.syncRegisteredArchitectWaiters()
 	return s, nil
 }
 
@@ -74,11 +91,16 @@ func (s *Server) SetVersion(version string) {
 func (s *Server) Handler() http.Handler { return s.sameOriginGuard(s.mux) }
 
 // sameOriginGuard blocks cross-origin browser CSRF against the loopback settings API.
+// /local/v1/* endpoints authenticate with the 0600 X-Maesgate-Local-Secret header instead.
 func (s *Server) sameOriginGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/local/v1/") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			next.ServeHTTP(w, r)
@@ -133,6 +155,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/hubs", s.handleAddHub)
 	s.mux.HandleFunc("DELETE /api/v1/hubs/{alias}", s.handleRemoveHub)
 	s.mux.HandleFunc("POST /api/v1/hubs/{alias}/default", s.handleSetDefaultHub)
+	s.mux.HandleFunc("POST /api/v1/hubs/{alias}/announce", s.handleAnnounceHub)
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/v1/agents", s.handleRegisterAgent)
 	s.mux.HandleFunc("POST /api/v1/agents/{agent_id}/hubs/{alias}/wait-auth", s.handleWaitAuth)
@@ -143,6 +166,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/connections", s.handleListConnections)
 	s.mux.HandleFunc("POST /api/v1/connections/{agent_id}/start", s.handleStartConnection)
 	s.mux.HandleFunc("POST /api/v1/connections/{agent_id}/stop", s.handleStopConnection)
+	s.mux.HandleFunc("GET /api/v1/workspaces", s.handleListWorkspaces)
+	s.mux.HandleFunc("POST /api/v1/workspaces", s.handleAddWorkspace)
+	s.mux.HandleFunc("DELETE /api/v1/workspaces", s.handleRemoveWorkspace)
+	s.mux.HandleFunc("POST /api/v1/workspaces/worktrees/remove", s.handleRemoveWorkspaceWorktree)
+	s.mux.HandleFunc("GET /api/v1/install-guide", s.handleInstallGuide)
 	s.mux.HandleFunc("POST /api/v1/workspace/inspect", s.handleWorkspaceInspect)
 	s.mux.HandleFunc("POST /api/v1/workspace/init", s.handleWorkspaceInit)
 	s.mux.HandleFunc("POST /api/v1/workspace/sync", s.handleWorkspaceSync)
@@ -249,7 +277,9 @@ func (s *Server) handleAddHub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "add_hub_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "hub": hub})
+	announced := s.announceLocalAgentsToHub(r.Context(), hub)
+	s.resyncAllLocalClients()
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "hub": hub, "announced": announced})
 }
 
 func (s *Server) handleRemoveHub(w http.ResponseWriter, r *http.Request) {
@@ -258,6 +288,7 @@ func (s *Server) handleRemoveHub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, statusForStoreError(err), "remove_hub_failed", err.Error())
 		return
 	}
+	s.resyncAllLocalClients()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": alias})
 }
 
@@ -268,7 +299,85 @@ func (s *Server) handleSetDefaultHub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, statusForStoreError(err), "set_default_hub_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "default_hub": hub.Alias, "hub": hub})
+	announced := s.announceLocalAgentsToHub(r.Context(), hub)
+	s.resyncAllLocalClients()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "default_hub": hub.Alias, "hub": hub, "announced": announced})
+}
+
+func (s *Server) handleAnnounceHub(w http.ResponseWriter, r *http.Request) {
+	alias := strings.TrimSpace(r.PathValue("alias"))
+	hub, err := s.store.GetHub(alias)
+	if err != nil {
+		writeError(w, statusForStoreError(err), "announce_failed", err.Error())
+		return
+	}
+	announced := s.announceLocalAgentsToHub(r.Context(), hub)
+	s.resyncAllLocalClients()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "announced": announced})
+}
+
+type announceResult struct {
+	AgentID string `json:"agent_id"`
+	Role    string `json:"role"`
+	NodeID  string `json:"node_id,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// announceLocalAgentsToHub sends a short-timeout POST /api/v1/nodes/hello for
+// locally registered agents (especially architects like Antigravity) so the Hub
+// Console immediately lists them for one-click approval or marks them online.
+func (s *Server) announceLocalAgentsToHub(parentCtx context.Context, hub *agentcli.HubProfile) []announceResult {
+	if hub == nil {
+		return []announceResult{}
+	}
+	agents, err := s.store.ListAgents()
+	if err != nil || len(agents) == 0 {
+		return []announceResult{}
+	}
+	results := make([]announceResult, 0, len(agents))
+	for _, ag := range agents {
+		// Only auto-announce architect identities (executors like DSH/Codex
+		// announce themselves when their host bridge is actually running).
+		if ag.Role != agentcli.RoleArchitect {
+			continue
+		}
+		res := s.pingAgentHello(parentCtx, hub, ag)
+		results = append(results, res)
+	}
+	return results
+}
+
+func (s *Server) pingAgentHello(parentCtx context.Context, hub *agentcli.HubProfile, ag agentcli.AgentIdentity) announceResult {
+	res := announceResult{AgentID: ag.AgentID, Role: ag.Role}
+	token := ""
+	nodeID := ""
+	if cred, err := s.store.LoadCredential(hub.HubID, ag.AgentID); err == nil && cred != nil {
+		token = strings.TrimSpace(cred.Token)
+		nodeID = strings.TrimSpace(cred.NodeID)
+	}
+	helloCtx, cancel := context.WithTimeout(parentCtx, 2*time.Second)
+	defer cancel()
+	payload := map[string]any{
+		"role":              ag.Role,
+		"host_app":          ag.Host,
+		"agent_id":          ag.AgentID,
+		"hostname":          hostname(),
+		"agent_cli_version": s.version,
+		"protocol_version":  AgentProtocolVersion,
+		"capabilities":      []string{"ui", "mcp", "connect", "workspace", "git"},
+	}
+	if nodeID != "" {
+		payload["node_id"] = nodeID
+	}
+	resp, err := s.requestHubJSON(helloCtx, hub, token, http.MethodPost, "/api/v1/nodes/hello", payload)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	res.NodeID = stringField(resp, "node_id")
+	res.Status = stringField(resp, "status")
+	return res
 }
 
 func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
@@ -372,11 +481,23 @@ func (s *Server) handleUnbind(w http.ResponseWriter, r *http.Request) {
 					writeError(w, statusForStoreError(err), "unbind_failed", err.Error())
 					return
 				}
+				s.resyncLocalClient(agentID)
 				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agentID, "unbound": true, "source": "bridge"})
 				return
 			}
 		}
+		s.resyncLocalClient(agentID)
+		s.syncRegisteredArchitectWaiters()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agentID, "unbound": true, "source": "cli"})
+		return
+	}
+	if _, ok := s.snapshotLocalClient(agentID); ok {
+		if err := s.store.DeleteCredential(hub.HubID, agentID); err != nil {
+			writeError(w, statusForStoreError(err), "unbind_failed", err.Error())
+			return
+		}
+		s.resyncLocalClient(agentID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hub": hub.Alias, "agent_id": agentID, "unbound": true, "source": "local_client"})
 		return
 	}
 	bridge, bridgeErr := s.findBridgeCredential(agentID)
@@ -412,7 +533,18 @@ func (s *Server) handleWaitAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save_credential_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "authorized": true, "node_id": nodeID, "hub": hub.Alias, "agent_id": agent.AgentID})
+	helloRes := s.pingAgentHello(r.Context(), hub, *agent)
+	if helloRes.NodeID != "" {
+		nodeID = helloRes.NodeID
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"authorized": true,
+		"online":     helloRes.Error == "",
+		"node_id":    nodeID,
+		"hub":        hub.Alias,
+		"agent_id":   agent.AgentID,
+	})
 }
 
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
@@ -461,6 +593,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save_credential_failed", err.Error())
 		return
 	}
+	s.resyncLocalClient(agent.AgentID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "authorized": true, "hub": hub.Alias, "agent_id": agent.AgentID})
 }
 
@@ -624,6 +757,22 @@ func (s *Server) resolveIdentityTarget(hub *agentcli.HubProfile, agentID string)
 	if !errors.Is(err, agentcli.ErrAgentNotFound) {
 		return nil, err
 	}
+	if snap, ok := s.snapshotLocalClient(agentID); ok {
+		target := &identityTarget{
+			AgentID: snap.ClientID,
+			Role:    snap.Role,
+			Host:    snap.Host,
+			Source:  "local_client",
+		}
+		if credential, credErr := s.store.LoadCredential(hub.HubID, snap.ClientID); credErr == nil {
+			target.Token = strings.TrimSpace(credential.Token)
+			target.HasToken = target.Token != ""
+			target.NodeID = credential.NodeID
+		} else if !errors.Is(credErr, agentcli.ErrCredentialNotFound) {
+			target.CredentialError = credErr.Error()
+		}
+		return target, nil
+	}
 	bridge, bridgeErr := s.findBridgeCredential(agentID)
 	if bridgeErr != nil {
 		return nil, bridgeErr
@@ -726,20 +875,32 @@ func (s *Server) resolveAgentHub(r *http.Request) (*agentcli.HubProfile, *agentc
 	if err != nil {
 		return nil, nil, err
 	}
-	agent, err := s.store.GetAgent(strings.TrimSpace(r.PathValue("agent_id")))
-	if err != nil {
-		return nil, nil, err
+	agentID := strings.TrimSpace(r.PathValue("agent_id"))
+	agent, err := s.store.GetAgent(agentID)
+	if err == nil {
+		return hub, agent, nil
 	}
-	return hub, agent, nil
+	if snap, ok := s.snapshotLocalClient(agentID); ok {
+		return hub, &agentcli.AgentIdentity{
+			AgentID: snap.ClientID,
+			Host:    snap.Host,
+			Role:    snap.Role,
+		}, nil
+	}
+	return nil, nil, err
 }
 
 // helloPayload is the node registration body documented by the cluster spec.
+// Always includes a deterministic node_id so repeated heartbeats or page refreshes
+// update the exact same Hub node record instead of spawning duplicates.
 func helloPayload(agent *agentcli.AgentIdentity, version string) map[string]any {
+	hostName := hostname()
 	return map[string]any{
+		"node_id":           agentcli.DeterministicNodeID(hostName, agent.Role, agent.Host, agent.AgentID),
 		"role":              agent.Role,
 		"host_app":          agent.Host,
 		"agent_id":          agent.AgentID,
-		"hostname":          hostname(),
+		"hostname":          hostName,
 		"agent_cli_version": version,
 		"protocol_version":  AgentProtocolVersion,
 		"capabilities":      []string{"ui", "mcp", "connect", "workspace", "git"},

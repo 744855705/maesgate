@@ -1,141 +1,70 @@
-/* 宿主与诊断分区：宿主接入状态、桥接凭据摘要与可复制的 MCP / connect 配置命令。 */
+/* 在线诊断模块：严格只展示当前在线的客户端诊断信息，离线宿主不展示。 */
 (function () {
   "use strict";
   var ns = window.MaesGateAgentUI = window.MaesGateAgentUI || {};
 
-  function copyButton(label, text) {
-    return ns.dom.button(label, "mg-btn-small", function () {
-      if (!text) { throw new Error("没有可复制的内容"); }
-      return ns.dom.copyText(text).then(function () {
-        ns.api.setStatus("已复制：" + label, "ok");
-      });
+  function copyWithToast(label, text) {
+    return ns.dom.copyText(text).then(function () {
+      ns.api.setStatus("已复制 " + label, "ok");
     });
   }
 
-  function renderHostCard(host) {
+  function render(overview) {
     var dom = ns.dom;
-    var card = dom.el("div", { className: "mg-card" });
-    card.appendChild(dom.el("div", { className: "mg-card-head" }, [
-      dom.el("span", { className: "mg-card-title", text: host.agent_id || "（未知身份）" }),
-      dom.badge(host.role || "—", "muted"),
-      dom.badge(host.authorized ? "已授权" : "未授权", host.authorized ? "ok" : "warn"),
-      dom.badge(host.host_declaration_exists ? "宿主声明存在" : "无宿主声明", host.host_declaration_exists ? "ok" : "muted")
-    ]));
-    card.appendChild(dom.el("div", { className: "mg-meta-grid" }, [
-      dom.metaItem("宿主（host）", host.host || "—"),
-      dom.metaItem("宿主配置目录", host.host_config_dir || "—"),
-      dom.metaItem("宿主声明路径", host.host_declaration_path || "—"),
-      dom.metaItem("工作区", (host.workspaces || []).length ? (host.workspaces || []).join(", ") : "—"),
-      dom.metaItem("注册时间", dom.timeText(host.registered_at)),
-      dom.metaItem("更新时间", dom.timeText(host.updated_at))
-    ]));
-
-    var commandPanel = dom.el("div", { className: "mg-subpanel" });
-    commandPanel.appendChild(dom.el("div", { className: "mg-subpanel-head" }, [
-      dom.el("strong", { text: "MCP / connect 配置命令" })
-    ]));
-    commandPanel.appendChild(dom.el("div", { className: "mg-command-row" }, [
-      dom.el("code", { className: "mg-code", text: host.mcp_command || "—" }),
-      copyButton("MCP 命令", host.mcp_command || "")
-    ]));
-    commandPanel.appendChild(dom.el("div", { className: "mg-command-row" }, [
-      dom.el("code", { className: "mg-code", text: host.connect_command || "—" }),
-      copyButton("connect 命令", host.connect_command || "")
-    ]));
-    if (host.mcp_config) {
-      var configText = JSON.stringify(host.mcp_config, null, 2);
-      commandPanel.appendChild(dom.el("div", { className: "mg-command-row" }, [
-        copyButton("MCP 配置 JSON", configText)
-      ]));
-      commandPanel.appendChild(dom.code(configText));
-    }
-    card.appendChild(commandPanel);
-
-    var credentials = host.credentials || [];
-    var credentialPanel = dom.el("div", { className: "mg-subpanel" });
-    credentialPanel.appendChild(dom.el("div", { className: "mg-subpanel-head" }, [
-      dom.el("strong", { text: "Hub 凭证状态" })
-    ]));
-    if (!credentials.length) {
-      credentialPanel.appendChild(dom.el("span", { className: "mg-muted", text: "尚无 Hub 凭证。" }));
-    } else {
-      credentialPanel.appendChild(dom.table(["Hub 别名", "授权状态", "凭证路径"], credentials.map(function (credential) {
-        return [
-          credential.alias || credential.hub_id || "—",
-          dom.badge(credential.authorized ? "已授权" : "未授权", credential.authorized ? "ok" : "warn"),
-          credential.credential_path || "—"
-        ];
-      })));
-    }
-    card.appendChild(credentialPanel);
-    return card;
-  }
-
-  function renderPage(payload) {
-    var dom = ns.dom;
-    var container = dom.byId("hosts-result");
+    var container = dom.byId("diagnostics-list");
+    var summary = dom.byId("diagnostics-summary");
     if (!container) { return; }
     dom.clear(container);
 
-    var summaryPanel = dom.el("div", { className: "mg-panel" });
-    summaryPanel.appendChild(dom.el("div", { className: "mg-panel-head" }, [
-      dom.el("h3", { text: "本机宿主信息" })
-    ]));
-    summaryPanel.appendChild(dom.kv({
-      host_info: payload.host_info || {},
-      default_hub: payload.default_hub || "—",
-      state_dir: payload.state_dir || "—",
-      version: payload.version || "—"
-    }));
-    container.appendChild(summaryPanel);
+    var clients = Array.isArray(overview && overview.online_clients) ? overview.online_clients : [];
+    var onlineOnly = clients.filter(function (c) { return c.online === true; });
 
-    var hostsPanel = dom.el("div", { className: "mg-panel" });
-    hostsPanel.appendChild(dom.el("div", { className: "mg-panel-head" }, [
-      dom.el("h3", { text: "宿主接入状态" })
-    ]));
-    var hostList = payload.hosts || [];
-    if (!hostList.length) {
-      hostsPanel.appendChild(dom.empty("尚未注册任何宿主身份。"));
-    } else {
-      hostList.forEach(function (host) { hostsPanel.appendChild(renderHostCard(host)); });
+    if (summary) { summary.textContent = "在线 " + onlineOnly.length + " 个"; }
+    if (onlineOnly.length === 0) {
+      container.appendChild(dom.empty("当前没有在线客户端可诊断。请先绑定 Hub 并保持至少一个客户端在线。"));
+      return;
     }
-    container.appendChild(hostsPanel);
 
-    var bridgePanel = dom.el("div", { className: "mg-panel" });
-    bridgePanel.appendChild(dom.el("div", { className: "mg-panel-head" }, [
-      dom.el("h3", { text: "桥接凭据摘要" })
-    ]));
-    var bridges = payload.bridge_credentials || [];
-    if (!bridges.length) {
-      bridgePanel.appendChild(dom.empty("未发现任何桥接凭据。"));
-    } else {
-      bridgePanel.appendChild(dom.table(["桥接身份", "角色", "node_id", "服务器地址", "令牌", "凭据文件", "更新时间"], bridges.map(function (bridge) {
-        return [
-          bridge.agent_id || "—",
-          bridge.role || "—",
-          bridge.node_id || "—",
-          bridge.server_url || "—",
-          dom.badge(bridge.has_token ? "已保存" : "缺失", bridge.has_token ? "ok" : "warn"),
-          bridge.file_path || "—",
-          dom.timeText(bridge.updated_at)
-        ];
-      })));
-    }
-    container.appendChild(bridgePanel);
-  }
+    onlineOnly.forEach(function (client) {
+      var children = [
+        dom.el("div", { className: "mg-card-head" }, [
+          dom.el("div", { className: "mg-card-title" }, [
+            dom.el("strong", { text: client.display_name || client.agent_id }),
+            dom.badge(client.role === "architect" ? "架构师" : "执行器", "accent"),
+            dom.badge("在线", "ok")
+          ]),
+          dom.el("span", { className: "mg-muted", text: "Hub: " + (client.hub_alias || "—") })
+        ]),
+        dom.el("div", { className: "mg-meta-grid" }, [
+          dom.metaItem("Agent ID", client.agent_id),
+          dom.metaItem("Node ID", client.node_id || "—"),
+          dom.metaItem("宿主 / Profile", (client.host || "—") + (client.profile ? (" / " + client.profile) : "")),
+          dom.metaItem("来源主机", client.hostname || "—"),
+          dom.metaItem("凭证路径", client.credential_path || "由宿主管理"),
+          dom.metaItem("最近心跳", dom.timeText(client.last_seen_at))
+        ])
+      ];
 
-  function load() {
-    ns.api.setStatus("正在加载宿主与诊断信息…");
-    return ns.api.get("/api/v1/hosts").then(function (payload) {
-      renderPage(payload);
-      ns.api.setStatus("已加载宿主与诊断信息", "ok");
+      if (client.mcp_command) {
+        children.push(dom.el("div", { className: "mg-cmd-row" }, [
+          dom.el("code", { className: "mg-cmd-inline", text: client.mcp_command }),
+          dom.button("复制 MCP 命令", "", function () { return copyWithToast("MCP 命令", client.mcp_command); })
+        ]));
+      }
+
+      if (Array.isArray(client.models) && client.models.length > 0) {
+        children.push(dom.el("div", { className: "mg-models-wrap" }, [
+          dom.el("span", { className: "mg-meta-label", text: "已上报模型（" + client.models.length + "）：" }),
+          dom.el("div", { className: "mg-chip-list" }, client.models.map(function (m) {
+            var label = m.id + (m.provider ? (" (" + m.provider + ")") : "");
+            return dom.badge(label, m.is_default ? "accent" : "muted");
+          }))
+        ]));
+      }
+
+      container.appendChild(dom.el("article", { className: "mg-card" }, children));
     });
   }
 
-  function bind() {
-    var buttonNode = ns.dom.byId("hosts-refresh");
-    if (buttonNode) { ns.dom.bindBusy(buttonNode, function () { return load(); }); }
-  }
-
-  ns.hosts = { bind: bind, load: load };
+  ns.hosts = { render: render };
 })();

@@ -7,7 +7,7 @@ export declare const inject: string[];
 export interface MaesGateBridgeConfig {
   /** Set to false to keep the bridge idle. Default: true. */
   enabled?: boolean;
-  /** MaesGate daemon origin, no trailing slash. Default: http://127.0.0.1:7420. */
+  /** MaesGate daemon origin, no trailing slash. Defaults to the bound Hub in ~/.maesgate-agent/hubs.json (stays idle when unbound). */
   serverUrl?: string;
   /** Executor token file; supports `~` and MAESGATE_HOME. Default: ~/.maesgate-agent/credentials/bridge-<executorId>.json. */
   tokenPath?: string;

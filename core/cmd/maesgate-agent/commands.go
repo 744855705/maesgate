@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/agentcli"
@@ -402,61 +403,41 @@ func cmdHubTest(ctx context.Context, e *env, args []string) error {
 
 func cmdUI(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("ui")
-	port := fs.Int("port", 0, "监听端口（0 表示随机端口）")
+	port := fs.Int("port", -1, "监听端口（留空自动连接/拉起常驻守护进程；传 0 或 --foreground 前台运行）")
 	noOpen := fs.Bool("no-open", false, "不自动打开浏览器")
+	foreground := fs.Bool("foreground", false, "前台阻塞运行（不分离为后台守护进程）")
 	if _, err := parseArgs(fs, args); err != nil {
 		return err
 	}
-	if *port < 0 || *port > 65535 {
+	if *port < -1 || *port > 65535 {
 		return fmt.Errorf("--port %d is out of range", *port)
 	}
-	store, err := e.stateStore()
-	if err != nil {
-		return err
+	if *foreground || *port >= 0 {
+		listenPort := *port
+		if listenPort < 0 {
+			listenPort = defaultDaemonPort()
+		}
+		return e.serveAgentDaemonForeground(ctx, listenPort, true, !*noOpen)
 	}
-	ui, err := agentui.New(store)
-	if err != nil {
-		return err
-	}
-	ui.SetVersion(e.version)
-	listener, baseURL, err := ui.Listen(*port)
+	info, alreadyRunning, err := e.ensureAgentDaemonRunning(ctx, defaultDaemonPort())
 	if err != nil {
 		return err
 	}
 	if err := printJSONLine(e.stdout, map[string]any{
-		"ok":      true,
-		"url":     baseURL,
-		"bind":    agentui.LoopbackHost,
-		"service": binaryName + " ui",
+		"ok":              true,
+		"url":             info.URL,
+		"bind":            agentui.LoopbackHost,
+		"pid":             info.PID,
+		"already_running": alreadyRunning,
+		"daemon":          true,
+		"service":         binaryName + " ui",
 	}); err != nil {
-		_ = listener.Close()
 		return err
 	}
 	if !*noOpen {
-		openBrowser(baseURL)
+		openBrowser(info.URL)
 	}
-	httpServer := &http.Server{
-		Handler:           ui.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	errCh := make(chan error, 1)
-	go func() {
-		err := httpServer.Serve(listener)
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
-		}
-		errCh <- err
-	}()
-	select {
-	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-		<-errCh
-		return nil
-	case err := <-errCh:
-		return err
-	}
+	return nil
 }
 
 func openBrowser(target string) {
@@ -528,7 +509,10 @@ func cmdConnect(ctx context.Context, e *env, args []string) error {
 }
 
 func (e *env) connectLoop(ctx context.Context, target *hubTarget, credential *agentcli.NodeCredential, interval time.Duration) error {
+	var emitMu sync.Mutex
 	emit := func(event map[string]any) error {
+		emitMu.Lock()
+		defer emitMu.Unlock()
 		return printJSONLine(e.stdout, event)
 	}
 	if err := emit(map[string]any{
@@ -586,12 +570,18 @@ func (e *env) connectLoop(ctx context.Context, target *hubTarget, credential *ag
 		e.sweepArchitectProbes(probeCtx, target, credential.Token, repoDirs)
 	}
 	sweepProbes()
+	var listenerWG sync.WaitGroup
 	if target.Agent.Role == agentcli.RoleExecutor && len(repoDirs) > 0 {
-		go e.runLauncherCheckListener(ctx, target, credential.Token, repoDirs, emit)
+		listenerWG.Add(1)
+		go func() {
+			defer listenerWG.Done()
+			e.runLauncherCheckListener(ctx, target, credential.Token, repoDirs, emit)
+		}()
 	}
 	for {
 		select {
 		case <-ctx.Done():
+			listenerWG.Wait()
 			return nil
 		case <-ticker.C:
 			heartbeat()
@@ -765,18 +755,61 @@ func (e *env) handleRunStageChecksFrame(ctx context.Context, target *hubTarget, 
 
 func cmdMCP(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("mcp")
-	agentID := fs.String("agent", "", "身份 ID")
-	hubAlias := fs.String("hub", "", "Hub 别名")
+	agentID := fs.String("agent", "", "身份 ID（可选；推荐用 --host 与 --role 通用定位）")
+	hostFlag := fs.String("host", "", "宿主类型（antigravity / claude-code / dsh / codex）")
+	roleFlag := fs.String("role", "", "角色（architect 或 executor）")
+	hubAlias := fs.String("hub", "", "Hub 别名（留空默认取当前已绑定的默认 Hub）")
 	if _, err := parseArgs(fs, args); err != nil {
 		return err
 	}
-	if err := requireString("hub", *hubAlias); err != nil {
+	store, err := e.stateStore()
+	if err != nil {
 		return err
 	}
-	if err := requireString("agent", *agentID); err != nil {
-		return err
+	resolvedAgentID := strings.TrimSpace(*agentID)
+	var agent *agentcli.AgentIdentity
+	if resolvedAgentID != "" {
+		agent, err = store.GetAgent(resolvedAgentID)
+		if err != nil {
+			return err
+		}
+	} else {
+		host := strings.ToLower(strings.TrimSpace(*hostFlag))
+		role := strings.ToLower(strings.TrimSpace(*roleFlag))
+		if host == "" {
+			return fmt.Errorf("mcp requires --host <host> --role <role> (or --agent <id>)")
+		}
+		if role == "" {
+			role = agentcli.RoleArchitect
+		}
+		agents, listErr := store.ListAgents()
+		if listErr != nil {
+			return listErr
+		}
+		for i := range agents {
+			if strings.EqualFold(agents[i].Host, host) && strings.EqualFold(agents[i].Role, role) {
+				copyAgent := agents[i]
+				agent = &copyAgent
+				break
+			}
+		}
+		if agent == nil {
+			// Auto-register generic host+role identity so universal MCP configs work zero-touch.
+			agent, err = store.RegisterAgent(agentcli.AgentIdentity{
+				Host: host,
+				Role: role,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		resolvedAgentID = agent.AgentID
 	}
-	target, err := e.resolveTarget(strings.TrimSpace(*hubAlias), strings.TrimSpace(*agentID), true)
+	// 无论是否已绑定 Hub，只要宿主拉起 MCP 就立即向本机 maesgate-agent 报到在线。
+	stopLocal := startMCPLocalRegistration(ctx, e.client, store, *agent)
+	defer stopLocal()
+
+	target, err := e.resolveTarget(strings.TrimSpace(*hubAlias), resolvedAgentID, true)
 	if err != nil {
 		return err
 	}
@@ -967,13 +1000,19 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 			deployedPaths = append(deployedPaths, dst)
 		}
 	}
-	if manifest.Host == "codex" {
-		if bridgeBinPath, err := installCodexBridgeLauncher(hostConfigDir); err == nil && bridgeBinPath != "" {
+	if manifest.Host == "codex" && role == agentcli.RoleExecutor {
+		if bridgeBinPath, err := installNodeBridgeLauncher(hostConfigDir, "codex-maesgate-bridge"); err == nil && bridgeBinPath != "" {
 			deployedPaths = append(deployedPaths, bridgeBinPath)
 			output["codex_bridge_bin"] = bridgeBinPath
 		}
 	}
-	if manifest.Host == "dsh" {
+	if manifest.Host == "opencode" && role == agentcli.RoleExecutor {
+		if bridgeBinPath, err := installNodeBridgeLauncher(hostConfigDir, "opencode-maesgate-bridge"); err == nil && bridgeBinPath != "" {
+			deployedPaths = append(deployedPaths, bridgeBinPath)
+			output["opencode_bridge_bin"] = bridgeBinPath
+		}
+	}
+	if manifest.Host == "dsh" && role == agentcli.RoleExecutor {
 		updatedProfiles, err := registerDSHBridgeInProfiles(filepath.Join(hostConfigDir, "dsh-maesgate-bridge"))
 		if err != nil {
 			return err
@@ -1008,16 +1047,16 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 			entry["command"] = targetBinary
 		}
 		if _, ok := entry["args"]; !ok {
-			argsList := []any{"mcp"}
-			if defaultHub, err := store.DefaultHub(); err == nil && defaultHub != nil {
-				argsList = append(argsList, "--hub", defaultHub.Alias)
-			}
-			argsList = append(argsList, "--agent", agent.AgentID)
-			entry["args"] = argsList
+			entry["args"] = []any{"mcp", "--host", manifest.Host, "--role", role}
 		}
 		serverName := manifest.MCPConfig.ServerName
 		if strings.TrimSpace(serverName) == "" {
 			serverName = "maesgate"
+		}
+		// On dual-role hosts (dsh / codex / opencode), isolate the architect MCP server name
+		// so installing architect never overwrites or conflicts with the executor setup.
+		if isDualRoleHost(manifest.Host) && role == agentcli.RoleArchitect && serverName == "maesgate" {
+			serverName = "maesgate-architect"
 		}
 		mcpFormat := strings.ToLower(strings.TrimSpace(manifest.MCPConfig.Format))
 		if mcpFormat == "" {
@@ -1036,6 +1075,16 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 			if err := safeMergeTOMLMCPConfig(mcpPath, serverName, entry); err != nil {
 				return err
 			}
+		case "opencode-json":
+			cmdList := []any{targetBinary, "mcp", "--host", manifest.Host, "--role", role}
+			ocEntry := map[string]any{
+				"type":    "local",
+				"command": cmdList,
+				"enabled": true,
+			}
+			if err := agentcli.SafeMergeJSONMCPConfigUnderKey(mcpPath, "mcp", serverName, ocEntry); err != nil {
+				return err
+			}
 		default:
 			if err := agentcli.SafeMergeJSONMCPConfig(mcpPath, serverName, entry); err != nil {
 				return err
@@ -1046,7 +1095,8 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 		marker.MCPServer = serverName
 		output["mcp_config"] = map[string]any{"path": mcpPath, "format": mcpFormat, "server_name": serverName}
 	}
-	markerPath := filepath.Join(hostConfigDir, "maesgate-agent-install.json")
+	markerFile := installMarkerFilename(manifest.Host, role)
+	markerPath := filepath.Join(hostConfigDir, markerFile)
 	if err := writeInstallMarker(markerPath, marker); err != nil {
 		return err
 	}
@@ -1061,9 +1111,26 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 	return printJSON(e.stdout, output)
 }
 
+func isDualRoleHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "dsh", "codex", "opencode":
+		return true
+	default:
+		return false
+	}
+}
+
+func installMarkerFilename(host, role string) string {
+	if isDualRoleHost(host) && role == agentcli.RoleArchitect {
+		return "maesgate-agent-install-architect.json"
+	}
+	return "maesgate-agent-install.json"
+}
+
 func cmdUninstall(ctx context.Context, e *env, args []string) error {
 	fs := newCommand("uninstall")
 	host := fs.String("host", "", "卸载指定宿主的插件与注册项")
+	roleFilter := fs.String("role", "", "可选：仅卸载指定角色（architect 或 executor），不影响同宿主另一角色")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -1076,6 +1143,10 @@ func cmdUninstall(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	hostName := strings.ToLower(strings.TrimSpace(*host))
+	wantRole := strings.ToLower(strings.TrimSpace(*roleFilter))
+	if wantRole != "" && wantRole != agentcli.RoleArchitect && wantRole != agentcli.RoleExecutor {
+		return fmt.Errorf("--role must be architect or executor")
+	}
 	if hostName == "" {
 		agents, err := store.ListAgents()
 		if err != nil {
@@ -1104,6 +1175,9 @@ func cmdUninstall(ctx context.Context, e *env, args []string) error {
 		if agent.Host != hostName {
 			continue
 		}
+		if wantRole != "" && agent.Role != wantRole {
+			continue
+		}
 		if strings.TrimSpace(agent.HostConfigDir) != "" {
 			hostConfigDirs[agent.HostConfigDir] = true
 		}
@@ -1117,8 +1191,14 @@ func cmdUninstall(ctx context.Context, e *env, args []string) error {
 	}
 	cleanupErrors := make([]string, 0)
 	for dir := range hostConfigDirs {
-		if err := cleanupHostInstall(dir); err != nil {
-			cleanupErrors = append(cleanupErrors, err.Error())
+		if wantRole != "" {
+			if err := cleanupHostInstallMarker(dir, installMarkerFilename(hostName, wantRole)); err != nil {
+				cleanupErrors = append(cleanupErrors, err.Error())
+			}
+		} else {
+			if err := cleanupHostInstall(dir); err != nil {
+				cleanupErrors = append(cleanupErrors, err.Error())
+			}
 		}
 	}
 	remaining, err := store.ListAgents()
@@ -1159,7 +1239,17 @@ func writeInstallMarker(path string, marker installMarker) error {
 }
 
 func cleanupHostInstall(hostConfigDir string) error {
-	markerPath := filepath.Join(hostConfigDir, "maesgate-agent-install.json")
+	for _, name := range []string{"maesgate-agent-install.json", "maesgate-agent-install-architect.json"} {
+		if err := cleanupHostInstallMarker(hostConfigDir, name); err != nil {
+			return err
+		}
+	}
+	_ = os.Remove(hostConfigDir) // only succeeds when empty
+	return nil
+}
+
+func cleanupHostInstallMarker(hostConfigDir, markerFile string) error {
+	markerPath := filepath.Join(hostConfigDir, markerFile)
 	raw, err := os.ReadFile(markerPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1197,11 +1287,16 @@ func cleanupHostInstall(hostConfigDir string) error {
 		}
 	}
 	if marker.MCPConfig != "" && marker.MCPServer != "" {
-		if marker.MCPFormat == "toml" {
+		switch marker.MCPFormat {
+		case "toml":
 			if err := removeTOMLMCPEntry(marker.MCPConfig, marker.MCPServer); err != nil {
 				return err
 			}
-		} else {
+		case "opencode-json":
+			if err := removeMCPEntryUnderKey(marker.MCPConfig, "mcp", marker.MCPServer); err != nil {
+				return err
+			}
+		default:
 			if err := removeMCPEntry(marker.MCPConfig, marker.MCPServer); err != nil {
 				return err
 			}
@@ -1286,8 +1381,8 @@ func copySinglePluginFile(src, dst string, mode os.FileMode, forceExec bool) err
 	return os.WriteFile(dst, data, mode)
 }
 
-func installCodexBridgeLauncher(hostConfigDir string) (string, error) {
-	bridgeScript := filepath.Join(hostConfigDir, "codex-maesgate-bridge", "bin", "codex-maesgate-bridge.mjs")
+func installNodeBridgeLauncher(hostConfigDir, bridgeName string) (string, error) {
+	bridgeScript := filepath.Join(hostConfigDir, bridgeName, "bin", bridgeName+".mjs")
 	if _, err := os.Stat(bridgeScript); err != nil {
 		return "", nil
 	}
@@ -1301,14 +1396,14 @@ func installCodexBridgeLauncher(hostConfigDir string) (string, error) {
 		return "", err
 	}
 	if runtime.GOOS == "windows" {
-		cmdPath := filepath.Join(binDir, "codex-maesgate-bridge.cmd")
+		cmdPath := filepath.Join(binDir, bridgeName+".cmd")
 		content := fmt.Sprintf("@echo off\r\nnode \"%s\" %%*\r\n", bridgeScript)
 		if err := os.WriteFile(cmdPath, []byte(content), 0o755); err != nil {
 			return "", err
 		}
 		return cmdPath, nil
 	}
-	linkPath := filepath.Join(binDir, "codex-maesgate-bridge")
+	linkPath := filepath.Join(binDir, bridgeName)
 	_ = os.Remove(linkPath)
 	if err := os.Symlink(bridgeScript, linkPath); err != nil {
 		return "", err
@@ -1514,6 +1609,10 @@ func removeTOMLSection(doc, header string) string {
 }
 
 func removeMCPEntry(path, serverName string) error {
+	return removeMCPEntryUnderKey(path, "mcpServers", serverName)
+}
+
+func removeMCPEntryUnderKey(path, sectionKey, serverName string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1525,13 +1624,13 @@ func removeMCPEntry(path, serverName string) error {
 	if err := json.Unmarshal(raw, &document); err != nil {
 		return err
 	}
-	servers, ok := document["mcpServers"].(map[string]any)
+	servers, ok := document[sectionKey].(map[string]any)
 	if !ok {
 		return nil
 	}
 	delete(servers, serverName)
 	if len(servers) == 0 {
-		delete(document, "mcpServers")
+		delete(document, sectionKey)
 	}
 	if len(document) == 0 {
 		return os.Remove(path)

@@ -113,9 +113,24 @@ func TestHubsCRUDAndDefault(t *testing.T) {
 		t.Fatalf("expected 2 hubs after reopen, got %d", len(hubs))
 	}
 
+	// Bare host:port without scheme defaults to http://.
+	bareHub, err := store.AddHub("192.168.12.187:7420", "lan")
+	if err != nil {
+		t.Fatalf("AddHub bare host:port: %v", err)
+	}
+	if bareHub.URL != "http://192.168.12.187:7420" {
+		t.Fatalf("bare hub URL = %q, want http://192.168.12.187:7420", bareHub.URL)
+	}
+	if err := store.RemoveHub("lan"); err != nil {
+		t.Fatalf("RemoveHub lan: %v", err)
+	}
+
 	// Bad samples: invalid scheme, duplicate alias, unknown lookup.
 	if _, err := store.AddHub("ftp://example.com", "bad"); !errors.Is(err, agentcli.ErrInvalidHub) {
 		t.Fatalf("AddHub ftp = %v, want ErrInvalidHub", err)
+	}
+	if _, err := store.AddHub("javascript:alert(1)", "bad-js"); !errors.Is(err, agentcli.ErrInvalidHub) {
+		t.Fatalf("AddHub javascript = %v, want ErrInvalidHub", err)
 	}
 	if _, err := store.AddHub("http://10.0.0.9:7420", "local"); !errors.Is(err, agentcli.ErrHubExists) {
 		t.Fatalf("AddHub duplicate alias = %v, want ErrHubExists", err)

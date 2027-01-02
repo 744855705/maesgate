@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<link rel="icon" type="image/png" href="/static/icons/icon-hub.png">
 <title>maesgate-agent 本机设置</title>
 <script>
 (function () {
@@ -40,21 +41,21 @@
 <script src="/static/modules/api.js" defer></script>
 <script src="/static/modules/dom.js" defer></script>
 <script src="/static/modules/theme.js" defer></script>
-<script src="/static/modules/overview.js" defer></script>
 <script src="/static/modules/hubs.js" defer></script>
+<script src="/static/modules/overview.js" defer></script>
 <script src="/static/modules/workspace.js" defer></script>
-<script src="/static/modules/gitops.js" defer></script>
 <script src="/static/modules/hosts.js" defer></script>
+<script src="/static/modules/install.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
 <div id="agentui-shell" class="mg-shell">
   <header class="mg-topbar">
     <div class="mg-brand">
-      <span class="mg-brand-mark" aria-hidden="true">MG</span>
+      <img class="mg-brand-mark mg-brand-mark-img" src="/static/icons/icon-hub.png" alt="MaesGate">
       <div>
         <h1>maesgate-agent 本机设置</h1>
-        <p class="mg-sub">仅监听 127.0.0.1，关闭本页或按 Ctrl+C 即停止，不驻留后台。</p>
+        <p id="device-summary" class="mg-sub">仅监听 127.0.0.1 · 关闭即停</p>
       </div>
     </div>
     <div class="mg-toolbar">
@@ -75,221 +76,88 @@
 
   <div id="global-status" class="mg-status-bar" role="status" aria-live="polite"></div>
 
-  <section id="device-overview" class="mg-device-bar" aria-label="设备概览">
-    <div class="mg-device-item"><span class="mg-device-label">本机设备</span><span id="host-name" class="mg-device-value">—</span></div>
-    <div class="mg-device-item"><span class="mg-device-label">系统 / 架构</span><span id="host-os-arch" class="mg-device-value">—</span></div>
-    <div class="mg-device-item"><span class="mg-device-label">agent 版本</span><span id="host-version" class="mg-device-value">—</span></div>
-    <div class="mg-device-item"><span class="mg-device-label">默认 Hub</span><span id="host-default-hub" class="mg-device-value">—</span></div>
-    <div class="mg-device-item"><span class="mg-device-label">执行器</span><span id="host-online-count" class="mg-device-value">—</span></div>
-    <div class="mg-device-item"><span class="mg-device-label">最近刷新</span><span id="host-updated-at" class="mg-device-value">—</span></div>
-    <div class="mg-device-item mg-device-wide"><span class="mg-device-label">状态目录</span><code id="host-state-dir" class="mg-device-value">—</code></div>
+  <!-- 顶部常驻：Hub 绑定中心（未绑定直接展示绑定表单，已绑定展示当前 Hub 并可继续添加） -->
+  <section id="hub-banner" class="mg-hub-banner" aria-label="Hub 绑定">
+    <div id="hub-banner-body"></div>
+    <div id="hub-add-drawer" class="mg-hub-add-drawer mg-hidden">
+      <form id="add-hub-form" class="mg-form-inline" autocomplete="off">
+        <label class="mg-field mg-field-grow" for="hub-url">
+          <span class="mg-field-label">Hub 地址</span>
+          <input id="hub-url" name="url" type="text" class="mg-input" placeholder="输入 Hub 地址（例如 192.168.12.187:7420，不填协议默认 http）">
+        </label>
+        <label class="mg-field" for="hub-alias">
+          <span class="mg-field-label">别名（可选）</span>
+          <input id="hub-alias" name="alias" type="text" class="mg-input" placeholder="例如 local">
+        </label>
+        <div class="mg-form-actions">
+          <button type="submit" class="mg-btn mg-btn-primary">绑定 Hub</button>
+          <button id="hub-add-cancel" type="button" class="mg-btn mg-hidden">取消</button>
+        </div>
+      </form>
+    </div>
   </section>
 
+  <!-- 4 个清晰分区：在线客户端 / 工作区 / 在线诊断 / 客户端安装 -->
   <nav class="mg-section-nav" role="tablist" aria-label="功能分区">
-    <button type="button" class="mg-nav-btn active" role="tab" aria-selected="true" data-section="executors">总览与执行器</button>
-    <button type="button" class="mg-nav-btn" role="tab" aria-selected="false" data-section="hubs">Hub 绑定</button>
-    <button type="button" class="mg-nav-btn" role="tab" aria-selected="false" data-section="workspace">工作区管理</button>
-    <button type="button" class="mg-nav-btn" role="tab" aria-selected="false" data-section="git">Git 与 Worktree</button>
-    <button type="button" class="mg-nav-btn" role="tab" aria-selected="false" data-section="hosts">宿主与诊断</button>
+    <button type="button" class="mg-nav-btn active" role="tab" aria-selected="true" data-section="clients">在线客户端</button>
+    <button type="button" class="mg-nav-btn" role="tab" aria-selected="false" data-section="workspaces">工作区</button>
+    <button type="button" class="mg-nav-btn" role="tab" aria-selected="false" data-section="diagnostics">在线诊断</button>
+    <button type="button" class="mg-nav-btn" role="tab" aria-selected="false" data-section="install">客户端安装</button>
   </nav>
 
   <main class="mg-main">
-    <section class="mg-section" data-section-panel="executors" aria-label="总览与执行器">
-      <h2>本机身份与所有在线执行器</h2>
-      <p class="mg-hint">覆盖全部本机操作：等待一键授权、粘贴配对码、测试连接、解绑凭证、注册 / 注销身份与长连接启停。</p>
-
-      <div class="mg-panel" id="identity-panel">
-        <div class="mg-panel-head">
-          <h3>本机已注册身份</h3>
-          <span id="identity-summary" class="mg-muted"></span>
+    <section class="mg-section" data-section-panel="clients" aria-label="在线客户端">
+      <div class="mg-section-head">
+        <div>
+          <h2>在线客户端</h2>
+          <p class="mg-hint">仅展示当前在线与待 Hub 授权的客户端；未运行的客户端自动隐藏。同宿主多实例（如 DSH web / desktop）分别独立展示。</p>
         </div>
-        <div id="identity-list" class="mg-card-list"></div>
+        <span id="online-clients-summary" class="mg-muted"></span>
       </div>
-
-      <div class="mg-panel" id="register-panel">
-        <div class="mg-panel-head"><h3>注册新身份</h3></div>
-        <form id="register-agent-form" class="mg-form-grid" autocomplete="off">
-          <label class="mg-field" for="register-host">
-            <span class="mg-field-label">宿主（host）</span>
-            <select id="register-host" name="host" class="mg-select">
-              <option value="dsh">dsh</option>
-              <option value="antigravity">antigravity</option>
-              <option value="codex">codex</option>
-              <option value="claude-code">claude-code</option>
-            </select>
-          </label>
-          <label class="mg-field" for="register-role">
-            <span class="mg-field-label">角色（role）</span>
-            <select id="register-role" name="role" class="mg-select">
-              <option value="executor">executor</option>
-              <option value="architect">architect</option>
-            </select>
-          </label>
-          <label class="mg-field mg-field-wide" for="register-host-config-dir">
-            <span class="mg-field-label">宿主配置目录（host_config_dir，可选）</span>
-            <input id="register-host-config-dir" name="host_config_dir" type="text" class="mg-input" placeholder="宿主配置目录绝对路径">
-          </label>
-          <label class="mg-field mg-field-wide" for="register-workspaces">
-            <span class="mg-field-label">工作区（workspaces，逗号或换行分隔）</span>
-            <input id="register-workspaces" name="workspaces" type="text" class="mg-input" placeholder="工作区路径，多个用逗号分隔">
-          </label>
-          <div class="mg-form-actions">
-            <button type="submit" class="mg-btn mg-btn-primary">注册新身份</button>
-          </div>
-        </form>
-      </div>
-
-      <div class="mg-panel" id="hub-executors-panel">
-        <div class="mg-panel-head">
-          <h3>当前 Hub 全部已注册执行器</h3>
-          <span id="executor-filter-count" class="mg-muted"></span>
-        </div>
-        <div class="mg-filter-row">
-          <label class="mg-field" for="executor-status-filter">
-            <span class="mg-field-label">在线状态</span>
-            <select id="executor-status-filter" class="mg-select">
-              <option value="all">全部状态</option>
-              <option value="online">在线</option>
-              <option value="offline">离线</option>
-              <option value="unauthorized">未授权</option>
-            </select>
-          </label>
-          <label class="mg-field" for="executor-host-filter">
-            <span class="mg-field-label">来源设备（hostname）</span>
-            <select id="executor-host-filter" class="mg-select">
-              <option value="all">全部设备</option>
-            </select>
-          </label>
-        </div>
-        <div id="hub-executors" class="mg-card-list"></div>
-      </div>
+      <div id="online-clients-list" class="mg-card-grid"></div>
     </section>
 
-    <section class="mg-section mg-hidden" data-section-panel="hubs" aria-label="Hub 绑定">
-      <h2>Hub 绑定管理</h2>
-      <div class="mg-panel" id="add-hub-panel">
-        <div class="mg-panel-head"><h3>添加 Hub</h3></div>
-        <form id="add-hub-form" class="mg-form-grid" autocomplete="off">
-          <label class="mg-field mg-field-wide" for="hub-url">
-            <span class="mg-field-label">Hub 地址</span>
-            <input id="hub-url" name="url" type="text" class="mg-input" placeholder="Hub 地址（含协议与端口）">
-          </label>
-          <label class="mg-field" for="hub-alias">
-            <span class="mg-field-label">别名（可选）</span>
-            <input id="hub-alias" name="alias" type="text" class="mg-input" placeholder="例如 local">
-          </label>
-          <div class="mg-form-actions">
-            <button type="submit" class="mg-btn mg-btn-primary">添加 Hub</button>
-          </div>
-        </form>
+    <section class="mg-section mg-hidden" data-section-panel="workspaces" aria-label="工作区">
+      <div class="mg-section-head">
+        <div>
+          <h2>工作区</h2>
+          <p class="mg-hint">工作区仅作只读展示，不修改目录名与远端地址；点击任意工作区卡片可查看详情并清理 Worktree / 任务分支。</p>
+        </div>
+        <span id="workspaces-summary" class="mg-muted"></span>
       </div>
-      <div id="hub-list" class="mg-card-list"></div>
+      <form id="add-workspace-form" class="mg-panel mg-form-inline" autocomplete="off">
+        <label class="mg-field mg-field-grow" for="workspace-add-path">
+          <span class="mg-field-label">新增工作区路径</span>
+          <input id="workspace-add-path" name="path" type="text" class="mg-input" placeholder="输入本地项目目录的绝对路径">
+        </label>
+        <div class="mg-form-actions">
+          <button type="submit" class="mg-btn mg-btn-primary">新增工作区</button>
+        </div>
+      </form>
+      <div id="workspace-grid" class="mg-workspace-grid"></div>
+      <div id="workspace-detail" class="mg-panel mg-hidden" aria-label="工作区详情"></div>
     </section>
 
-    <section class="mg-section mg-hidden" data-section-panel="workspace" aria-label="工作区管理">
-      <h2>工作区管理（Workspace）</h2>
-      <div class="mg-panel" id="workspace-panel">
-        <div class="mg-form-grid">
-          <label class="mg-field mg-field-wide" for="workspace-dir">
-            <span class="mg-field-label">工作区路径（dir）</span>
-            <input id="workspace-dir" type="text" class="mg-input" placeholder="工作区绝对路径">
-          </label>
-          <label class="mg-field" for="workspace-hub">
-            <span class="mg-field-label">Hub 别名</span>
-            <input id="workspace-hub" type="text" class="mg-input" placeholder="留空使用默认 Hub">
-          </label>
-          <label class="mg-field" for="workspace-agent">
-            <span class="mg-field-label">agent_id（可选）</span>
-            <input id="workspace-agent" type="text" class="mg-input" placeholder="留空自动选择">
-          </label>
-          <label class="mg-field" for="workspace-group">
-            <span class="mg-field-label">任务组（group_id）</span>
-            <input id="workspace-group" type="text" class="mg-input" placeholder="例如 G261230-004">
-          </label>
-          <label class="mg-field" for="workspace-task">
-            <span class="mg-field-label">任务（task_id，preflight 可选）</span>
-            <input id="workspace-task" type="text" class="mg-input" placeholder="例如 G261230-004-T03">
-          </label>
-          <label class="mg-field" for="workspace-repo">
-            <span class="mg-field-label">仓库 ID（repo_id，可选）</span>
-            <input id="workspace-repo" type="text" class="mg-input" placeholder="默认使用目录名或 group_id">
-          </label>
-          <label class="mg-field" for="workspace-base-ref">
-            <span class="mg-field-label">基线引用（base_ref，可选）</span>
-            <input id="workspace-base-ref" type="text" class="mg-input" placeholder="默认 maesgate/<group_id>/base">
-          </label>
-          <label class="mg-field mg-field-wide" for="workspace-remote">
-            <span class="mg-field-label">远程地址（remote，init 时可选）</span>
-            <input id="workspace-remote" type="text" class="mg-input" placeholder="远程 Git 地址">
-          </label>
-          <label class="mg-check" for="workspace-use-maesgate">
-            <input id="workspace-use-maesgate" type="checkbox">
-            <span>init 接入 Managed Git</span>
-          </label>
+    <section class="mg-section mg-hidden" data-section-panel="diagnostics" aria-label="在线诊断">
+      <div class="mg-section-head">
+        <div>
+          <h2>在线宿主与诊断</h2>
+          <p class="mg-hint">仅展示当前在线客户端的节点标识、可用模型与 MCP 配置命令。</p>
         </div>
-        <div id="workspace-actions" class="mg-action-row">
-          <button type="button" class="mg-btn mg-btn-primary" data-workspace-action="inspect">工作区探测（inspect）</button>
-          <button type="button" class="mg-btn" data-workspace-action="init">初始化 / 接入（init）</button>
-          <button type="button" class="mg-btn" data-workspace-action="sync">同步任务组（sync）</button>
-          <button type="button" class="mg-btn" data-workspace-action="preflight">起跑前预检（preflight）</button>
-        </div>
-        <div id="workspace-result" class="mg-result"></div>
+        <span id="diagnostics-summary" class="mg-muted"></span>
       </div>
+      <div id="diagnostics-list" class="mg-card-list"></div>
     </section>
 
-    <section class="mg-section mg-hidden" data-section-panel="git" aria-label="Git 与 Worktree">
-      <h2>Git / Worktree 维护</h2>
-      <div class="mg-panel" id="git-panel">
-        <div class="mg-form-grid">
-          <label class="mg-field mg-field-wide" for="git-dir">
-            <span class="mg-field-label">仓库路径（dir）</span>
-            <input id="git-dir" type="text" class="mg-input" placeholder="仓库根目录绝对路径">
-          </label>
-          <label class="mg-field" for="git-clean-task">
-            <span class="mg-field-label">清理任务 worktree 的 task_id</span>
-            <input id="git-clean-task" type="text" class="mg-input" placeholder="例如 G261230-004-T03">
-          </label>
-          <label class="mg-field" for="git-branch-task">
-            <span class="mg-field-label">删除分支的 task_id</span>
-            <input id="git-branch-task" type="text" class="mg-input" placeholder="例如 G261230-004-T03">
-          </label>
-          <label class="mg-field" for="git-branch-group">
-            <span class="mg-field-label">任务组（group，可选）</span>
-            <input id="git-branch-group" type="text" class="mg-input" placeholder="默认从 task_id 推导">
-          </label>
-          <label class="mg-field" for="git-branch-base">
-            <span class="mg-field-label">基线分支（base_branch，可选）</span>
-            <input id="git-branch-base" type="text" class="mg-input" placeholder="默认 maesgate/<group>/base">
-          </label>
-          <label class="mg-field" for="git-branch-hub">
-            <span class="mg-field-label">Hub 别名（远程删除可选）</span>
-            <input id="git-branch-hub" type="text" class="mg-input" placeholder="留空使用默认 Hub">
-          </label>
-          <label class="mg-field" for="git-branch-agent">
-            <span class="mg-field-label">agent_id（远程删除可选）</span>
-            <input id="git-branch-agent" type="text" class="mg-input" placeholder="留空自动选择">
-          </label>
-          <label class="mg-check" for="git-branch-local">
-            <input id="git-branch-local" type="checkbox">
-            <span>仅删除本地任务分支（local）</span>
-          </label>
+    <section class="mg-section mg-hidden" data-section-panel="install" aria-label="客户端安装">
+      <div class="mg-section-head">
+        <div>
+          <h2>客户端安装指南</h2>
+          <p class="mg-hint">点击下方支持的客户端卡片，查看对应的安装步骤、命令与 MCP 配置片段。</p>
         </div>
-        <div class="mg-action-row">
-          <button type="button" class="mg-btn mg-btn-primary" data-git-action="list">列出 Worktree</button>
-          <button type="button" class="mg-btn mg-btn-danger" data-git-action="clean">清理指定 Worktree</button>
-          <button type="button" class="mg-btn mg-btn-danger" data-git-action="branch-delete">删除任务分支</button>
-        </div>
-        <div id="git-worktrees-result" class="mg-result"></div>
-        <div id="git-action-result" class="mg-result"></div>
       </div>
-    </section>
-
-    <section class="mg-section mg-hidden" data-section-panel="hosts" aria-label="宿主与诊断">
-      <h2>宿主与 MCP 诊断</h2>
-      <div class="mg-action-row">
-        <button type="button" id="hosts-refresh" class="mg-btn mg-btn-primary">重新加载宿主状态</button>
-      </div>
-      <div id="hosts-result" class="mg-result"></div>
+      <div id="install-client-tabs" class="mg-install-grid"></div>
+      <div id="install-client-detail" class="mg-panel"></div>
     </section>
   </main>
 </div>

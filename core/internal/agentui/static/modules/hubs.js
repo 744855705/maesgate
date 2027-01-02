@@ -1,136 +1,166 @@
-/* Hub 绑定分区：添加、设默认、打开控制台、删除、授权矩阵与在线执行器摘要。 */
+/* 顶部 Hub 绑定模块：未绑定时直接展示绑定入口；已绑定时展示当前默认 Hub，并支持切换与追加绑定。 */
 (function () {
   "use strict";
   var ns = window.MaesGateAgentUI = window.MaesGateAgentUI || {};
+  var showAddForm = false;
 
-  function refresh() { return ns.app.refresh(); }
+  function setDrawerVisible(visible, allowCancel) {
+    var drawer = ns.dom.byId("hub-add-drawer");
+    var cancelBtn = ns.dom.byId("hub-add-cancel");
+    if (drawer) { drawer.classList.toggle("mg-hidden", !visible); }
+    if (cancelBtn) { cancelBtn.classList.toggle("mg-hidden", !allowCancel); }
+  }
 
-  function renderHubCard(hub, overview) {
-    var dom = ns.dom;
-    var card = dom.el("div", { className: "mg-card" });
-    var head = dom.el("div", { className: "mg-card-head" }, [
-      dom.el("span", { className: "mg-card-title", text: hub.alias || "（未命名）" }),
-      hub.is_default ? dom.badge("默认", "accent") : dom.badge("非默认", "muted"),
-      dom.el("span", { className: "mg-muted", text: hub.url || "" }),
-      dom.el("span", { className: "mg-spacer" })
-    ]);
-    head.appendChild(dom.button("打开控制台", "", function () {
-      window.open(hub.url, "_blank", "noopener,noreferrer");
-      return null;
-    }));
-    if (!hub.is_default) {
-      head.appendChild(dom.button("设为默认", "", function () {
-        return ns.api.post("/api/v1/hubs/" + ns.api.enc(hub.alias) + "/default", {}).then(function () {
-          ns.api.setStatus("已将 " + hub.alias + " 设为默认 Hub", "ok");
-          return refresh();
-        });
-      }));
-    }
-    head.appendChild(dom.button("删除", "mg-btn-danger", function () {
-      if (!window.confirm("删除 Hub " + hub.alias + " 及其本地凭证？")) { return null; }
-      return ns.api.del("/api/v1/hubs/" + ns.api.enc(hub.alias)).then(function () {
-        ns.api.setStatus("已删除 Hub " + hub.alias, "ok");
-        return refresh();
-      });
-    }));
-    card.appendChild(head);
-    card.appendChild(dom.el("div", { className: "mg-meta-grid" }, [
-      dom.metaItem("hub_id", hub.hub_id || "—"),
-      dom.metaItem("状态", hub.status || "已绑定"),
-      dom.metaItem("默认 Hub", hub.is_default ? "是" : "否"),
-      dom.metaItem("绑定身份数", String((hub.agents || []).length))
-    ]));
+  function setDefaultHub(alias) {
+    return ns.api.post("/api/v1/hubs/" + ns.api.enc(alias) + "/default", {}).then(function () {
+      ns.api.setStatus("已将 " + alias + " 设为当前默认 Hub，并已通知本机架构师节点报到", "ok");
+      return ns.app.refresh();
+    });
+  }
 
-    var matrixPanel = dom.el("div", { className: "mg-subpanel" });
-    matrixPanel.appendChild(dom.el("div", { className: "mg-subpanel-head" }, [
-      dom.el("strong", { text: "身份授权矩阵" })
-    ]));
-    var agents = hub.agents || [];
-    if (!agents.length) {
-      matrixPanel.appendChild(dom.el("span", { className: "mg-muted", text: "该 Hub 尚未绑定任何本机身份。" }));
-    } else {
-      matrixPanel.appendChild(dom.table(["身份", "角色", "来源", "授权状态"], agents.map(function (item) {
-        return [
-          item.agent_id || "—",
-          item.role || "—",
-          dom.badge(item.source === "bridge" ? "桥接插件" : "CLI 身份", item.source === "bridge" ? "info" : "accent"),
-          dom.badge(item.authorized ? "已授权" : "未授权", item.authorized ? "ok" : "warn")
-        ];
-      })));
-    }
-    card.appendChild(matrixPanel);
-
-    var groups = overview.hub_executors || [];
-    var group = null;
-    for (var i = 0; i < groups.length; i += 1) {
-      if (groups[i] && (groups[i].hub_id === hub.hub_id || groups[i].alias === hub.alias)) { group = groups[i]; break; }
-    }
-    var summaryPanel = dom.el("div", { className: "mg-subpanel" });
-    summaryPanel.appendChild(dom.el("div", { className: "mg-subpanel-head" }, [
-      dom.el("strong", { text: "在线执行器摘要" })
-    ]));
-    if (!group) {
-      summaryPanel.appendChild(dom.el("span", { className: "mg-muted", text: "尚未获取该 Hub 的执行器列表。" }));
-    } else if (group.hub_error) {
-      summaryPanel.appendChild(dom.el("div", { className: "mg-error-text", text: "执行器列表获取失败：" + group.hub_error }));
-    } else {
-      var executors = group.executors || [];
-      var online = executors.filter(function (executor) { return executor && executor.status === "online"; }).length;
-      summaryPanel.appendChild(dom.el("span", { className: "mg-meta-value", text: "共 " + executors.length + " 个执行器，其中 " + online + " 个在线。" }));
-      if (executors.length) {
-        summaryPanel.appendChild(dom.table(["执行器", "来源设备", "状态"], executors.map(function (executor) {
-          var hostNode = dom.el("span", {});
-          hostNode.appendChild(document.createTextNode(executor.hostname || "—"));
-          if (executor.is_local_host) {
-            hostNode.appendChild(document.createTextNode(" "));
-            hostNode.appendChild(dom.badge("本机", "ok"));
-          }
-          return [
-            executor.executor_id || "—",
-            hostNode,
-            dom.badge(executor.status === "online" ? "🟢 在线" : "⚪ 离线", executor.status === "online" ? "ok" : "muted")
-          ];
-        })));
+  function announceHub(alias) {
+    return ns.api.post("/api/v1/hubs/" + ns.api.enc(alias) + "/announce", {}).then(function (payload) {
+      var list = Array.isArray(payload.announced) ? payload.announced : [];
+      if (list.length === 0) {
+        ns.api.setStatus("已触发向 Hub " + alias + " 同步（当前无本地架构师节点）", "ok");
+      } else {
+        ns.api.setStatus("已向 Hub " + alias + " 重新报到 " + list.length + " 个架构师节点，可在 Hub 控制台一键授权", "ok");
       }
+      return ns.app.refresh();
+    });
+  }
+
+  function removeHub(alias) {
+    if (!window.confirm("确认移除 Hub 绑定 " + alias + "？（本地桥接将自动停止连接该 Hub）")) {
+      return Promise.resolve();
     }
-    card.appendChild(summaryPanel);
-    return card;
+    return ns.api.del("/api/v1/hubs/" + ns.api.enc(alias)).then(function () {
+      ns.api.setStatus("已移除 Hub 绑定：" + alias, "ok");
+      return ns.app.refresh();
+    });
   }
 
   function render(overview) {
     var dom = ns.dom;
-    var container = dom.byId("hub-list");
-    if (!container) { return; }
-    dom.clear(container);
-    var hubsList = overview.hubs || [];
-    if (!hubsList.length) {
-      container.appendChild(dom.empty("尚未绑定任何 Hub，请在上方添加。"));
+    var body = dom.byId("hub-banner-body");
+    if (!body) { return; }
+    dom.clear(body);
+
+    var hubs = Array.isArray(overview && overview.hubs) ? overview.hubs : [];
+    var defaultAlias = (overview && overview.default_hub) || "";
+
+    if (hubs.length === 0) {
+      showAddForm = true;
+      body.appendChild(dom.el("div", { className: "mg-hub-unbound" }, [
+        dom.el("div", { className: "mg-hub-unbound-text" }, [
+          dom.el("div", { className: "mg-hub-title-row" }, [
+            dom.el("h2", { text: "绑定 MaesGate Hub" }),
+            dom.badge("未绑定", "warn")
+          ]),
+          dom.el("p", {
+            className: "mg-hint",
+            text: "尚未绑定任何 Hub。未绑定前，本机执行器与架构师客户端不会自动连接任何服务端；绑定后将自动向 Hub 报到以便在控制台一键授权。"
+          })
+        ])
+      ]));
+      setDrawerVisible(true, false);
       return;
     }
-    hubsList.forEach(function (hub) { container.appendChild(renderHubCard(hub, overview)); });
+
+    var activeHub = hubs.find(function (h) { return h.is_default || h.alias === defaultAlias; }) || hubs[0];
+    var otherHubs = hubs.filter(function (h) { return h.alias !== activeHub.alias; });
+    var onlineCount = Array.isArray(overview && overview.online_clients)
+      ? overview.online_clients.filter(function (c) { return c.online; }).length
+      : 0;
+    var pendingCount = Array.isArray(overview && overview.online_clients)
+      ? overview.online_clients.filter(function (c) { return c.state === "pending_approval"; }).length
+      : 0;
+
+    var statusBadge = activeHub.hub_error
+      ? dom.badge("连接异常", "warn")
+      : dom.badge("已绑定", "ok");
+
+    var headLeft = dom.el("div", { className: "mg-hub-active-info" }, [
+      dom.el("div", { className: "mg-hub-title-row" }, [
+        dom.el("span", { className: "mg-hub-eyebrow", text: "当前 Hub" }),
+        dom.el("strong", { className: "mg-hub-name", text: activeHub.alias }),
+        statusBadge,
+        dom.badge("在线 " + onlineCount, onlineCount > 0 ? "ok" : "muted"),
+        pendingCount > 0 ? dom.badge("待授权 " + pendingCount, "warn") : null
+      ]),
+      dom.el("div", { className: "mg-hub-url-line" }, [
+        dom.el("code", { text: activeHub.url })
+      ]),
+      activeHub.hub_error
+        ? dom.el("div", { className: "mg-muted", text: "提示：" + activeHub.hub_error })
+        : null
+    ]);
+
+    var headActions = dom.el("div", { className: "mg-action-row" }, [
+      dom.button("向 Hub 报到节点", "", function () { return announceHub(activeHub.alias); }),
+      dom.button(showAddForm ? "收起添加" : "+ 添加 Hub", "mg-btn-primary", function () {
+        showAddForm = !showAddForm;
+        setDrawerVisible(showAddForm, true);
+        render(overview);
+      }),
+      dom.button("解绑", "mg-btn-danger", function () { return removeHub(activeHub.alias); })
+    ]);
+
+    body.appendChild(dom.el("div", { className: "mg-hub-active-row" }, [headLeft, headActions]));
+
+    if (otherHubs.length > 0) {
+      var listNode = dom.el("div", { className: "mg-hub-others" }, [
+        dom.el("span", { className: "mg-meta-label", text: "其他已绑定 Hub：" })
+      ].concat(otherHubs.map(function (hub) {
+        return dom.el("div", { className: "mg-hub-pill" }, [
+          dom.el("strong", { text: hub.alias }),
+          dom.el("code", { text: hub.url }),
+          dom.button("设为当前", "", function () { return setDefaultHub(hub.alias); }),
+          dom.button("移除", "mg-btn-danger", function () { return removeHub(hub.alias); })
+        ]);
+      })));
+      body.appendChild(listNode);
+    }
+
+    setDrawerVisible(showAddForm, true);
   }
 
   function bindAddHubForm() {
     var form = ns.dom.byId("add-hub-form");
+    var cancelBtn = ns.dom.byId("hub-add-cancel");
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", function () {
+        showAddForm = false;
+        setDrawerVisible(false, true);
+        if (ns.app.state.overview) { render(ns.app.state.overview); }
+      });
+    }
     if (!form) { return; }
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       var urlInput = ns.dom.byId("hub-url");
       var aliasInput = ns.dom.byId("hub-alias");
-      var url = urlInput ? String(urlInput.value || "").trim() : "";
-      if (!url) { ns.api.setStatus("请填写 Hub 地址", "error"); return; }
-      var alias = aliasInput ? String(aliasInput.value || "").trim() : "";
-      var submit = form.querySelector("button[type='submit']");
-      if (submit) { submit.disabled = true; }
-      ns.api.post("/api/v1/hubs", { url: url, alias: alias }).then(function (result) {
+      var url = urlInput ? urlInput.value.trim() : "";
+      var alias = aliasInput ? aliasInput.value.trim() : "";
+      if (!url) {
+        ns.api.setStatus("请填写 Hub 地址", "warn");
+        return;
+      }
+      var submitButton = form.querySelector("button[type='submit']");
+      if (submitButton) { submitButton.disabled = true; }
+      ns.api.post("/api/v1/hubs", { url: url, alias: alias }).then(function (payload) {
+        var added = payload.hub || {};
         if (urlInput) { urlInput.value = ""; }
         if (aliasInput) { aliasInput.value = ""; }
-        ns.api.setStatus("已添加 Hub " + (result && result.hub ? result.hub.alias : ""), "ok");
-        return refresh();
+        showAddForm = false;
+        var announced = Array.isArray(payload.announced) ? payload.announced : [];
+        var suffix = announced.length > 0 ? "，已自动向 Hub 报到架构师节点，可前往 Hub 一键授权" : "";
+        ns.api.setStatus("已绑定 Hub：" + (added.alias || url) + suffix, "ok");
+        return ns.app.refresh();
       }).catch(function (err) {
         ns.api.reportError(err);
       }).then(function () {
-        if (submit) { submit.disabled = false; }
+        if (submitButton) { submitButton.disabled = false; }
       });
     });
   }

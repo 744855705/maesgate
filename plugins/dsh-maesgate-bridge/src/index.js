@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createBridgeRuntime, resolveTokenPath } from '../../../packages/maesgate-executor-sdk/src/index.js';
+import { createBridgeRuntime, resolveLocalAgentConfig, resolveTokenPath } from '../../../packages/maesgate-executor-sdk/src/index.js';
 import {
   DSHHelperExecutor,
   createDSHHelperExecutor,
@@ -38,7 +38,7 @@ const MAX_EXCERPT_CHARS = 600;
 
 const DEFAULT_CONFIG = {
   enabled: true,
-  serverUrl: 'http://127.0.0.1:7420',
+  serverUrl: '',
   tokenPath: DEFAULT_TOKEN_PATH,
   executorId: DEFAULT_EXECUTOR_ID,
   permissionPreset: 'danger-full-access',
@@ -47,6 +47,7 @@ const DEFAULT_CONFIG = {
   heartbeatMs: 30_000,
   questionPollMs: 1000,
   questionTimeoutMs: 300_000,
+  hubPollMs: 3_000,
   preClaim: true,
   hubAlias: '',
   agentId: '',
@@ -385,11 +386,15 @@ export async function apply(ctx, patch) {
   if (config.enabled === false) return;
 
   const log = createLogger(ctx);
-  if (!config.serverUrl) {
+  if (config.explicitServerUrlRaw !== undefined && !config.serverUrl) {
     log.error('[maesgate-bridge] invalid serverUrl in config, bridge stays idle');
     return;
   }
-  log.info(`[maesgate-bridge] executor identity executorId=${config.executorId} profile=${config.profile || '(none)'}`);
+  const useLocalAgent = !config.explicitServerUrl;
+  log.info(
+    `[maesgate-bridge] executor identity executorId=${config.executorId} profile=${config.profile || '(none)'} `
+    + `mode=${useLocalAgent ? 'local-agent' : 'direct'}`,
+  );
 
   const lifetime = new AbortController();
   const managedSessions = new Map();
@@ -414,7 +419,8 @@ export async function apply(ctx, patch) {
   });
 
   runtime = createBridgeRuntime(adapter, {
-    serverUrl: config.serverUrl,
+    localAgent: useLocalAgent,
+    serverUrl: config.explicitServerUrl ?? undefined,
     tokenPath: config.tokenPath,
     reconnectBaseMs: config.reconnectBaseMs,
     reconnectMaxMs: config.reconnectMaxMs,
@@ -428,6 +434,7 @@ export async function apply(ctx, patch) {
     agentId: config.agentId,
     agentCli: config.agentCli,
     agentRunner: config.agentRunner,
+    env: config.env,
   });
 
   async function handleApprovalRequest(approvalRequest, next) {
@@ -442,6 +449,7 @@ export async function apply(ctx, patch) {
     const taskId = sessionId ? managedSessions.get(sessionId) : undefined;
     // Red line: never touch approvals of ordinary hand-driven sessions.
     if (!taskId || config.permissionPreset === 'danger-full-access') return passThrough();
+    if (!runtime) return passThrough();
 
     try {
       const result = await runtime.request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/sandbox-approval`, {
@@ -1125,9 +1133,17 @@ function normalizeConfig(patch, ctx) {
     : DEFAULT_CONFIG.permissionPreset;
   const base = positiveInteger(merged.reconnectBaseMs, DEFAULT_CONFIG.reconnectBaseMs);
   const max = Math.max(base, positiveInteger(merged.reconnectMaxMs, DEFAULT_CONFIG.reconnectMaxMs));
+  const explicitServerUrlRaw = rawPatch.serverUrl !== undefined
+    ? rawPatch.serverUrl
+    : (readString(env?.MAESGATE_URL) ? env.MAESGATE_URL : undefined);
+  const explicitServerUrl = explicitServerUrlRaw !== undefined ? normalizeServerUrl(explicitServerUrlRaw) : null;
+  const hubAlias = readString(merged.hubAlias) ?? '';
   return {
     enabled: merged.enabled !== false,
-    serverUrl: normalizeServerUrl(merged.serverUrl),
+    serverUrl: explicitServerUrl,
+    explicitServerUrl,
+    explicitServerUrlRaw,
+    env,
     tokenPath: typeof merged.tokenPath === 'string' && merged.tokenPath.trim() ? merged.tokenPath.trim() : DEFAULT_TOKEN_PATH,
     executorId: identity.executorId,
     displayName: identity.displayName,
@@ -1138,8 +1154,9 @@ function normalizeConfig(patch, ctx) {
     heartbeatMs: positiveInteger(merged.heartbeatMs, DEFAULT_CONFIG.heartbeatMs),
     questionPollMs: positiveInteger(merged.questionPollMs, DEFAULT_CONFIG.questionPollMs),
     questionTimeoutMs: positiveInteger(merged.questionTimeoutMs, DEFAULT_CONFIG.questionTimeoutMs),
+    hubPollMs: positiveInteger(merged.hubPollMs, DEFAULT_CONFIG.hubPollMs),
     preClaim: merged.preClaim !== false,
-    hubAlias: readString(merged.hubAlias) ?? '',
+    hubAlias,
     agentId: readString(merged.agentId) ?? '',
     agentCli: merged.agentCli && typeof merged.agentCli === 'object' && !Array.isArray(merged.agentCli)
       ? merged.agentCli

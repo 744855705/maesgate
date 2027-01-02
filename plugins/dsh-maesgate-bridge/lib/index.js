@@ -1244,11 +1244,71 @@ const __maesgateSdk = (() => {
       });
     }
 
+    function resolveLocalTarget() {
+      if (runtimeConfig.localAgentUrl && runtimeConfig.localAgentSecret) {
+        return { url: runtimeConfig.localAgentUrl, secret: runtimeConfig.localAgentSecret };
+      }
+      return resolveLocalAgentConfig({ env: runtimeConfig.env });
+    }
+
+    async function localRequest(method, localPath, payload, options = {}) {
+      const target = resolveLocalTarget();
+      if (!target) return { ok: false, status: 0, body: null };
+
+      const optionSignal = options?.signal;
+      if (optionSignal?.aborted || lifetime.signal.aborted) {
+        return { ok: false, status: 0, body: null, aborted: true };
+      }
+
+      const controller = new AbortController();
+      const rawTimeout = options?.timeoutMs;
+      const timeoutMs = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? Math.max(1, Math.floor(rawTimeout))
+        : REQUEST_TIMEOUT_MS;
+      const timer = setTimeout(() => controller.abort(new Error('request timeout')), timeoutMs);
+      const onLifetimeAbort = () => controller.abort(new Error('bridge disposed'));
+      const onOptionAbort = () => controller.abort(new Error('request aborted'));
+      lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true });
+      if (optionSignal) optionSignal.addEventListener('abort', onOptionAbort, { once: true });
+      try {
+        const response = await fetch(`${target.url}${localPath}`, {
+          method,
+          headers: {
+            'x-maesgate-local-secret': target.secret,
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          body: payload === undefined ? undefined : JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        let body = null;
+        try {
+          body = await response.json();
+        } catch {
+          body = null;
+        }
+        return { ok: response.ok, status: response.status, body };
+      } catch (err) {
+        if (!stopped && !lifetime.signal.aborted && !optionSignal?.aborted) {
+          log.debug(`[maesgate-bridge] local ${method} ${localPath} failed (${describeError(err)})`);
+        }
+        return { ok: false, status: 0, body: null };
+      } finally {
+        clearTimeout(timer);
+        lifetime.signal.removeEventListener('abort', onLifetimeAbort);
+        if (optionSignal) optionSignal.removeEventListener('abort', onOptionAbort);
+      }
+    }
+
     /**
-     * Authenticated JSON call against the MaesGate daemon.
+     * Authenticated JSON call against the MaesGate daemon (or proxied through local maesgate-agent).
      * Never throws: transport failures degrade to { ok: false } so callers stay alive.
      */
     async function request(method, pathname, payload, options = {}) {
+      if (runtimeConfig.localAgent) {
+        const cleanPath = pathname.startsWith('/') ? pathname : `/${pathname}`;
+        return localRequest(method, `/local/v1/clients/${encodeURIComponent(adapter.id)}/hub${cleanPath}`, payload, options);
+      }
       const token = readToken();
       if (!token) return { ok: false, status: 0, body: null };
 
@@ -1370,6 +1430,9 @@ const __maesgateSdk = (() => {
           if (state?.runtimeStatus === 'running' && managedSessions.has(sessionId)) {
             void reportState(sessionId);
           }
+        }
+        if (runtimeConfig.localAgent) {
+          void localRequest('POST', `/local/v1/clients/${encodeURIComponent(adapter.id)}/heartbeat`, {});
         }
         if (typeof adapter.listModels === 'function') {
           void refreshRegistration({ onlyIfChanged: true });
@@ -1671,7 +1734,24 @@ const __maesgateSdk = (() => {
       if (gitIdentity) {
         regPayload.git_identity = gitIdentity;
       }
-      const result = await request('POST', '/api/v1/executors/register', regPayload);
+      let result;
+      if (runtimeConfig.localAgent) {
+        result = await localRequest('POST', '/local/v1/clients/register', {
+          client_id: adapter.id,
+          executor_id: adapter.id,
+          display_name: adapter.displayName,
+          host: adapter.kind,
+          kind: adapter.kind,
+          role: 'executor',
+          profile,
+          capabilities,
+          models,
+          git_identity: gitIdentity ?? undefined,
+          pid: process.pid,
+        });
+      } else {
+        result = await request('POST', '/api/v1/executors/register', regPayload);
+      }
       if (result.status === 404) return true;
       if (result.ok) {
         if (models.length > 0) {
@@ -2164,6 +2244,10 @@ const __maesgateSdk = (() => {
         else if (field === 'data') dataLines.push(value);
       }
       if (dataLines.length === 0) return;
+      if (eventName === 'hub_connected') {
+        void hydrateManagedSessions();
+        return;
+      }
       const isHelperFrame = eventName === 'helper_request' || eventName === 'helper_cancel';
       if (!isHelperFrame && eventName !== 'launch_session' && eventName !== 'wake_session' && eventName !== 'cancel_session' && eventName !== 'archive_session') return;
       let payload;
@@ -2232,6 +2316,9 @@ const __maesgateSdk = (() => {
     }
 
     async function subscribeOnce() {
+      if (runtimeConfig.localAgent) {
+        return subscribeOnceLocalAgent();
+      }
       let token = readToken();
       if (!token) {
         const authorized = await waitForNodeAuthorization();
@@ -2297,13 +2384,58 @@ const __maesgateSdk = (() => {
       }
     }
 
+    async function subscribeOnceLocalAgent() {
+      const target = resolveLocalTarget();
+      if (!target) {
+        return false;
+      }
+      const registered = await registerExecutor();
+      if (!registered || stopped || lifetime.signal.aborted) return false;
+
+      const controller = new AbortController();
+      const onLifetimeAbort = () => controller.abort(new Error('bridge disposed'));
+      lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true });
+      let established = false;
+      try {
+        const response = await fetch(`${target.url}/local/v1/clients/${encodeURIComponent(adapter.id)}/events`, {
+          method: 'GET',
+          headers: {
+            'x-maesgate-local-secret': target.secret,
+            accept: 'text/event-stream',
+            'cache-control': 'no-cache',
+          },
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          log.debug(`[maesgate-bridge] local agent stream rejected with status ${response.status}`);
+          return false;
+        }
+        established = true;
+        log.info(`[maesgate-bridge] registered with local maesgate-agent (${target.url})`);
+        await consumeStream(response.body);
+        return established;
+      } catch (err) {
+        if (!stopped && !lifetime.signal.aborted && !controller.signal.aborted) {
+          log.debug(`[maesgate-bridge] local agent stream error (${describeError(err)})`);
+        }
+        return established;
+      } finally {
+        lastRegisteredModelsKey = null;
+        lifetime.signal.removeEventListener('abort', onLifetimeAbort);
+        if (!controller.signal.aborted) controller.abort(new Error('stream closed'));
+      }
+    }
+
     async function runSubscription() {
       let attempt = 0;
       while (!stopped && !lifetime.signal.aborted) {
         const connected = await subscribeOnce();
         if (stopped || lifetime.signal.aborted) return;
+        const capMs = runtimeConfig.localAgent
+          ? Math.min(runtimeConfig.reconnectMaxMs, 2000)
+          : runtimeConfig.reconnectMaxMs;
         const delay = Math.min(
-          runtimeConfig.reconnectMaxMs,
+          capMs,
           runtimeConfig.reconnectBaseMs * 2 ** Math.min(attempt, MAX_BACKOFF_EXPONENT),
         );
         attempt = connected ? 0 : attempt + 1;
@@ -2358,6 +2490,23 @@ const __maesgateSdk = (() => {
       stateQueues.clear();
       lifetime.abort(new Error('bridge disposed'));
       disposePromise = (async () => {
+        if (runtimeConfig.localAgent) {
+          const target = resolveLocalTarget();
+          if (target) {
+            try {
+              const ctrl = new AbortController();
+              const timer = setTimeout(() => ctrl.abort(), 1000);
+              await fetch(`${target.url}/local/v1/clients/${encodeURIComponent(adapter.id)}`, {
+                method: 'DELETE',
+                headers: { 'x-maesgate-local-secret': target.secret },
+                signal: ctrl.signal,
+              });
+              clearTimeout(timer);
+            } catch {
+              // Best-effort unregister on shutdown.
+            }
+          }
+        }
         try {
           if (subscriptionTask) await subscriptionTask;
         } catch (err) {
@@ -2407,11 +2556,82 @@ const __maesgateSdk = (() => {
     return path.resolve(raw);
   }
 
+  /**
+   * Resolve the running local maesgate-agent daemon URL and 0600 local secret
+   * from ~/.maesgate-agent/daemon.json + local.secret (honoring MAESGATE_AGENT_STATE_DIR).
+   * Returns null when local maesgate-agent is not running.
+   */
+  function resolveLocalAgentConfig(options = {}) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+    const stateDir = readString(env?.MAESGATE_AGENT_STATE_DIR) || path.join(os.homedir(), '.maesgate-agent');
+    const daemonPath = path.join(stateDir, 'daemon.json');
+    let raw;
+    try {
+      raw = fs.readFileSync(daemonPath, 'utf8');
+    } catch {
+      return null;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    const url = normalizeServerUrl(parsed?.url);
+    if (!url) return null;
+    const secretPath = readString(parsed?.secret_path) || path.join(stateDir, 'local.secret');
+    let secret;
+    try {
+      secret = readString(fs.readFileSync(secretPath, 'utf8'));
+    } catch {
+      return null;
+    }
+    if (!secret) return null;
+    return { url, secret };
+  }
+
+  /**
+   * Resolve the bound MaesGate Hub URL from ~/.maesgate-agent/hubs.json (honoring
+   * MAESGATE_AGENT_STATE_DIR and optional hubAlias). Returns null when no Hub is
+   * bound so bridges never silently connect to localhost.
+   */
+  function resolveBoundHubUrl(options = {}) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+    const requestedAlias = readString(opts.hubAlias);
+    const stateDir = readString(env?.MAESGATE_AGENT_STATE_DIR) || path.join(os.homedir(), '.maesgate-agent');
+    const hubsPath = path.join(stateDir, 'hubs.json');
+    let raw;
+    try {
+      raw = fs.readFileSync(hubsPath, 'utf8');
+    } catch {
+      return null;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    const hubs = Array.isArray(parsed?.hubs) ? parsed.hubs : [];
+    if (hubs.length === 0) return null;
+    const targetAlias = requestedAlias || readString(parsed?.default_hub);
+    const matched = (targetAlias && hubs.find((item) => item && readString(item.alias) === targetAlias)) || hubs[0];
+    return normalizeServerUrl(matched?.url);
+  }
+
   function normalizeRuntimeConfig(config, adapter) {
     const raw = readConfigObject(config);
     const env = raw.env && typeof raw.env === 'object' ? raw.env : process.env;
-    const serverUrl = normalizeServerUrl(raw.serverUrl ?? DEFAULT_SERVER_URL);
-    if (!serverUrl) throw new TypeError('maesgate-executor-sdk: invalid serverUrl');
+    const localAgentUrl = normalizeServerUrl(raw.localAgentUrl);
+    const localAgentSecret = readString(raw.localAgentSecret);
+    const localAgent = raw.localAgent === true || Boolean(localAgentUrl);
+    const explicitUrl = readString(raw.serverUrl) ?? readString(env?.MAESGATE_URL);
+    const serverUrl = localAgent
+      ? (localAgentUrl ?? '')
+      : normalizeServerUrl(explicitUrl ?? resolveBoundHubUrl({ hubAlias: raw.hubAlias, env }));
+    if (!localAgent && !serverUrl) throw new TypeError('maesgate-executor-sdk: no Hub bound (start maesgate-agent or pass serverUrl)');
     const reconnectBaseMs = positiveInteger(raw.reconnectBaseMs, DEFAULT_RECONNECT_BASE_MS);
     const reconnectMaxMs = Math.max(reconnectBaseMs, positiveInteger(raw.reconnectMaxMs, DEFAULT_RECONNECT_MAX_MS));
     const adapterId = readString(adapter?.id) ?? 'executor';
@@ -2421,6 +2641,10 @@ const __maesgateSdk = (() => {
       ? null
       : validateHelperExecutor(rawHelperExecutor);
     return {
+      localAgent,
+      localAgentUrl,
+      localAgentSecret,
+      env,
       serverUrl,
       tokenPath: resolveTokenPath(tokenPath, env),
       reconnectBaseMs,
@@ -2645,9 +2869,9 @@ const __maesgateSdk = (() => {
     return normalized.length ? normalized : null;
   }
 
-  return { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, detectHostGitIdentity, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath };
+  return { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, detectHostGitIdentity, resolveLocalAgentConfig, resolveBoundHubUrl, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath };
 })();
-const { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, detectHostGitIdentity, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath } = __maesgateSdk;
+const { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, detectHostGitIdentity, resolveLocalAgentConfig, resolveBoundHubUrl, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath } = __maesgateSdk;
 
 // ── DSH Cordis adapter (thin host shell) ──
 /**
@@ -3858,7 +4082,7 @@ const MAX_EXCERPT_CHARS = 600;
 
 const DEFAULT_CONFIG = {
   enabled: true,
-  serverUrl: 'http://127.0.0.1:7420',
+  serverUrl: '',
   tokenPath: DEFAULT_TOKEN_PATH,
   executorId: DEFAULT_EXECUTOR_ID,
   permissionPreset: 'danger-full-access',
@@ -3867,6 +4091,7 @@ const DEFAULT_CONFIG = {
   heartbeatMs: 30_000,
   questionPollMs: 1000,
   questionTimeoutMs: 300_000,
+  hubPollMs: 3_000,
   preClaim: true,
   hubAlias: '',
   agentId: '',
@@ -4205,11 +4430,15 @@ export async function apply(ctx, patch) {
   if (config.enabled === false) return;
 
   const log = createLogger(ctx);
-  if (!config.serverUrl) {
+  if (config.explicitServerUrlRaw !== undefined && !config.serverUrl) {
     log.error('[maesgate-bridge] invalid serverUrl in config, bridge stays idle');
     return;
   }
-  log.info(`[maesgate-bridge] executor identity executorId=${config.executorId} profile=${config.profile || '(none)'}`);
+  const useLocalAgent = !config.explicitServerUrl;
+  log.info(
+    `[maesgate-bridge] executor identity executorId=${config.executorId} profile=${config.profile || '(none)'} `
+    + `mode=${useLocalAgent ? 'local-agent' : 'direct'}`,
+  );
 
   const lifetime = new AbortController();
   const managedSessions = new Map();
@@ -4234,7 +4463,8 @@ export async function apply(ctx, patch) {
   });
 
   runtime = createBridgeRuntime(adapter, {
-    serverUrl: config.serverUrl,
+    localAgent: useLocalAgent,
+    serverUrl: config.explicitServerUrl ?? undefined,
     tokenPath: config.tokenPath,
     reconnectBaseMs: config.reconnectBaseMs,
     reconnectMaxMs: config.reconnectMaxMs,
@@ -4248,6 +4478,7 @@ export async function apply(ctx, patch) {
     agentId: config.agentId,
     agentCli: config.agentCli,
     agentRunner: config.agentRunner,
+    env: config.env,
   });
 
   async function handleApprovalRequest(approvalRequest, next) {
@@ -4262,6 +4493,7 @@ export async function apply(ctx, patch) {
     const taskId = sessionId ? managedSessions.get(sessionId) : undefined;
     // Red line: never touch approvals of ordinary hand-driven sessions.
     if (!taskId || config.permissionPreset === 'danger-full-access') return passThrough();
+    if (!runtime) return passThrough();
 
     try {
       const result = await runtime.request('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/sandbox-approval`, {
@@ -4945,9 +5177,17 @@ function normalizeConfig(patch, ctx) {
     : DEFAULT_CONFIG.permissionPreset;
   const base = positiveInteger(merged.reconnectBaseMs, DEFAULT_CONFIG.reconnectBaseMs);
   const max = Math.max(base, positiveInteger(merged.reconnectMaxMs, DEFAULT_CONFIG.reconnectMaxMs));
+  const explicitServerUrlRaw = rawPatch.serverUrl !== undefined
+    ? rawPatch.serverUrl
+    : (readString(env?.MAESGATE_URL) ? env.MAESGATE_URL : undefined);
+  const explicitServerUrl = explicitServerUrlRaw !== undefined ? normalizeServerUrl(explicitServerUrlRaw) : null;
+  const hubAlias = readString(merged.hubAlias) ?? '';
   return {
     enabled: merged.enabled !== false,
-    serverUrl: normalizeServerUrl(merged.serverUrl),
+    serverUrl: explicitServerUrl,
+    explicitServerUrl,
+    explicitServerUrlRaw,
+    env,
     tokenPath: typeof merged.tokenPath === 'string' && merged.tokenPath.trim() ? merged.tokenPath.trim() : DEFAULT_TOKEN_PATH,
     executorId: identity.executorId,
     displayName: identity.displayName,
@@ -4958,8 +5198,9 @@ function normalizeConfig(patch, ctx) {
     heartbeatMs: positiveInteger(merged.heartbeatMs, DEFAULT_CONFIG.heartbeatMs),
     questionPollMs: positiveInteger(merged.questionPollMs, DEFAULT_CONFIG.questionPollMs),
     questionTimeoutMs: positiveInteger(merged.questionTimeoutMs, DEFAULT_CONFIG.questionTimeoutMs),
+    hubPollMs: positiveInteger(merged.hubPollMs, DEFAULT_CONFIG.hubPollMs),
     preClaim: merged.preClaim !== false,
-    hubAlias: readString(merged.hubAlias) ?? '',
+    hubAlias,
     agentId: readString(merged.agentId) ?? '',
     agentCli: merged.agentCli && typeof merged.agentCli === 'object' && !Array.isArray(merged.agentCli)
       ? merged.agentCli

@@ -17,7 +17,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_SERVER_URL } from '../../../packages/maesgate-executor-sdk/src/index.js';
+import { resolveLocalAgentConfig } from '../../../packages/maesgate-executor-sdk/src/index.js';
 import { createCodexAdapter, resolveTokenPath, startCodexBridge } from '../src/index.js';
 import { launchCodexApp } from '../src/app-launcher.js';
 
@@ -38,7 +38,7 @@ Subcommands:
 Options:
   --executor-id <id>         Registered executor ID (default: MAESGATE_EXECUTOR_ID or "codex")
   --display-name <name>      Human-readable display name (default: "Codex Client")
-  --server-url <url>         MaesGate HTTP origin (default: MAESGATE_URL or "${DEFAULT_SERVER_URL}")
+  --server-url <url>         Optional direct MaesGate Hub URL override (default: connect via local maesgate-agent)
   --token-path <path>        Node token credential path (default: ~/.maesgate-agent/credentials/bridge-codex.json)
   --codex-bin <path>         Codex CLI binary (default: "codex")
   --approval-policy <policy> Codex approvalPolicy for thread/start (default: "never")
@@ -117,6 +117,9 @@ function sleep(ms) {
 }
 
 function fetchRegisteredStatus(serverUrl, tokenPath, executorId) {
+  if (!serverUrl) {
+    return fetchLocalAgentClientStatus(executorId);
+  }
   return new Promise((resolve) => {
     let token = '';
     try {
@@ -167,12 +170,55 @@ function fetchRegisteredStatus(serverUrl, tokenPath, executorId) {
   });
 }
 
+function fetchLocalAgentClientStatus(executorId) {
+  const cfg = resolveLocalAgentConfig({ env: process.env });
+  if (!cfg || !cfg.url) return Promise.resolve('waiting_local_agent');
+  return new Promise((resolve) => {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(`${cfg.url}/api/v1/overview`);
+    } catch {
+      resolve(null);
+      return;
+    }
+    const mod = parsedUrl.protocol === 'https:' ? https : http;
+    const req = mod.request(
+      parsedUrl,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        timeout: 2000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+            const list = Array.isArray(body.online_clients) ? body.online_clients : [];
+            const found = list.find((c) => c && c.client_id === executorId);
+            resolve(found ? String(found.state || 'online') : 'unregistered');
+          } catch {
+            resolve(null);
+          }
+        });
+      },
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+}
+
 function parseArgs(argv) {
   const opts = {
     command: 'run',
     executorId: process.env.MAESGATE_EXECUTOR_ID || 'codex',
     displayName: 'Codex Client',
-    serverUrl: process.env.MAESGATE_URL || DEFAULT_SERVER_URL,
+    serverUrl: process.env.MAESGATE_URL || '',
     tokenPath: undefined,
     codexBin: 'codex',
     approvalPolicy: 'never',
@@ -251,10 +297,14 @@ function parseArgs(argv) {
 
   if (!opts.help) {
     const url = String(opts.serverUrl || '').trim();
-    if (!/^https?:\/\//i.test(url)) {
-      throw new Error(`--server-url must be an http(s) URL, got: ${url}`);
+    if (url !== '') {
+      if (!/^https?:\/\//i.test(url)) {
+        throw new Error(`--server-url must be an http(s) URL, got: ${url}`);
+      }
+      opts.serverUrl = url.replace(/\/+$/, '');
+    } else {
+      opts.serverUrl = '';
     }
-    opts.serverUrl = url.replace(/\/+$/, '');
     const validSandboxes = new Set(['read-only', 'workspace-write', 'danger-full-access']);
     if (!validSandboxes.has(opts.sandbox)) {
       throw new Error(`--sandbox must be one of read-only, workspace-write, danger-full-access, got: ${opts.sandbox}`);
@@ -291,12 +341,12 @@ async function handleUp(opts, resolvedTokenPath) {
     '--internal-daemon',
     '--executor-id', opts.executorId,
     '--display-name', opts.displayName,
-    '--server-url', opts.serverUrl,
     '--token-path', resolvedTokenPath,
     '--codex-bin', opts.codexBin,
     '--approval-policy', opts.approvalPolicy,
     '--sandbox', opts.sandbox,
   ];
+  if (opts.serverUrl) childArgs.push('--server-url', opts.serverUrl);
   if (opts.launchApp) childArgs.push('--launch-app');
   if (opts.appCmd) childArgs.push('--app-cmd', opts.appCmd);
   if (!opts.preflight) childArgs.push('--no-preflight');
@@ -342,7 +392,7 @@ async function handleUp(opts, resolvedTokenPath) {
       process.exit(1);
     }
     reg = await fetchRegisteredStatus(opts.serverUrl, resolvedTokenPath, opts.executorId);
-    if (reg === 'online') break;
+    if (reg === 'online' || reg === 'unbound' || reg === 'pending_approval') break;
   }
   process.stdout.write(`${JSON.stringify({
     ok: true,
@@ -521,6 +571,7 @@ async function main() {
 
   const bridge = startCodexBridge({
     adapter,
+    localAgent: !opts.serverUrl,
     executorId: opts.executorId,
     displayName: opts.displayName,
     serverUrl: opts.serverUrl,

@@ -34,6 +34,12 @@ elif [ -x "$HOME/.local/bin/maesgate" ]; then
   "$HOME/.local/bin/maesgate" down || true
 fi
 
+if command -v maesgate-agent >/dev/null 2>&1; then
+  maesgate-agent down || true
+elif [ -x "$HOME/.local/bin/maesgate-agent" ]; then
+  "$HOME/.local/bin/maesgate-agent" down || true
+fi
+
 if command -v codex-maesgate-bridge >/dev/null 2>&1; then
   codex-maesgate-bridge down || true
 elif [ -x "$HOME/.local/bin/codex-maesgate-bridge" ]; then

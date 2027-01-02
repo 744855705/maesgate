@@ -1836,3 +1836,94 @@ test('lease epoch: DSH bridge drops superseded wake instructions and detaches st
   assert.ok(await waitFor(() => host.state.prompts.length === 2, { timeout: 3000 }));
   assert.equal(host.state.prompts[1].content[0].text, '当前租约指令');
 });
+
+test('local maesgate-agent gateway: bridge connects only to local maesgate-agent once daemon.json appears and proxies Hub callbacks', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-local-agent-state-'));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  const secretPath = path.join(stateDir, 'local.secret');
+  const secretValue = 'local-agent-test-secret-xyz';
+
+  const registrations = [];
+  const proxiedPaths = [];
+  const live = new Set();
+  const localAgent = await createServer(async (req, res) => {
+    assert.equal(req.headers['x-maesgate-local-secret'], secretValue, 'every local gateway request must carry X-Maesgate-Local-Secret');
+    if (req.method === 'POST' && req.url === '/local/v1/clients/register') {
+      const body = await readBody(req);
+      registrations.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, client_id: body.client_id, hub_status: 'unbound' }));
+      return;
+    }
+    if (req.method === 'GET' && /^\/local\/v1\/clients\/[^/]+\/events/.test(req.url)) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.url.includes('/hub/')) {
+      const hubIdx = req.url.indexOf('/hub/');
+      const subPath = req.url.slice(hubIdx + 4);
+      proxiedPaths.push(`${req.method} ${subPath}`);
+      await readBody(req);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (subPath === '/api/v1/tasks') {
+        res.end(JSON.stringify({ ok: true, tasks: [] }));
+      } else {
+        res.end(JSON.stringify({ ok: true }));
+      }
+      return;
+    }
+    if (req.method === 'DELETE' && /^\/local\/v1\/clients\//.test(req.url)) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => {
+    for (const r of live) r.destroy();
+    return localAgent.close();
+  });
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, {
+    reconnectBaseMs: 15,
+    reconnectMaxMs: 30,
+    env: { MAESGATE_AGENT_STATE_DIR: stateDir },
+  });
+
+  // No daemon.json yet -> bridge must remain idle (never silently hit localhost Hub).
+  await delay(100);
+  assert.equal(registrations.length, 0);
+
+  // Start local maesgate-agent discovery files -> bridge registers with local agent and opens SSE.
+  fs.writeFileSync(secretPath, `${secretValue}\n`, { mode: 0o600 });
+  fs.writeFileSync(path.join(stateDir, 'daemon.json'), JSON.stringify({
+    pid: process.pid,
+    port: Number(new URL(localAgent.baseUrl).port),
+    url: localAgent.baseUrl,
+    secret_path: secretPath,
+  }), 'utf8');
+
+  assert.ok(await waitFor(() => registrations.length >= 1 && live.size >= 1, { timeout: 3000 }),
+    'DSH bridge must register to local maesgate-agent and open local SSE once daemon.json exists');
+  assert.equal(registrations[0].role, 'executor');
+  assert.equal(registrations[0].host, 'dsh');
+  assert.equal(registrations[0].kind, 'dsh');
+
+  // When maesgate-agent reports hub_connected, bridge hydrates managed sessions via the local Hub proxy.
+  for (const res of live) {
+    writeSseEvent(res, 'hub_connected', { hub_alias: 'demo', authorized: true });
+  }
+  assert.ok(await waitFor(() => proxiedPaths.includes('GET /api/v1/tasks'), { timeout: 3000 }),
+    'DSH bridge must proxy Hub API calls through /local/v1/clients/{id}/hub/...');
+});
+
+test('cordis.patch.yml never hardcodes serverUrl so DSH defaults to local maesgate-agent mode', () => {
+  const patchPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'cordis.patch.yml');
+  const content = fs.readFileSync(patchPath, 'utf8');
+  assert.equal(/^\s*serverUrl\s*:/m.test(content), false,
+    'cordis.patch.yml must not set serverUrl (DSH must connect to local maesgate-agent by default)');
+});

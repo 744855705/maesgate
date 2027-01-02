@@ -959,3 +959,73 @@ test('startCodexBridge: stale lease_epoch wake is dropped and stale managed sess
     'stale epoch wake must not start a Codex turn');
   assert.equal(mock.state.steerRequests.length, 0, 'stale epoch wake must not steer an active turn');
 });
+
+test('startCodexBridge: defaults to local maesgate-agent mode when no serverUrl is set', async (t) => {
+  const stateDir = createTempDir(t, 'codex-local-agent-');
+  const secretPath = path.join(stateDir, 'local.secret');
+  const secretValue = 'codex-local-secret-abc';
+  const registrations = [];
+  const live = new Set();
+  const sockets = new Set();
+
+  const localAgent = http.createServer(async (req, res) => {
+    assert.equal(req.headers['x-maesgate-local-secret'], secretValue);
+    if (req.method === 'POST' && req.url === '/local/v1/clients/register') {
+      registrations.push(await readBody(req));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, client_id: 'codex-local', hub_status: 'unbound' }));
+      return;
+    }
+    if (req.method === 'GET' && /^\/local\/v1\/clients\/[^/]+\/events/.test(req.url)) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      res.write(': connected\n\n');
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'DELETE') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  localAgent.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise((resolve) => localAgent.listen(0, '127.0.0.1', resolve));
+  const port = localAgent.address().port;
+  t.after(async () => {
+    for (const r of live) r.destroy();
+    for (const s of sockets) s.destroy();
+    await new Promise((resolve) => localAgent.close(resolve));
+  });
+
+  fs.writeFileSync(secretPath, `${secretValue}\n`, { mode: 0o600 });
+  fs.writeFileSync(path.join(stateDir, 'daemon.json'), JSON.stringify({
+    pid: process.pid,
+    port,
+    url: `http://127.0.0.1:${port}`,
+    secret_path: secretPath,
+  }), 'utf8');
+
+  const mock = createCodexMock();
+  const bridge = startCodexBridge({
+    executorId: 'codex-local',
+    transport: mock.transport,
+    reconnectBaseMs: 15,
+    reconnectMaxMs: 30,
+    heartbeatMs: 5000,
+    preClaim: false,
+    env: { ...process.env, MAESGATE_URL: '', MAESGATE_AGENT_STATE_DIR: stateDir },
+  });
+  t.after(async () => { await bridge.dispose(); });
+
+  assert.ok(await waitFor(() => registrations.length >= 1 && live.size >= 1, { timeout: 3000 }),
+    'Codex bridge must register to local maesgate-agent by default when no serverUrl is provided');
+  assert.equal(registrations[0].client_id, 'codex-local');
+  assert.equal(registrations[0].role, 'executor');
+  assert.equal(registrations[0].host, 'codex');
+});

@@ -93,9 +93,11 @@ func (s *Server) handleExecutorHeartbeat(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "executor": record})
 }
 
-// handleListExecutors 列出执行器，支持 ?online=true 过滤。
-// 同时融合 agent_nodes 中 role=executor 的鉴权状态（含 pending/revoked 未授权执行器），
-// 供看板卡片直接展示「未授权」并提供一键授权；?online=true 仅返回已授权且在线的执行器。
+// handleListExecutors 列出任务系统可用的执行器，支持 ?online=true 过滤。
+//
+// 安全硬边界：任务系统（架构师 / MCP / CLI / 派发器）只能看到已授权（authorized）的
+// 执行器；未授权（pending）或已吊销（revoked）的节点一律不可见，仅管理员在节点授权
+// 管理接口（/api/v1/auth/nodes）或显式带 ?include_unauthorized=true（仅管理员）可见。
 func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 	onlineOnly := false
 	if raw := strings.TrimSpace(r.URL.Query().Get("online")); raw != "" {
@@ -105,6 +107,19 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		onlineOnly = parsed
+	}
+	includeUnauthorized := false
+	if raw := strings.TrimSpace(r.URL.Query().Get("include_unauthorized")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "include_unauthorized must be true or false")
+			return
+		}
+		if parsed {
+			if p, ok := principalOf(r); ok && p.admin {
+				includeUnauthorized = true
+			}
+		}
 	}
 	records, err := s.executors.List(r.Context(), onlineOnly)
 	if err != nil {
@@ -136,9 +151,11 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 				}
 				seenNode[n.NodeID] = true
 			} else {
-				// 2.0 严格鉴权：未在 agent_nodes 中通过授权的执行器记录绝不得默认视为已授权。
 				rec.AuthStatus = "pending"
 				rec.Status = model.ExecutorStatusOffline
+			}
+			if rec.AuthStatus != "authorized" && !includeUnauthorized {
+				continue
 			}
 			if onlineOnly && rec.AuthStatus != "authorized" {
 				continue
@@ -148,6 +165,9 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 		if !onlineOnly {
 			for _, n := range nodes {
 				if seenNode[n.NodeID] {
+					continue
+				}
+				if n.Status != "authorized" && !includeUnauthorized {
 					continue
 				}
 				execID := strings.TrimSpace(n.AgentID)
@@ -181,12 +201,12 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 		}
 		records = filtered
 	} else {
-		// agent_nodes 中尚无任何已授权执行器节点：历史残留的 executors 记录一律标为未授权且离线。
+		// agent_nodes 中尚无任何已授权执行器节点：未授权历史记录一律对任务系统隐藏。
 		filtered := make([]model.ExecutorRecord, 0, len(records))
 		for _, rec := range records {
 			rec.AuthStatus = "pending"
 			rec.Status = model.ExecutorStatusOffline
-			if onlineOnly {
+			if !includeUnauthorized || onlineOnly {
 				continue
 			}
 			filtered = append(filtered, rec)

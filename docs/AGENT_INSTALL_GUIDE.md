@@ -9,15 +9,17 @@
 
 从发布目录（或 GitHub Release）按当前机器操作系统/架构（`linux-amd64` / `darwin-arm64` / `windows-amd64` 等）下载所需压缩包并先校验 `SHA256SUMS.txt`：
 
-| 压缩包 | 安装机器 | 包含内容 |
+| 压缩包 | 支持角色 | 包含内容 |
 |---|---|---|
 | `maesgate-server-<ver>-<os>-<arch>.*` | 中心服务端主机（仅需装一台） | `maesgate` 服务端二进制、`manifest.json`、`INSTALL_FOR_AGENT.md` |
-| `maesgate-plugin-antigravity-<ver>-<os>-<arch>.*` | Antigravity 架构师机器 | `maesgate-agent`、Antigravity 插件（`plugins/antigravity`）、MCP 配置清单 |
-| `maesgate-plugin-dsh-<ver>-<os>-<arch>.*` | DeepSeek Harness 执行器机器 | `maesgate-agent`、DSH 桥接插件与 Skill、profile 软链自动注册 |
-| `maesgate-plugin-codex-<ver>-<os>-<arch>.*` | Codex 执行器机器 | `maesgate-agent`、Codex 桥接插件、内置 `maesgate-executor-sdk` 与 Skill |
-| `maesgate-plugin-claude-code-<ver>-<os>-<arch>.*` | Claude Code 架构师机器 | `maesgate-agent`、Claude Code Skill 与 MCP 配置清单 |
+| `maesgate-plugin-antigravity-<ver>-<os>-<arch>.*` | 架构师（`--role architect`） | `maesgate-agent`、Antigravity 插件（`plugins/antigravity`）、MCP 配置清单 |
+| `maesgate-plugin-claude-code-<ver>-<os>-<arch>.*` | 架构师（`--role architect`） | `maesgate-agent`、Claude Code 架构师 Skill 与 MCP 配置清单 |
+| `maesgate-plugin-dsh-<ver>-<os>-<arch>.*` | 执行器（`--role executor`）或架构师（`--role architect`） | `maesgate-agent`、DSH 桥接插件与执行器 Skill、架构师 Skill、profile 软链自动注册 |
+| `maesgate-plugin-codex-<ver>-<os>-<arch>.*` | 执行器（`--role executor`）或架构师（`--role architect`） | `maesgate-agent`、Codex 桥接插件、内置 `maesgate-executor-sdk`、执行器与架构师 Skill |
+| `maesgate-plugin-opencode-<ver>-<os>-<arch>.*` | 执行器（`--role executor`）或架构师（`--role architect`） | `maesgate-agent`、OpenCode 桥接插件（对接 OpenCode v2 HTTP/SSE）、内置 `maesgate-executor-sdk`、执行器与架构师 Skill |
 
-> 说明：若同一台机器同时运行多个宿主（例如同时装 Antigravity 架构师 + DSH/Codex 执行器），`maesgate-agent` 为系统级单份安装（`~/.local/bin/maesgate-agent`），重复安装不同宿主插件包会自动检测版本并幂等更新，各宿主凭据按 `agent_id` 独立隔离（`0600` 权限），互不干扰。
+> 角色边界说明：**架构师（Architect）支持全部 5 种宿主**（Antigravity、Claude Code、Codex、DeepSeek Harness、OpenCode）；**执行器（Executor）支持 DeepSeek Harness (DSH)、Codex 与 OpenCode**（自带自动拉起/插话桥接插件）。
+> 若同一台机器同时运行多个宿主，`maesgate-agent` 为系统级单份安装（`~/.local/bin/maesgate-agent`），重复安装不同宿主插件包会自动检测版本并幂等更新，各宿主凭据按 `agent_id` 独立隔离（`0600` 权限），互不干扰。
 
 ---
 
@@ -122,25 +124,44 @@ cd /tmp/maesgate-claude
 - 部署 Skill 至 `~/.claude/skills/maesgate`；
 - 安全合并 `~/.claude.json` 中的 `maesgate` MCP 服务器条目并注册 `claude-code` 架构师身份。
 
+### 3.5 OpenCode（执行器 / 架构师）
+
+```bash
+mkdir -p /tmp/maesgate-opencode && tar -xzf maesgate-plugin-opencode-*.tar.gz -C /tmp/maesgate-opencode --strip-components=1
+cd /tmp/maesgate-opencode
+# 作为执行器安装（自动部署 opencode-maesgate-bridge 与执行器 SDK）：
+./maesgate-agent install --plugin . --role executor
+# 或作为架构师安装（与执行器完全隔离共存）：
+./maesgate-agent install --plugin . --role architect
+```
+
+安装器自动完成：
+- 安装/更新 `~/.local/bin/maesgate-agent`；
+- 执行器角色部署 Skill 至 `~/.config/opencode/skills/maesgate-executor`、桥接至 `~/.opencode/maesgate/opencode-maesgate-bridge`、SDK 至 `~/.opencode/packages/maesgate-executor-sdk`，并建立 `~/.local/bin/opencode-maesgate-bridge` 可执行软链；
+- 架构师角色部署 Skill 至 `~/.config/opencode/skills/maesgate-architect`；
+- 安全合并 `~/.config/opencode/opencode.json` 中的 `mcp.maesgate` / `mcp.maesgate-architect`（不覆盖已有 MCP 项）；
+- 执行器启动命令：`opencode-maesgate-bridge up`（默认自动连向本机 `maesgate-agent`）。
+
 ---
 
-## 四、节点接入与管理员授权（一次性）
+## 四、启动本机网关、绑定 Hub 与管理员授权（一次性）
 
-1. **绑定中心服务端地址**：
-   - 先查看本机已注册身份，记录对应宿主的 `<agent-id>`：
-     ```bash
-     maesgate-agent agents
-     ```
-   - 架构师或执行器节点登记中心 Hub 并建立连接：
-     ```bash
-     maesgate-agent hub add http://<中心机IP>:7420 --name local
-     maesgate-agent connect --agent <agent-id> --hub local
-     ```
-   - 执行器桥接插件（DSH / Codex）启动后也会自动向 `POST /api/v1/nodes/hello` 报到，并在控制台显示为 **`🔒 未授权`**。
-2. **管理员一键授权**：
+> 统一链路：**本机客户端（DSH / Codex / Antigravity / Claude Code）只连本机 `maesgate-agent`** → **`maesgate-agent` 绑定并连接 MaesGate Hub** → **Hub 管理员一键授权** → **任务系统可见并可调度**。未绑定 Hub 时绝不会默认连向本机或任何远端 Hub。
+
+1. **启动本机 `maesgate-agent` 网关并打开本机设置页**：
+   ```bash
+   maesgate-agent up
+   maesgate-agent ui
+   ```
+   - `maesgate-agent up` 在后台常驻运行本机网关（默认 `127.0.0.1:7421`），所有本机运行中的客户端会自动注册到本机 `maesgate-agent`；
+   - 打开 `maesgate-agent ui` 后，**「在线客户端」** 页签会立刻列出本机已连上的客户端（如 DSH Web、DSH Desktop、Codex、Antigravity）；未绑定 Hub 时显示为 **「已连本机 · 未绑定 Hub」**。
+2. **在 `maesgate-agent` 中绑定 Hub**：
+   - 在本机设置页顶部 **「Hub 绑定」** 卡片输入中心机地址（如 `http://<中心机IP>:7420`）与别名完成绑定（也可命令行执行 `maesgate-agent hub add http://<中心机IP>:7420 --name local`）；
+   - 绑定后，`maesgate-agent` 会自动将所有已连本机的客户端向该 Hub 报到，并在设置页显示为 **「已连本机 · 待 Hub 授权」**。
+3. **在 MaesGate 控制台一键授权**：
    - 管理员登录 `http://<中心机IP>:7420`（用户名 `admin`）；
-   - 在顶部 **「节点与授权」** 页签（或看板执行器卡片的 **「未授权」** 标签）找到对应节点，点击 **「一键授权」**；
-   - 节点实时收到专属 `Node Token`（`mgn_...`）并以 `0600` 权限持久化至 `~/.maesgate-agent/credentials/`，自动变为在线状态。此后每次使用直接生效，无需重复授权。
+   - 在 **「节点与授权」** 中找到待授权客户端，点击 **「一键授权」**（未授权的客户端对任务系统完全不可见）；
+   - 授权完成后，`maesgate-agent` 自动接收并保存专属 `Node Token`（`0600` 权限于 `~/.maesgate-agent/credentials/`），将客户端升级为 **「已授权在线」** 并接入任务系统。此后每次启动自动生效，无需重复授权。
 
 ---
 
@@ -151,9 +172,9 @@ cd /tmp/maesgate-claude
 maesgate status
 # 期望：ok: true, running: true, addr: "0.0.0.0:7420"
 
-# 2. 校验节点端命令与已注册身份
+# 2. 校验本机节点网关与版本
 maesgate-agent --version
-maesgate-agent agents
+maesgate-agent status
 
 # 3. 若安装了 Codex 执行器，验证桥接零手工补链即可运行
 ~/.local/bin/codex-maesgate-bridge --help

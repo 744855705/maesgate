@@ -5,11 +5,12 @@ usage() {
   cat <<'EOF'
 用法: scripts/build-release.sh [--targets <csv>] [--out-dir <目录>] [--version <版本>]
 
-按端（maesgate-server）与按宿主（antigravity / dsh / codex / claude-code）构建独立发布压缩包：
+按端（maesgate-server）与按宿主（antigravity / dsh / codex / opencode / claude-code）构建独立发布压缩包：
   maesgate-server-<ver>-<os>-<arch>.(tar.gz|zip)
   maesgate-plugin-antigravity-<ver>-<os>-<arch>.(tar.gz|zip)
   maesgate-plugin-dsh-<ver>-<os>-<arch>.(tar.gz|zip)
   maesgate-plugin-codex-<ver>-<os>-<arch>.(tar.gz|zip)
+  maesgate-plugin-opencode-<ver>-<os>-<arch>.(tar.gz|zip)
   maesgate-plugin-claude-code-<ver>-<os>-<arch>.(tar.gz|zip)
 
 每个压缩包内含对应二进制、manifest.json、INSTALL_FOR_AGENT.md 与宿主插件文件；
@@ -122,7 +123,7 @@ if [ -z "${GOSUMDB:-}" ]; then
 fi
 LDFLAGS="-X github.com/744855705/maesgate/core/internal/daemon.Version=${VERSION} -X github.com/744855705/maesgate/core/internal/daemon.Commit=${BUILD_COMMIT}"
 
-for required in plugins/antigravity plugins/dsh-maesgate-bridge dsh-kit/skills/maesgate plugins/codex-maesgate-bridge executor-kit/skills/maesgate architect-kit/core; do
+for required in plugins/antigravity plugins/dsh-maesgate-bridge dsh-kit/skills/maesgate plugins/codex-maesgate-bridge plugins/opencode-maesgate-bridge executor-kit/skills/maesgate architect-kit/core; do
   if [ ! -d "$REPO_ROOT/$required" ]; then
     echo "错误：缺少打包源目录 $REPO_ROOT/$required" >&2
     exit 1
@@ -356,18 +357,23 @@ for raw_target in "${TARGET_LIST[@]}"; do
   make_archive "$stage" "$pkg"
 
   # 2) 按宿主独立插件包（含 files 真实宿主目标路径与 mcp_config）
+  # 架构师支持全部 5 种宿主（antigravity / claude-code / dsh / codex / opencode）；执行器支持 dsh / codex / opencode。
   stage_plugin "antigravity" "architect" \
     '[{"source":"plugins/antigravity","target":"~/.gemini/config/plugins/maesgate"}]' \
     '{"config_path":"~/.gemini/settings.json","format":"json","server_name":"maesgate","entry":{"command":"maesgate-agent"}}' \
     "plugins/antigravity"
   stage_plugin "dsh" "executor" \
-    '[{"source":"dsh-kit/skills/maesgate","target":"~/.dsh/skills/maesgate"},{"source":"plugins/dsh-maesgate-bridge","target":"dsh-maesgate-bridge"}]' \
+    '[{"source":"dsh-kit/skills/maesgate","target":"~/.dsh/skills/maesgate","role":"executor"},{"source":"plugins/dsh-maesgate-bridge","target":"dsh-maesgate-bridge","role":"executor"},{"source":"architect-kit/core","target":"~/.dsh/skills/maesgate-architect","role":"architect"}]' \
     '{"config_path":"~/.dsh/maesgate/mcp.json","format":"json","server_name":"maesgate","entry":{"command":"maesgate-agent"}}' \
-    "plugins/dsh-maesgate-bridge" "dsh-kit/skills/maesgate"
+    "plugins/dsh-maesgate-bridge" "dsh-kit/skills/maesgate" "architect-kit/core"
   stage_plugin "codex" "executor" \
-    '[{"source":"executor-kit/skills/maesgate","target":"~/.codex/skills/maesgate-executor"},{"source":"plugins/codex-maesgate-bridge","target":"codex-maesgate-bridge"},{"source":"packages/maesgate-executor-sdk","target":"~/.codex/packages/maesgate-executor-sdk"}]' \
+    '[{"source":"executor-kit/skills/maesgate","target":"~/.codex/skills/maesgate-executor","role":"executor"},{"source":"plugins/codex-maesgate-bridge","target":"codex-maesgate-bridge","role":"executor"},{"source":"packages/maesgate-executor-sdk","target":"~/.codex/packages/maesgate-executor-sdk","role":"executor"},{"source":"architect-kit/core","target":"~/.codex/skills/maesgate-architect","role":"architect"}]' \
     '{"config_path":"~/.codex/config.toml","format":"toml","server_name":"maesgate","entry":{"command":"maesgate-agent"}}' \
-    "plugins/codex-maesgate-bridge" "executor-kit/skills/maesgate" "packages/maesgate-executor-sdk"
+    "plugins/codex-maesgate-bridge" "executor-kit/skills/maesgate" "packages/maesgate-executor-sdk" "architect-kit/core"
+  stage_plugin "opencode" "executor" \
+    '[{"source":"executor-kit/skills/maesgate","target":"~/.config/opencode/skills/maesgate-executor","role":"executor"},{"source":"plugins/opencode-maesgate-bridge","target":"opencode-maesgate-bridge","role":"executor"},{"source":"packages/maesgate-executor-sdk","target":"~/.opencode/packages/maesgate-executor-sdk","role":"executor"},{"source":"architect-kit/core","target":"~/.config/opencode/skills/maesgate-architect","role":"architect"}]' \
+    '{"config_path":"~/.config/opencode/opencode.json","format":"opencode-json","server_name":"maesgate","entry":{"command":"maesgate-agent"}}' \
+    "plugins/opencode-maesgate-bridge" "executor-kit/skills/maesgate" "packages/maesgate-executor-sdk" "architect-kit/core"
   stage_plugin "claude-code" "architect" \
     '[{"source":"architect-kit/core","target":"~/.claude/skills/maesgate"}]' \
     '{"config_path":"~/.claude.json","format":"json","server_name":"maesgate","entry":{"command":"maesgate-agent"}}' \

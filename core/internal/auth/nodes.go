@@ -15,6 +15,31 @@ func validRole(role string) bool {
 	return role == "architect" || role == "executor"
 }
 
+func sanitizeRoleSlug(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	prevDash := false
+	for _, ch := range raw {
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
+			b.WriteRune(ch)
+			prevDash = false
+		case ch == '-' || ch == '_' || ch == '.':
+			if b.Len() > 0 && !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+		if b.Len() >= 24 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
 // RegisterNodeHello registers or refreshes an incoming agent node and returns a
 // short-lived pending token for channel-A authorization push streams.
 func (s *Service) RegisterNodeHello(ctx context.Context, node db.AgentNode) (db.AgentNode, string, error) {
@@ -22,11 +47,53 @@ func (s *Service) RegisterNodeHello(ctx context.Context, node db.AgentNode) (db.
 		return db.AgentNode{}, "", ErrInvalidRole
 	}
 	if strings.TrimSpace(node.NodeID) == "" {
-		id, err := randomHex(8)
-		if err != nil {
-			return db.AgentNode{}, "", err
+		resolvedID := ""
+		agentID := strings.TrimSpace(node.AgentID)
+		hostApp := strings.ToLower(strings.TrimSpace(node.HostApp))
+		hostName := strings.ToLower(strings.TrimSpace(node.Hostname))
+		rolePrefix := strings.ToLower(strings.TrimSpace(node.Role))
+		if rolePrefix == "" {
+			rolePrefix = "node"
 		}
-		node.NodeID = "node_" + id
+		if agentID != "" {
+			// Reuse an existing non-revoked node for the same (role, host_app, agent_id, hostname)
+			// so clients omitting node_id never spawn duplicate rows on refresh or reconnect.
+			if existingList, listErr := s.store.ListAgentNodes(ctx, db.NodeFilter{Role: node.Role}); listErr == nil {
+				for _, cand := range existingList {
+					if cand.Status == "revoked" {
+						continue
+					}
+					if strings.TrimSpace(cand.AgentID) == agentID &&
+						strings.EqualFold(strings.TrimSpace(cand.HostApp), hostApp) &&
+						strings.EqualFold(strings.TrimSpace(cand.Hostname), hostName) {
+						resolvedID = cand.NodeID
+						break
+					}
+				}
+			}
+			if resolvedID == "" {
+				fp := shortFingerprint(hostName + "\x00" + rolePrefix + "\x00" + hostApp + "\x00" + agentID)
+				label := hostApp
+				if rolePrefix == "executor" {
+					label = agentID
+				} else if label == "" {
+					label = agentID
+				}
+				slug := sanitizeRoleSlug(label)
+				if slug != "" {
+					resolvedID = rolePrefix + "_" + slug + "_" + fp[:8]
+				} else {
+					resolvedID = rolePrefix + "_" + fp[:12]
+				}
+			}
+		} else {
+			id, err := randomHex(6)
+			if err != nil {
+				return db.AgentNode{}, "", err
+			}
+			resolvedID = rolePrefix + "_" + id
+		}
+		node.NodeID = resolvedID
 	}
 	now := s.now().Format(time.RFC3339Nano)
 	node.Online = true

@@ -582,11 +582,71 @@ export function createBridgeRuntime(adapter, config = {}) {
     });
   }
 
+  function resolveLocalTarget() {
+    if (runtimeConfig.localAgentUrl && runtimeConfig.localAgentSecret) {
+      return { url: runtimeConfig.localAgentUrl, secret: runtimeConfig.localAgentSecret };
+    }
+    return resolveLocalAgentConfig({ env: runtimeConfig.env });
+  }
+
+  async function localRequest(method, localPath, payload, options = {}) {
+    const target = resolveLocalTarget();
+    if (!target) return { ok: false, status: 0, body: null };
+
+    const optionSignal = options?.signal;
+    if (optionSignal?.aborted || lifetime.signal.aborted) {
+      return { ok: false, status: 0, body: null, aborted: true };
+    }
+
+    const controller = new AbortController();
+    const rawTimeout = options?.timeoutMs;
+    const timeoutMs = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.max(1, Math.floor(rawTimeout))
+      : REQUEST_TIMEOUT_MS;
+    const timer = setTimeout(() => controller.abort(new Error('request timeout')), timeoutMs);
+    const onLifetimeAbort = () => controller.abort(new Error('bridge disposed'));
+    const onOptionAbort = () => controller.abort(new Error('request aborted'));
+    lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true });
+    if (optionSignal) optionSignal.addEventListener('abort', onOptionAbort, { once: true });
+    try {
+      const response = await fetch(`${target.url}${localPath}`, {
+        method,
+        headers: {
+          'x-maesgate-local-secret': target.secret,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      let body = null;
+      try {
+        body = await response.json();
+      } catch {
+        body = null;
+      }
+      return { ok: response.ok, status: response.status, body };
+    } catch (err) {
+      if (!stopped && !lifetime.signal.aborted && !optionSignal?.aborted) {
+        log.debug(`[maesgate-bridge] local ${method} ${localPath} failed (${describeError(err)})`);
+      }
+      return { ok: false, status: 0, body: null };
+    } finally {
+      clearTimeout(timer);
+      lifetime.signal.removeEventListener('abort', onLifetimeAbort);
+      if (optionSignal) optionSignal.removeEventListener('abort', onOptionAbort);
+    }
+  }
+
   /**
-   * Authenticated JSON call against the MaesGate daemon.
+   * Authenticated JSON call against the MaesGate daemon (or proxied through local maesgate-agent).
    * Never throws: transport failures degrade to { ok: false } so callers stay alive.
    */
   async function request(method, pathname, payload, options = {}) {
+    if (runtimeConfig.localAgent) {
+      const cleanPath = pathname.startsWith('/') ? pathname : `/${pathname}`;
+      return localRequest(method, `/local/v1/clients/${encodeURIComponent(adapter.id)}/hub${cleanPath}`, payload, options);
+    }
     const token = readToken();
     if (!token) return { ok: false, status: 0, body: null };
 
@@ -708,6 +768,9 @@ export function createBridgeRuntime(adapter, config = {}) {
         if (state?.runtimeStatus === 'running' && managedSessions.has(sessionId)) {
           void reportState(sessionId);
         }
+      }
+      if (runtimeConfig.localAgent) {
+        void localRequest('POST', `/local/v1/clients/${encodeURIComponent(adapter.id)}/heartbeat`, {});
       }
       if (typeof adapter.listModels === 'function') {
         void refreshRegistration({ onlyIfChanged: true });
@@ -1009,7 +1072,24 @@ export function createBridgeRuntime(adapter, config = {}) {
     if (gitIdentity) {
       regPayload.git_identity = gitIdentity;
     }
-    const result = await request('POST', '/api/v1/executors/register', regPayload);
+    let result;
+    if (runtimeConfig.localAgent) {
+      result = await localRequest('POST', '/local/v1/clients/register', {
+        client_id: adapter.id,
+        executor_id: adapter.id,
+        display_name: adapter.displayName,
+        host: adapter.kind,
+        kind: adapter.kind,
+        role: 'executor',
+        profile,
+        capabilities,
+        models,
+        git_identity: gitIdentity ?? undefined,
+        pid: process.pid,
+      });
+    } else {
+      result = await request('POST', '/api/v1/executors/register', regPayload);
+    }
     if (result.status === 404) return true;
     if (result.ok) {
       if (models.length > 0) {
@@ -1502,6 +1582,10 @@ export function createBridgeRuntime(adapter, config = {}) {
       else if (field === 'data') dataLines.push(value);
     }
     if (dataLines.length === 0) return;
+    if (eventName === 'hub_connected') {
+      void hydrateManagedSessions();
+      return;
+    }
     const isHelperFrame = eventName === 'helper_request' || eventName === 'helper_cancel';
     if (!isHelperFrame && eventName !== 'launch_session' && eventName !== 'wake_session' && eventName !== 'cancel_session' && eventName !== 'archive_session') return;
     let payload;
@@ -1570,6 +1654,9 @@ export function createBridgeRuntime(adapter, config = {}) {
   }
 
   async function subscribeOnce() {
+    if (runtimeConfig.localAgent) {
+      return subscribeOnceLocalAgent();
+    }
     let token = readToken();
     if (!token) {
       const authorized = await waitForNodeAuthorization();
@@ -1635,13 +1722,58 @@ export function createBridgeRuntime(adapter, config = {}) {
     }
   }
 
+  async function subscribeOnceLocalAgent() {
+    const target = resolveLocalTarget();
+    if (!target) {
+      return false;
+    }
+    const registered = await registerExecutor();
+    if (!registered || stopped || lifetime.signal.aborted) return false;
+
+    const controller = new AbortController();
+    const onLifetimeAbort = () => controller.abort(new Error('bridge disposed'));
+    lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true });
+    let established = false;
+    try {
+      const response = await fetch(`${target.url}/local/v1/clients/${encodeURIComponent(adapter.id)}/events`, {
+        method: 'GET',
+        headers: {
+          'x-maesgate-local-secret': target.secret,
+          accept: 'text/event-stream',
+          'cache-control': 'no-cache',
+        },
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        log.debug(`[maesgate-bridge] local agent stream rejected with status ${response.status}`);
+        return false;
+      }
+      established = true;
+      log.info(`[maesgate-bridge] registered with local maesgate-agent (${target.url})`);
+      await consumeStream(response.body);
+      return established;
+    } catch (err) {
+      if (!stopped && !lifetime.signal.aborted && !controller.signal.aborted) {
+        log.debug(`[maesgate-bridge] local agent stream error (${describeError(err)})`);
+      }
+      return established;
+    } finally {
+      lastRegisteredModelsKey = null;
+      lifetime.signal.removeEventListener('abort', onLifetimeAbort);
+      if (!controller.signal.aborted) controller.abort(new Error('stream closed'));
+    }
+  }
+
   async function runSubscription() {
     let attempt = 0;
     while (!stopped && !lifetime.signal.aborted) {
       const connected = await subscribeOnce();
       if (stopped || lifetime.signal.aborted) return;
+      const capMs = runtimeConfig.localAgent
+        ? Math.min(runtimeConfig.reconnectMaxMs, 2000)
+        : runtimeConfig.reconnectMaxMs;
       const delay = Math.min(
-        runtimeConfig.reconnectMaxMs,
+        capMs,
         runtimeConfig.reconnectBaseMs * 2 ** Math.min(attempt, MAX_BACKOFF_EXPONENT),
       );
       attempt = connected ? 0 : attempt + 1;
@@ -1696,6 +1828,23 @@ export function createBridgeRuntime(adapter, config = {}) {
     stateQueues.clear();
     lifetime.abort(new Error('bridge disposed'));
     disposePromise = (async () => {
+      if (runtimeConfig.localAgent) {
+        const target = resolveLocalTarget();
+        if (target) {
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 1000);
+            await fetch(`${target.url}/local/v1/clients/${encodeURIComponent(adapter.id)}`, {
+              method: 'DELETE',
+              headers: { 'x-maesgate-local-secret': target.secret },
+              signal: ctrl.signal,
+            });
+            clearTimeout(timer);
+          } catch {
+            // Best-effort unregister on shutdown.
+          }
+        }
+      }
       try {
         if (subscriptionTask) await subscriptionTask;
       } catch (err) {
@@ -1745,11 +1894,82 @@ export function resolveTokenPath(rawPath, env = process.env) {
   return path.resolve(raw);
 }
 
+/**
+ * Resolve the running local maesgate-agent daemon URL and 0600 local secret
+ * from ~/.maesgate-agent/daemon.json + local.secret (honoring MAESGATE_AGENT_STATE_DIR).
+ * Returns null when local maesgate-agent is not running.
+ */
+export function resolveLocalAgentConfig(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const stateDir = readString(env?.MAESGATE_AGENT_STATE_DIR) || path.join(os.homedir(), '.maesgate-agent');
+  const daemonPath = path.join(stateDir, 'daemon.json');
+  let raw;
+  try {
+    raw = fs.readFileSync(daemonPath, 'utf8');
+  } catch {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const url = normalizeServerUrl(parsed?.url);
+  if (!url) return null;
+  const secretPath = readString(parsed?.secret_path) || path.join(stateDir, 'local.secret');
+  let secret;
+  try {
+    secret = readString(fs.readFileSync(secretPath, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!secret) return null;
+  return { url, secret };
+}
+
+/**
+ * Resolve the bound MaesGate Hub URL from ~/.maesgate-agent/hubs.json (honoring
+ * MAESGATE_AGENT_STATE_DIR and optional hubAlias). Returns null when no Hub is
+ * bound so bridges never silently connect to localhost.
+ */
+export function resolveBoundHubUrl(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const requestedAlias = readString(opts.hubAlias);
+  const stateDir = readString(env?.MAESGATE_AGENT_STATE_DIR) || path.join(os.homedir(), '.maesgate-agent');
+  const hubsPath = path.join(stateDir, 'hubs.json');
+  let raw;
+  try {
+    raw = fs.readFileSync(hubsPath, 'utf8');
+  } catch {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const hubs = Array.isArray(parsed?.hubs) ? parsed.hubs : [];
+  if (hubs.length === 0) return null;
+  const targetAlias = requestedAlias || readString(parsed?.default_hub);
+  const matched = (targetAlias && hubs.find((item) => item && readString(item.alias) === targetAlias)) || hubs[0];
+  return normalizeServerUrl(matched?.url);
+}
+
 function normalizeRuntimeConfig(config, adapter) {
   const raw = readConfigObject(config);
   const env = raw.env && typeof raw.env === 'object' ? raw.env : process.env;
-  const serverUrl = normalizeServerUrl(raw.serverUrl ?? DEFAULT_SERVER_URL);
-  if (!serverUrl) throw new TypeError('maesgate-executor-sdk: invalid serverUrl');
+  const localAgentUrl = normalizeServerUrl(raw.localAgentUrl);
+  const localAgentSecret = readString(raw.localAgentSecret);
+  const localAgent = raw.localAgent === true || Boolean(localAgentUrl);
+  const explicitUrl = readString(raw.serverUrl) ?? readString(env?.MAESGATE_URL);
+  const serverUrl = localAgent
+    ? (localAgentUrl ?? '')
+    : normalizeServerUrl(explicitUrl ?? resolveBoundHubUrl({ hubAlias: raw.hubAlias, env }));
+  if (!localAgent && !serverUrl) throw new TypeError('maesgate-executor-sdk: no Hub bound (start maesgate-agent or pass serverUrl)');
   const reconnectBaseMs = positiveInteger(raw.reconnectBaseMs, DEFAULT_RECONNECT_BASE_MS);
   const reconnectMaxMs = Math.max(reconnectBaseMs, positiveInteger(raw.reconnectMaxMs, DEFAULT_RECONNECT_MAX_MS));
   const adapterId = readString(adapter?.id) ?? 'executor';
@@ -1759,6 +1979,10 @@ function normalizeRuntimeConfig(config, adapter) {
     ? null
     : validateHelperExecutor(rawHelperExecutor);
   return {
+    localAgent,
+    localAgentUrl,
+    localAgentSecret,
+    env,
     serverUrl,
     tokenPath: resolveTokenPath(tokenPath, env),
     reconnectBaseMs,

@@ -48,8 +48,11 @@ const usage = `maesgate-agent — MaesGate 节点客户端（每台架构师/执
   uninstall [--host <host>]
   version
 
-本机设置页与连接:
-  ui [--port <port>] [--no-open]
+本机常驻网关与设置页:
+  up [--port <port>]
+  down
+  status
+  ui [--port <port>] [--no-open] [--foreground]
   connect --agent <agent-id> [--hub <alias>]
 
 宿主 MCP 与任务客户端:
@@ -157,6 +160,14 @@ func runWithEnv(ctx context.Context, e *env, args []string) int {
 		err = cmdInstall(ctx, e, args[1:])
 	case "uninstall":
 		err = cmdUninstall(ctx, e, args[1:])
+	case "up":
+		err = cmdUp(ctx, e, args[1:])
+	case "down":
+		err = cmdDown(ctx, e, args[1:])
+	case "status":
+		err = cmdStatus(ctx, e, args[1:])
+	case "daemon":
+		err = cmdDaemon(ctx, e, args[1:])
 	case "ui":
 		err = cmdUI(ctx, e, args[1:])
 	case "connect":

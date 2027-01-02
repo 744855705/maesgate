@@ -1,7 +1,7 @@
 {
   "name": "maesgate",
-  "version": "2.0.1",
-  "description": "Single-entry /maesgate Architect orchestrator for MaesGate v2.0.0: pure HTTP API + Managed Git + maesgate-agent, dual-gate plan & delivery verification, and graded intervention.",
+  "version": "3.0.0",
+  "description": "Single-entry /maesgate Architect orchestrator for MaesGate v3.0.0: pure multi-node HTTP API + Managed Git + maesgate-agent, 4-layer Group/Stage/Wave/Task orchestration, and dual-gate verification.",
   "author": "744855705",
   "license": "MIT",
   "repository": "https://github.com/744855705/maesgate",

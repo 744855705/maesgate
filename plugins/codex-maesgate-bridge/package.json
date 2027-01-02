@@ -1,6 +1,6 @@
 {
   "name": "codex-maesgate-bridge",
-  "version": "2.0.1",
+  "version": "3.0.0",
   "description": "Zero-dependency MaesGate ExecutorAdapter for Codex app-server proxy/daemon.",
   "type": "module",
   "main": "src/index.js",

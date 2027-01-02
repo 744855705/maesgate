@@ -71,8 +71,8 @@ func TestExpandHomeAndHomeDir(t *testing.T) {
 
 // TestVersionDrifted 覆盖版本漂移判定：空版本与同版本不漂移，不同版本漂移。
 func TestVersionDrifted(t *testing.T) {
-	if Version != "2.0.1" {
-		t.Fatalf("binary Version = %q, want 2.0.1", Version)
+	if Version != "3.0.0" {
+		t.Fatalf("binary Version = %q, want 3.0.0", Version)
 	}
 	if Commit == "" {
 		t.Fatal("Commit must have a default value")

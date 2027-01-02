@@ -435,6 +435,8 @@ func (s *Store) RemoveHub(nameOrID string) error {
 }
 
 // normalizeHubURL canonicalizes a Hub base URL and rejects embedded secrets.
+// Bare host[:port][/path] inputs without a scheme (e.g. "192.168.12.187:7420")
+// automatically default to "http://".
 func normalizeHubURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -442,6 +444,15 @@ func normalizeHubURL(raw string) (string, error) {
 	}
 	if strings.HasPrefix(trimmed, "-") {
 		return "", fmt.Errorf("%w: URL must not start with '-'", ErrInvalidHub)
+	}
+	if !strings.Contains(trimmed, "://") {
+		if hasNonHostSchemePrefix(trimmed) {
+			return "", fmt.Errorf("%w: unsupported scheme in %q (want http or https)", ErrInvalidHub, trimmed)
+		}
+		if !looksLikeBareHubHost(trimmed) {
+			return "", fmt.Errorf("%w: invalid Hub address %q (use host:port or http(s)://host:port)", ErrInvalidHub, trimmed)
+		}
+		trimmed = "http://" + trimmed
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
@@ -471,6 +482,57 @@ func normalizeHubURL(raw string) (string, error) {
 	}
 	canonical := url.URL{Scheme: scheme, Host: hostPort, Path: strings.TrimRight(parsed.Path, "/")}
 	return canonical.String(), nil
+}
+
+// hasNonHostSchemePrefix detects explicit non-HTTP URI schemes without "://"
+// (such as "javascript:alert(1)" or "mailto:a@b") while permitting bare
+// host:port (like "192.168.12.187:7420" or "hub.local:7420") and IPv6 literals.
+func hasNonHostSchemePrefix(s string) bool {
+	if strings.HasPrefix(s, "[") {
+		return false
+	}
+	slash := strings.IndexByte(s, '/')
+	head := s
+	if slash >= 0 {
+		head = s[:slash]
+	}
+	colon := strings.IndexByte(head, ':')
+	if colon <= 0 {
+		return false
+	}
+	after := head[colon+1:]
+	if after == "" {
+		return true
+	}
+	for i := 0; i < len(after); i++ {
+		if after[i] < '0' || after[i] > '9' {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeBareHubHost verifies that a schemeless input is plausibly a network
+// endpoint (IPv4/domain with dot, explicit :port, IPv6 bracket, or localhost)
+// so typos like "not-a-url" are rejected instead of turned into "http://not-a-url".
+func looksLikeBareHubHost(s string) bool {
+	head := s
+	if slash := strings.IndexByte(s, '/'); slash >= 0 {
+		head = s[:slash]
+	}
+	if head == "" {
+		return false
+	}
+	if strings.HasPrefix(head, "[") {
+		return strings.Contains(head, "]")
+	}
+	if strings.Contains(head, ":") {
+		return true
+	}
+	if strings.EqualFold(head, "localhost") {
+		return true
+	}
+	return strings.Contains(head, ".")
 }
 
 func defaultHubAlias(normalizedURL string) string {

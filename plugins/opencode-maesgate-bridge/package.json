@@ -1,0 +1,20 @@
+{
+  "name": "opencode-maesgate-bridge",
+  "version": "3.0.0",
+  "description": "Zero-dependency MaesGate ExecutorAdapter and HelperExecutor for OpenCode v2 HTTP/SSE server.",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "opencode-maesgate-bridge": "./bin/opencode-maesgate-bridge.mjs"
+  },
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node ./bin/opencode-maesgate-bridge.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {}
+}

@@ -812,7 +812,10 @@ tr:last-child td { border-bottom: none; }
 .sidebar-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; }
 .sidebar .brand { flex-wrap: nowrap; gap: 0.6rem; }
 .sidebar .brand-mark { width: 34px; height: 34px; font-size: 0.82rem; flex: 0 0 auto; }
-.sidebar .brand h1 { font-size: 0.98rem; }
+.brand-mark-img { background: transparent; box-shadow: none; object-fit: cover; display: block; padding: 0; border-radius: 9px; }
+.node-role-icon { width: 20px; height: 20px; object-fit: cover; vertical-align: middle; margin-right: 0.35rem; border-radius: 5px; }
+.sidebar .brand h1 { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.28em; row-gap: 0.05em; font-size: 0.94rem; line-height: 1.25; }
+.sidebar .brand-name, .sidebar .brand-role { white-space: nowrap; }
 .sidebar .subtitle { font-size: 0.7rem; }
 .brand-text { min-width: 0; }
 .sidebar-toggle { flex: 0 0 auto; }

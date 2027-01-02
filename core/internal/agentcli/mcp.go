@@ -14,9 +14,20 @@ import (
 // host JSON config. Every other mcpServers entry and every other top-level key
 // is preserved. A malformed config file is never overwritten.
 func SafeMergeJSONMCPConfig(configPath, serverName string, entry map[string]any) error {
+	return SafeMergeJSONMCPConfigUnderKey(configPath, "mcpServers", serverName, entry)
+}
+
+// SafeMergeJSONMCPConfigUnderKey merges one MCP server entry into a JSON config
+// file under the given top-level object key (for example "mcpServers" for
+// Antigravity/Claude/DSH or "mcp" for OpenCode) while preserving every other key.
+func SafeMergeJSONMCPConfigUnderKey(configPath, sectionKey, serverName string, entry map[string]any) error {
 	configPath = strings.TrimSpace(configPath)
 	if configPath == "" {
 		return fmt.Errorf("%w: config path is empty", ErrInvalidMCPConfig)
+	}
+	sectionKey = strings.TrimSpace(sectionKey)
+	if sectionKey == "" {
+		sectionKey = "mcpServers"
 	}
 	serverName = strings.TrimSpace(serverName)
 	if serverName == "" {
@@ -72,10 +83,10 @@ func SafeMergeJSONMCPConfig(configPath, serverName string, entry map[string]any)
 	}
 
 	servers := map[string]any{}
-	if raw, ok := document["mcpServers"]; ok && raw != nil {
+	if raw, ok := document[sectionKey]; ok && raw != nil {
 		typed, isObject := raw.(map[string]any)
 		if !isObject {
-			return fmt.Errorf("%w: mcpServers in %q must be a JSON object", ErrInvalidMCPConfig, abs)
+			return fmt.Errorf("%w: %s in %q must be a JSON object", ErrInvalidMCPConfig, sectionKey, abs)
 		}
 		servers = typed
 	}
@@ -89,7 +100,7 @@ func SafeMergeJSONMCPConfig(configPath, serverName string, entry map[string]any)
 		return fmt.Errorf("%w: encode mcp server entry: %v", ErrInvalidMCPConfig, err)
 	}
 	servers[serverName] = normalizedEntry
-	document["mcpServers"] = servers
+	document[sectionKey] = servers
 
 	newBytes, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {

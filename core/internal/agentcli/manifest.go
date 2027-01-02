@@ -178,9 +178,9 @@ func normalizeAndValidateManifest(manifest *Manifest) error {
 			manifest.MCPConfig.Format = "json"
 		}
 		switch manifest.MCPConfig.Format {
-		case "json", "toml", "yaml":
+		case "json", "opencode-json", "toml", "yaml":
 		default:
-			return fmt.Errorf("%w: mcp_config.format %q must be json, toml, or yaml", ErrInvalidManifest, manifest.MCPConfig.Format)
+			return fmt.Errorf("%w: mcp_config.format %q must be json, opencode-json, toml, or yaml", ErrInvalidManifest, manifest.MCPConfig.Format)
 		}
 		manifest.MCPConfig.ServerName = strings.TrimSpace(manifest.MCPConfig.ServerName)
 		if manifest.MCPConfig.ServerName == "" {

@@ -612,6 +612,195 @@ func TestInstallPluginAndUninstallHost(t *testing.T) {
 	}
 }
 
+func TestDualRoleInstallOnDSHDoesNotConflict(t *testing.T) {
+	home := t.TempDir()
+	installDir := filepath.Join(home, "bin")
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MAESGATE_AGENT_INSTALL_DIR", installDir)
+	t.Setenv("MAESGATE_AGENT_STATE_DIR", stateDir)
+
+	pluginDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pluginDir, "exec-skill.md"), []byte("executor skill\n"), 0o644); err != nil {
+		t.Fatalf("write exec skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "arch-skill.md"), []byte("architect skill\n"), 0o644); err != nil {
+		t.Fatalf("write arch skill: %v", err)
+	}
+	manifest := `{
+  "package_type": "plugin",
+  "version": "2.0.1",
+  "host": "dsh",
+  "default_role": "executor",
+  "files": [
+    {"source": "exec-skill.md", "target": "exec-skill.md", "role": "executor"},
+    {"source": "arch-skill.md", "target": "arch-skill.md", "role": "architect"}
+  ],
+  "mcp_config": {"server_name": "maesgate", "entry": {"command": "maesgate-agent"}}
+}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	// 1. Install DSH as executor.
+	if res := runCLI(t, "install", "--plugin", pluginDir, "--role", "executor"); res.code != 0 {
+		t.Fatalf("install executor failed: %s", res.stderr)
+	}
+	// 2. Also install DSH as architect -> must NOT overwrite executor marker, files, or MCP entry!
+	if res := runCLI(t, "install", "--plugin", pluginDir, "--role", "architect"); res.code != 0 {
+		t.Fatalf("install architect failed: %s", res.stderr)
+	}
+
+	hostDir := filepath.Join(home, ".dsh", "maesgate")
+	for _, want := range []string{
+		"exec-skill.md",
+		"arch-skill.md",
+		"maesgate-agent-install.json",
+		"maesgate-agent-install-architect.json",
+		"mcp.json",
+	} {
+		if _, err := os.Stat(filepath.Join(hostDir, want)); err != nil {
+			t.Fatalf("expected %s to coexist after dual-role install: %v", want, err)
+		}
+	}
+	rawMCP, err := os.ReadFile(filepath.Join(hostDir, "mcp.json"))
+	if err != nil {
+		t.Fatalf("read mcp.json: %v", err)
+	}
+	var mcpDoc map[string]any
+	if err := json.Unmarshal(rawMCP, &mcpDoc); err != nil {
+		t.Fatalf("parse mcp.json: %v", err)
+	}
+	servers, _ := mcpDoc["mcpServers"].(map[string]any)
+	execEntry, _ := servers["maesgate"].(map[string]any)
+	archEntry, _ := servers["maesgate-architect"].(map[string]any)
+	if execEntry == nil || archEntry == nil {
+		t.Fatalf("expected BOTH maesgate (executor) and maesgate-architect MCP entries, got %+v", servers)
+	}
+	execArgs, _ := execEntry["args"].([]any)
+	archArgs, _ := archEntry["args"].([]any)
+	if strings.Join(anyStrings(execArgs), " ") != "mcp --host dsh --role executor" {
+		t.Fatalf("executor MCP args = %v, want universal --host dsh --role executor", execArgs)
+	}
+	if strings.Join(anyStrings(archArgs), " ") != "mcp --host dsh --role architect" {
+		t.Fatalf("architect MCP args = %v, want universal --host dsh --role architect", archArgs)
+	}
+
+	// 3. Uninstall ONLY architect -> executor files and MCP entry MUST survive intact!
+	if res := runCLI(t, "uninstall", "--host", "dsh", "--role", "architect"); res.code != 0 {
+		t.Fatalf("uninstall architect failed: %s", res.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(hostDir, "exec-skill.md")); err != nil {
+		t.Fatalf("executor file must remain after uninstalling architect: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(hostDir, "arch-skill.md")); !os.IsNotExist(err) {
+		t.Fatalf("architect file should be removed: err=%v", err)
+	}
+	rawMCPAfter, err := os.ReadFile(filepath.Join(hostDir, "mcp.json"))
+	if err != nil {
+		t.Fatalf("read mcp.json after architect uninstall: %v", err)
+	}
+	var mcpAfter map[string]any
+	_ = json.Unmarshal(rawMCPAfter, &mcpAfter)
+	serversAfter, _ := mcpAfter["mcpServers"].(map[string]any)
+	if serversAfter["maesgate"] == nil || serversAfter["maesgate-architect"] != nil {
+		t.Fatalf("after uninstalling architect, only maesgate (executor) should remain: %+v", serversAfter)
+	}
+}
+
+func TestDualRoleInstallOnOpenCodeUsesNativeMCPFormatAndPreservesExisting(t *testing.T) {
+	home := t.TempDir()
+	installDir := filepath.Join(home, "bin")
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MAESGATE_AGENT_INSTALL_DIR", installDir)
+	t.Setenv("MAESGATE_AGENT_STATE_DIR", stateDir)
+
+	// Pre-populate an existing ~/.config/opencode/opencode.json with another MCP server.
+	ocCfgDir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(ocCfgDir, 0o755); err != nil {
+		t.Fatalf("mkdir opencode config: %v", err)
+	}
+	ocCfgPath := filepath.Join(ocCfgDir, "opencode.json")
+	if err := os.WriteFile(ocCfgPath, []byte(`{"mcp":{"agentmemory":{"type":"local","command":["npx","-y","@agentmemory/mcp"],"enabled":true}}}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write existing opencode.json: %v", err)
+	}
+
+	pluginDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pluginDir, "exec.md"), []byte("exec\n"), 0o644); err != nil {
+		t.Fatalf("write exec.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "arch.md"), []byte("arch\n"), 0o644); err != nil {
+		t.Fatalf("write arch.md: %v", err)
+	}
+	manifest := `{
+  "package_type": "plugin",
+  "version": "3.0.0",
+  "host": "opencode",
+  "default_role": "executor",
+  "files": [
+    {"source": "exec.md", "target": "~/.config/opencode/skills/maesgate-executor/SKILL.md", "role": "executor"},
+    {"source": "arch.md", "target": "~/.config/opencode/skills/maesgate-architect/SKILL.md", "role": "architect"}
+  ],
+  "mcp_config": {"config_path": "~/.config/opencode/opencode.json", "format": "opencode-json", "server_name": "maesgate", "entry": {"command": "maesgate-agent"}}
+}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	if res := runCLI(t, "install", "--plugin", pluginDir, "--role", "executor"); res.code != 0 {
+		t.Fatalf("install opencode executor failed: %s", res.stderr)
+	}
+	if res := runCLI(t, "install", "--plugin", pluginDir, "--role", "architect"); res.code != 0 {
+		t.Fatalf("install opencode architect failed: %s", res.stderr)
+	}
+
+	raw, err := os.ReadFile(ocCfgPath)
+	if err != nil {
+		t.Fatalf("read opencode.json: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse opencode.json: %v", err)
+	}
+	mcpMap, _ := doc["mcp"].(map[string]any)
+	if mcpMap["agentmemory"] == nil || mcpMap["maesgate"] == nil || mcpMap["maesgate-architect"] == nil {
+		t.Fatalf("expected agentmemory + maesgate + maesgate-architect in opencode.json, got %+v", mcpMap)
+	}
+	execEntry, _ := mcpMap["maesgate"].(map[string]any)
+	if execEntry["type"] != "local" || execEntry["enabled"] != true {
+		t.Fatalf("unexpected opencode executor mcp entry: %+v", execEntry)
+	}
+	cmdSlice, _ := execEntry["command"].([]any)
+	if len(cmdSlice) < 6 || cmdSlice[1] != "mcp" || cmdSlice[2] != "--host" || cmdSlice[3] != "opencode" || cmdSlice[4] != "--role" || cmdSlice[5] != "executor" {
+		t.Fatalf("unexpected opencode executor mcp command array: %+v", cmdSlice)
+	}
+
+	// Uninstall architect only -> agentmemory + maesgate (executor) must stay untouched.
+	if res := runCLI(t, "uninstall", "--host", "opencode", "--role", "architect"); res.code != 0 {
+		t.Fatalf("uninstall opencode architect failed: %s", res.stderr)
+	}
+	rawAfter, _ := os.ReadFile(ocCfgPath)
+	var docAfter map[string]any
+	_ = json.Unmarshal(rawAfter, &docAfter)
+	mcpAfter, _ := docAfter["mcp"].(map[string]any)
+	if mcpAfter["agentmemory"] == nil || mcpAfter["maesgate"] == nil || mcpAfter["maesgate-architect"] != nil {
+		t.Fatalf("after uninstalling architect, agentmemory and maesgate must remain: %+v", mcpAfter)
+	}
+}
+
+func anyStrings(items []any) []string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if s, ok := it.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func TestConnectLoopEmitsStructuredEvents(t *testing.T) {
 	var mu sync.Mutex
 	hellos := 0

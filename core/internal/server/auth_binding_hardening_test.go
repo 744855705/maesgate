@@ -299,6 +299,21 @@ func TestExecutorHostnameListAndNodeFallback(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("node hello = %d %v, want 200", code, hello)
 	}
+	// Pending/unauthorized node must stay invisible to task-system GET /api/v1/executors.
+	code, beforeApprove := h.do(http.MethodGet, "/api/v1/executors", h.archToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("list executors before approve = %d %v, want 200", code, beforeApprove)
+	}
+	for _, item := range beforeApprove["executors"].([]any) {
+		m, _ := item.(map[string]any)
+		if m["node_id"] == "node-host-fallback" {
+			t.Fatalf("unauthorized node must not appear in GET /api/v1/executors: %+v", m)
+		}
+	}
+	// Once authorized (before /executors/register), agent_nodes hostname fallback appears.
+	if _, _, err := h.server.authSvc.ApproveNode(context.Background(), "node-host-fallback", "admin", 0); err != nil {
+		t.Fatalf("ApproveNode: %v", err)
+	}
 	code, list := h.do(http.MethodGet, "/api/v1/executors", h.archToken, nil)
 	if code != http.StatusOK {
 		t.Fatalf("list executors = %d %v, want 200", code, list)

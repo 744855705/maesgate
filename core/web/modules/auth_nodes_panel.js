@@ -203,6 +203,9 @@
       toast(isSetup ? "管理员密码已初始化并登录成功" : "管理员登录成功", "ok");
       notifyHostAuth();
       await loadNodes();
+      try {
+        window.dispatchEvent(new CustomEvent("maesgate:nodes-changed"));
+      } catch (ignore) {}
     } catch (err) {
       if (errorBox) {
         errorBox.textContent = (isSetup ? "初始化失败：" : "登录失败：") + (err && err.message ? err.message : "未知错误");
@@ -362,12 +365,19 @@
       } catch (err) {
         caps = "";
       }
+      var roleLower = String(node.role || "").toLowerCase();
+      var roleIconSrc = roleLower === "architect"
+        ? "/assets/icon-architect.png"
+        : (roleLower === "executor" ? "/assets/icon-executor.png" : "");
+      var roleIconHtml = roleIconSrc
+        ? '<img class="node-role-icon" src="' + roleIconSrc + '" alt="" aria-hidden="true">'
+        : "";
       return '<tr class="node-row">' +
         '<td><div class="node-id-cell"><code>' + esc(node.node_id || "—") + '</code>' +
           (node.agent_id ? '<small class="muted">' + esc(node.agent_id) + '</small>' : "") +
           (caps ? '<small class="muted">能力：' + esc(caps) + '</small>' : "") +
         '</div></td>' +
-        '<td><span class="node-role-badge node-role-' + esc(String(node.role || "").toLowerCase()) + '">' + esc(node.role || "—") + '</span>' +
+        '<td>' + roleIconHtml + '<span class="node-role-badge node-role-' + esc(roleLower) + '">' + esc(node.role || "—") + '</span>' +
           '<small class="muted">' + esc(node.host_app || "—") + '</small></td>' +
         '<td><div class="node-host-cell"><code>' + esc(node.hostname || "—") + '</code>' +
           (node.agent_cli_version ? '<small class="muted">CLI ' + esc(node.agent_cli_version) + '</small>' : "") +
@@ -485,6 +495,9 @@
         toast("未知节点操作", "error");
       }
       await loadNodes();
+      try {
+        window.dispatchEvent(new CustomEvent("maesgate:nodes-changed"));
+      } catch (ignore) {}
     } catch (err) {
       toast("节点操作失败：" + (err && err.message ? err.message : "未知错误"), "error");
     } finally {

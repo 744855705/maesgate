@@ -53,7 +53,7 @@
     running: "施工中", waiting_gate: "等待闸门", succeeded: "已成功", failed: "失败", stalled: "卡死停摆", offline: "离线"
   };
   var PAGE_TITLES = {
-    board: "任务总览", nodes: "执行器与节点", helper: "Helper 留痕",
+    board: "任务总览", nodes: "节点与授权", helper: "Helper 留痕",
     notify: "消息推送", disaster: "系统与容灾",
     "group-detail": "任务组详情", "task-detail": "子任务详情"
   };
@@ -1429,7 +1429,7 @@
     box.title = "在线执行器 " + onlineList.length + " 个"
       + (unauthorizedList.length ? " · 未授权 " + unauthorizedList.length + " 个" : "")
       + (offlineList.length ? " · 离线 " + offlineList.length + " 个" : "")
-      + "（点击查看执行器与节点）";
+      + "（点击查看节点与授权）";
   }
 
   async function approveExecutorFromCard(nodeId, displayName, button) {
@@ -5714,6 +5714,12 @@
         }
       });
     }
+    window.addEventListener("maesgate:nodes-changed", function () {
+      void loadBoard();
+      window.setTimeout(function () {
+        void loadBoard();
+      }, 650);
+    });
   }
 
   if (document.readyState === "loading") {

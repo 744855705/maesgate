@@ -226,7 +226,9 @@ func (s *Server) shutdownConnections() {
 	s.connWG.Wait()
 }
 
-// Close cancels every active connection and waits for the heartbeat loops to stop.
+// Close cancels every active connection, architect approval waiter, and local client hub bridge cleanly.
 func (s *Server) Close() {
+	s.stopAllArchitectWaiters()
 	s.shutdownConnections()
+	s.shutdownLocalClients()
 }

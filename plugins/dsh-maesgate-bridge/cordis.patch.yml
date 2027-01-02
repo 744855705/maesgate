@@ -1,13 +1,12 @@
 # DeepSeek Harness bundle patch for dsh-maesgate-bridge.
-# 仅插入一个桥接插件条目；config 为默认值，可在 profile 的 cordis.patch.yml 中覆盖。
-# 不再硬编码共享 tokenPath，默认交由 SDK 按 executorId 隔离落盘（~/.maesgate-agent/credentials/bridge-<executorId>.json）。
+# 仅插入一个桥接插件条目；默认不设置 serverUrl，严格先注册到本机 maesgate-agent 网关，
+# 绝不绕过 maesgate-agent 默认直连任何 Hub。
 - insert:
     - id: maesgate-bridge
       name: dsh-maesgate-bridge
       disabled: false
       config:
         enabled: true
-        serverUrl: 'http://127.0.0.1:7420'
         permissionPreset: 'danger-full-access'
         reconnectBaseMs: 1000
-        reconnectMaxMs: 30000
+        reconnectMaxMs: 3000

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/png" href="/assets/icon-hub.png">
   <title>MaesGate 控制台</title>
   <script>
     (function () {
@@ -49,9 +49,9 @@
     <aside id="sidebar" class="sidebar" aria-label="控制台主导航">
       <div class="sidebar-head">
         <div class="brand">
-          <div class="brand-mark" aria-hidden="true">MG</div>
+          <img class="brand-mark brand-mark-img" src="/assets/icon-hub.png" alt="MaesGate">
           <div class="brand-text">
-            <h1>MaesGate 控制台</h1>
+            <h1><span class="brand-name">MaesGate</span> <span class="brand-role">控制台</span></h1>
             <p class="subtitle">多仓库任务全景 · 单向推送 · 容灾诊断</p>
           </div>
         </div>
@@ -62,8 +62,8 @@
         <button class="tab-btn nav-item active" type="button" role="tab" aria-selected="true" data-tab="board" title="任务总览">
           <span class="nav-icon" aria-hidden="true">▦</span><span class="nav-label">任务总览</span>
         </button>
-        <button class="tab-btn nav-item" type="button" role="tab" aria-selected="false" data-tab="nodes" title="执行器与节点">
-          <span class="nav-icon" aria-hidden="true">🛰️</span><span class="nav-label">执行器与节点</span>
+        <button class="tab-btn nav-item" type="button" role="tab" aria-selected="false" data-tab="nodes" title="节点与授权">
+          <span class="nav-icon" aria-hidden="true">🛰️</span><span class="nav-label">节点与授权</span>
         </button>
         <button class="tab-btn nav-item" type="button" role="tab" aria-selected="false" data-tab="helper" title="Helper 留痕">
           <span class="nav-icon" aria-hidden="true">🧰</span><span class="nav-label">Helper 留痕</span>
@@ -536,13 +536,13 @@
         </section>
       </div>
     </section>
-    <section id="tab-nodes" class="tab-panel" role="tabpanel" aria-label="执行器与节点">
+    <section id="tab-nodes" class="tab-panel" role="tabpanel" aria-label="节点与授权">
       <section id="executor-strip" class="executor-strip" aria-label="执行器在线状态"></section>
       <section class="card full">
         <div class="card-head">
           <div>
-            <h3>接入节点与授权管理</h3>
-            <p class="muted">使用 Admin Key 登录后，可按状态 / 角色 / 在线筛选接入节点，一键授权、生成一次性 Pairing Code、轮换或吊销节点令牌</p>
+            <h3>节点在线与授权管理</h3>
+            <p class="muted">按授权状态 / 角色 / 在线状态查看所有接入节点，支持一键授权、生成一次性配对码、轮换或吊销令牌</p>
           </div>
           <div class="filter-actions">
             <span id="nodes-auth-state" class="muted">管理员未登录</span>

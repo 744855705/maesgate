@@ -82,11 +82,13 @@ const sseHeader = "text/event-stream"
 
 // helloPayload is the node registration payload documented by the cluster spec.
 func helloPayload(agent *agentcli.AgentIdentity, version string) map[string]any {
+	hostName := clientHostname()
 	return map[string]any{
+		"node_id":           agentcli.DeterministicNodeID(hostName, agent.Role, agent.Host, agent.AgentID),
 		"role":              agent.Role,
 		"host_app":          agent.Host,
 		"agent_id":          agent.AgentID,
-		"hostname":          clientHostname(),
+		"hostname":          hostName,
 		"agent_cli_version": version,
 		"protocol_version":  protocolVersion,
 		"capabilities":      capabilities,

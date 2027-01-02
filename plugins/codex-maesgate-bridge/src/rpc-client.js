@@ -423,7 +423,7 @@ function normalizeClientInfo(value) {
   return {
     name: readString(source.name) ?? 'codex-maesgate-bridge',
     title: readString(source.title) ?? 'Codex MaesGate Bridge',
-    version: readString(source.version) ?? '2.0.1',
+    version: readString(source.version) ?? '3.0.0',
   };
 }
 

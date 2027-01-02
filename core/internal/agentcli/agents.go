@@ -2,6 +2,8 @@ package agentcli
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -26,6 +28,63 @@ type AgentIdentity struct {
 	Workspaces    []string `json:"workspaces"`
 	RegisteredAt  string   `json:"registered_at,omitempty"`
 	UpdatedAt     string   `json:"updated_at,omitempty"`
+}
+
+// DeterministicNodeID computes a permanent, role-prefixed, human-readable node ID
+// (for example "architect_antigravity_bb7c3a67" or "executor_dsh-web_391ae504") so:
+//   - the ID itself immediately shows whether the node is an architect or executor;
+//   - page refreshes, restarts, and re-authorizations never mint duplicate nodes;
+//   - different machines never collide on the same Hub.
+func DeterministicNodeID(hostName, role, hostApp, agentID string) string {
+	h := strings.ToLower(strings.TrimSpace(hostName))
+	if h == "" {
+		h = "unknown"
+	}
+	r := strings.ToLower(strings.TrimSpace(role))
+	if r != RoleArchitect && r != RoleExecutor {
+		r = "node"
+	}
+	a := strings.ToLower(strings.TrimSpace(hostApp))
+	id := strings.TrimSpace(agentID)
+	sum := sha256.Sum256([]byte(h + "\x00" + r + "\x00" + a + "\x00" + id))
+	shortHash := hex.EncodeToString(sum[:4])
+
+	labelSource := a
+	if r == RoleExecutor && id != "" {
+		labelSource = id
+	} else if labelSource == "" {
+		labelSource = id
+	}
+	slug := sanitizeNodeLabel(labelSource)
+	if slug == "" {
+		return r + "_" + hex.EncodeToString(sum[:6])
+	}
+	return r + "_" + slug + "_" + shortHash
+}
+
+func sanitizeNodeLabel(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	prevDash := false
+	for _, ch := range raw {
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
+			b.WriteRune(ch)
+			prevDash = false
+		case ch == '-' || ch == '_' || ch == '.':
+			if b.Len() > 0 && !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+		if b.Len() >= 24 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "-")
 }
 
 // HostDeclaration is the lightweight pointer file written into a host's own

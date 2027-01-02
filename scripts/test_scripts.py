@@ -25,6 +25,7 @@ RELEASE_HOST_ROLES = {
     "antigravity": "architect",
     "dsh": "executor",
     "codex": "executor",
+    "opencode": "executor",
     "claude-code": "architect",
 }
 
@@ -199,6 +200,12 @@ class ReleaseScriptTests(unittest.TestCase):
                     "plugins/codex-maesgate-bridge",
                     "executor-kit/skills/maesgate",
                     "packages/maesgate-executor-sdk",
+                ],
+                "opencode": [
+                    "plugins/opencode-maesgate-bridge",
+                    "executor-kit/skills/maesgate",
+                    "packages/maesgate-executor-sdk",
+                    "architect-kit/core",
                 ],
                 "claude-code": ["architect-kit/core"],
             }

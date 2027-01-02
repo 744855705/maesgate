@@ -1,9 +1,11 @@
 package agentui_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,11 +15,13 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/744855705/maesgate/core/internal/agentcli"
 	"github.com/744855705/maesgate/core/internal/agentui"
+	"github.com/744855705/maesgate/core/internal/server"
 )
 
 func newTestUI(t *testing.T) (*agentcli.Store, string) {
@@ -297,7 +301,7 @@ func TestSettingsPageHasNoExternalReferences(t *testing.T) {
 			t.Fatalf("settings page must only reference local assets, found %q", ref)
 		}
 	}
-	for _, required := range []string{"Hub 绑定", "本机身份", "等待一键授权", "粘贴配对码", "测试连接", "解绑"} {
+	for _, required := range []string{"Hub 绑定", "在线客户端", "工作区", "在线诊断", "客户端安装"} {
 		if !strings.Contains(html, required) {
 			t.Fatalf("settings page missing required control text %q", required)
 		}
@@ -351,29 +355,23 @@ func TestSettingsStaticModulesAndThemeControls(t *testing.T) {
 	}
 
 	for _, marker := range []string{
-		`data-section="executors"`,
-		`data-section="hubs"`,
-		`data-section="workspace"`,
-		`data-section="git"`,
-		`data-section="hosts"`,
-		`data-section-panel="executors"`,
-		`data-section-panel="hubs"`,
-		`data-section-panel="workspace"`,
-		`data-section-panel="git"`,
-		`data-section-panel="hosts"`,
-		`id="identity-list"`,
-		`id="hub-executors"`,
-		`id="register-agent-form"`,
+		`id="hub-banner"`,
 		`id="add-hub-form"`,
-		`data-workspace-action="inspect"`,
-		`data-workspace-action="init"`,
-		`data-workspace-action="sync"`,
-		`data-workspace-action="preflight"`,
-		`data-git-action="list"`,
-		`data-git-action="clean"`,
-		`data-git-action="branch-delete"`,
-		`id="hosts-refresh"`,
-		`id="hosts-result"`,
+		`data-section="clients"`,
+		`data-section="workspaces"`,
+		`data-section="diagnostics"`,
+		`data-section="install"`,
+		`data-section-panel="clients"`,
+		`data-section-panel="workspaces"`,
+		`data-section-panel="diagnostics"`,
+		`data-section-panel="install"`,
+		`id="online-clients-list"`,
+		`id="add-workspace-form"`,
+		`id="workspace-grid"`,
+		`id="workspace-detail"`,
+		`id="diagnostics-list"`,
+		`id="install-client-tabs"`,
+		`id="install-client-detail"`,
 	} {
 		if !strings.Contains(index, marker) {
 			t.Fatalf("index missing operation mount point %q", marker)
@@ -411,7 +409,7 @@ func TestSettingsStaticModulesAndThemeControls(t *testing.T) {
 		"/static/app.js", "/static/app.css",
 		"/static/modules/api.js", "/static/modules/dom.js", "/static/modules/theme.js",
 		"/static/modules/overview.js", "/static/modules/hubs.js", "/static/modules/workspace.js",
-		"/static/modules/gitops.js", "/static/modules/hosts.js",
+		"/static/modules/hosts.js", "/static/modules/install.js",
 	} {
 		if _, ok := assets[want]; !ok {
 			t.Fatalf("index does not reference split asset %s", want)
@@ -433,9 +431,8 @@ func TestSettingsStaticModulesAndThemeControls(t *testing.T) {
 		}
 	}
 	for _, endpoint := range []string{
-		"/api/v1/overview", "/api/v1/connections", "/api/v1/agents", "/api/v1/hubs",
-		"/api/v1/workspace/inspect", "/api/v1/workspace/init", "/api/v1/workspace/sync", "/api/v1/workspace/preflight",
-		"/api/v1/git/worktrees", "/api/v1/git/worktrees/clean", "/api/v1/git/branches/delete", "/api/v1/hosts",
+		"/api/v1/overview", "/api/v1/connections", "/api/v1/hubs",
+		"/api/v1/workspaces", "/api/v1/workspaces/worktrees/remove", "/api/v1/install-guide",
 	} {
 		if !strings.Contains(all, endpoint) {
 			t.Fatalf("static assets missing API endpoint %q", endpoint)
@@ -1305,5 +1302,604 @@ func TestSameOriginCSRFGuard(t *testing.T) {
 	resp3.Body.Close()
 	if resp3.StatusCode != http.StatusUnsupportedMediaType {
 		t.Fatalf("form-encoded POST status = %d, want 415", resp3.StatusCode)
+	}
+}
+
+func TestArchitectAutoHelloMultiDSHOnlineClientsWorkspacesAndInstallGuide(t *testing.T) {
+	configureTestGit(t)
+	store, err := agentcli.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	arch, err := store.RegisterAgent(agentcli.AgentIdentity{Host: "antigravity", Role: agentcli.RoleArchitect})
+	if err != nil {
+		t.Fatalf("RegisterAgent architect: %v", err)
+	}
+	ui, err := agentui.New(store)
+	if err != nil {
+		t.Fatalf("agentui.New: %v", err)
+	}
+	t.Cleanup(ui.Close)
+	ts := httptest.NewServer(ui.Handler())
+	t.Cleanup(ts.Close)
+
+	var helloMu sync.Mutex
+	hellos := []string{}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/nodes/hello":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			helloMu.Lock()
+			hellos = append(hellos, body["agent_id"].(string))
+			helloMu.Unlock()
+			status := "pending"
+			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+				status = "active"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":      true,
+				"node_id": "node-" + body["agent_id"].(string),
+				"status":  status,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/executors":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"executors": []map[string]any{
+					{"executor_id": "dsh-web", "display_name": "DeepSeek Harness (web)", "kind": "dsh", "profile": "web", "status": "online", "auth_status": "active", "models": []map[string]any{{"id": "m1"}}},
+					{"executor_id": "dsh-desktop", "display_name": "DeepSeek Harness (desktop)", "kind": "dsh", "profile": "desktop", "status": "online", "auth_status": "active", "models": []map[string]any{{"id": "m2"}}},
+					{"executor_id": "dsh-offline", "display_name": "Offline DSH", "kind": "dsh", "profile": "old", "status": "offline", "auth_status": "active"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(hub.Close)
+
+	// 1. Binding a Hub automatically announces Antigravity architect to Hub so it appears for one-click approval.
+	code, addResp := apiCall(t, http.MethodPost, ts.URL+"/api/v1/hubs", map[string]any{"url": hub.URL, "alias": "primary"})
+	if code != http.StatusCreated {
+		t.Fatalf("add hub = %d %v", code, addResp)
+	}
+	helloMu.Lock()
+	gotHellos := append([]string(nil), hellos...)
+	helloMu.Unlock()
+	if len(gotHellos) == 0 || gotHellos[0] != arch.AgentID {
+		t.Fatalf("expected architect auto-hello on hub bind, got %v", gotHellos)
+	}
+
+	// Add a bridge credential so fetchHubExecutors can call /api/v1/executors.
+	writeBridgeCredential(t, store, "dsh-web", "node-dsh-web", agentcli.RoleExecutor, hub.URL, "tok-dsh-web")
+
+	// 2. Overview online_clients includes BOTH online DSH profiles AND pending Antigravity, while hiding offline DSH.
+	code, ov := apiCall(t, http.MethodGet, ts.URL+"/api/v1/overview", nil)
+	if code != http.StatusOK {
+		t.Fatalf("overview = %d %v", code, ov)
+	}
+	clients, _ := ov["online_clients"].([]any)
+	foundIDs := map[string]map[string]any{}
+	for _, raw := range clients {
+		c, _ := raw.(map[string]any)
+		foundIDs[c["id"].(string)] = c
+	}
+	if foundIDs["dsh-web"] == nil || foundIDs["dsh-desktop"] == nil {
+		t.Fatalf("expected BOTH dsh-web and dsh-desktop in online_clients, got %v", foundIDs)
+	}
+	if foundIDs["dsh-offline"] != nil {
+		t.Fatalf("offline executor must NOT appear in online_clients: %v", foundIDs["dsh-offline"])
+	}
+	archClient := foundIDs[arch.AgentID]
+	if archClient == nil || archClient["state"] != "pending_approval" || archClient["can_wait_auth"] != true {
+		t.Fatalf("expected Antigravity pending_approval card, got %v", archClient)
+	}
+
+	// 3. Read-only workspaces list: add repo, inspect card + worktrees, protect main worktree, remove from list.
+	repo := t.TempDir()
+	runGitForTest(t, repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("demo\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGitForTest(t, repo, "add", "README.md")
+	runGitForTest(t, repo, "commit", "-m", "init")
+
+	code, wsAdd := apiCall(t, http.MethodPost, ts.URL+"/api/v1/workspaces", map[string]any{"path": repo})
+	if code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/workspaces = %d %v", code, wsAdd)
+	}
+	code, wsList := apiCall(t, http.MethodGet, ts.URL+"/api/v1/workspaces", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/workspaces = %d %v", code, wsList)
+	}
+	wsItems, _ := wsList["workspaces"].([]any)
+	if len(wsItems) != 1 {
+		t.Fatalf("expected 1 workspace card, got %v", wsItems)
+	}
+	// Protecting main worktree against deletion must return 403.
+	code, _ = apiCall(t, http.MethodPost, ts.URL+"/api/v1/workspaces/worktrees/remove", map[string]any{"dir": repo, "worktree_path": repo})
+	if code != http.StatusForbidden {
+		t.Fatalf("removing main worktree must return 403, got %d", code)
+	}
+	code, _ = apiCall(t, http.MethodDelete, ts.URL+"/api/v1/workspaces?path="+repo, nil)
+	if code != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/workspaces = %d", code)
+	}
+
+	// 4. Install guide lists all 5 supported clients with accurate installed detection.
+	code, guide := apiCall(t, http.MethodGet, ts.URL+"/api/v1/install-guide", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/install-guide = %d %v", code, guide)
+	}
+	guideClients, _ := guide["clients"].([]any)
+	if len(guideClients) != 5 {
+		t.Fatalf("expected 5 supported clients in install-guide, got %d", len(guideClients))
+	}
+	agGuide := findObjectBy(t, guideClients, "id", "antigravity")
+	if agGuide["installed"] != true {
+		t.Fatalf("antigravity should be detected as installed: %v", agGuide)
+	}
+	// All 5 hosts must support architect; dsh, codex, and opencode support executor.
+	for _, id := range []string{"antigravity", "claude-code", "dsh", "codex", "opencode"} {
+		item := findObjectBy(t, guideClients, "id", id)
+		rawRoles, _ := item["supported_roles"].([]any)
+		roles := map[string]bool{}
+		for _, r := range rawRoles {
+			if s, ok := r.(string); ok {
+				roles[s] = true
+			}
+		}
+		if !roles["architect"] {
+			t.Fatalf("host %q must support architect role, got %v", id, rawRoles)
+		}
+		wantExec := id == "dsh" || id == "codex" || id == "opencode"
+		if roles["executor"] != wantExec {
+			t.Fatalf("host %q executor support = %v, want %v", id, roles["executor"], wantExec)
+		}
+	}
+
+	// 5. Binding a bare host:port Hub URL (without http://) succeeds and auto-prefixes http://.
+	code, bareResp := apiCall(t, http.MethodPost, ts.URL+"/api/v1/hubs", map[string]any{
+		"url":   "192.168.12.187:7420",
+		"alias": "lan-bare",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/hubs bare host:port = %d %v", code, bareResp)
+	}
+	bareHub, _ := bareResp["hub"].(map[string]any)
+	if bareHub["url"] != "http://192.168.12.187:7420" {
+		t.Fatalf("bare hub url = %v, want http://192.168.12.187:7420", bareHub["url"])
+	}
+}
+
+func TestFullThreeTierClientToAgentToHubAuthChain(t *testing.T) {
+	// 1. Start a REAL MaesGate Hub server wrapped with a request counter.
+	hubCore, err := server.New(server.Options{
+		HomeDir: t.TempDir(),
+		Logger:  log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	t.Cleanup(func() { _ = hubCore.Close() })
+
+	var nonAdminHits atomic.Int64
+	hubTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/auth/") {
+			nonAdminHits.Add(1)
+		}
+		hubCore.Handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(hubTS.Close)
+
+	// Setup Admin account on real Hub and grab session cookie + CSRF token.
+	setupBody := `{"username":"admin","password":"test-password-123","confirm_password":"test-password-123"}`
+	setupResp, err := http.Post(hubTS.URL+"/api/v1/auth/setup", "application/json", strings.NewReader(setupBody))
+	if err != nil {
+		t.Fatalf("POST /api/v1/auth/setup: %v", err)
+	}
+	var setupData map[string]any
+	_ = json.NewDecoder(setupResp.Body).Decode(&setupData)
+	_ = setupResp.Body.Close()
+	if setupResp.StatusCode != http.StatusOK {
+		t.Fatalf("auth setup = %d %+v", setupResp.StatusCode, setupData)
+	}
+	var adminCookie string
+	for _, c := range setupResp.Cookies() {
+		if c.Name == "maesgate_admin_session" {
+			adminCookie = c.Name + "=" + c.Value
+		}
+	}
+	adminCSRF, _ := setupData["csrf_token"].(string)
+	if adminCookie == "" || adminCSRF == "" {
+		t.Fatalf("missing admin cookie or csrf: cookie=%q csrf=%q", adminCookie, adminCSRF)
+	}
+
+	hubAdminCall := func(method, path string, body any) (int, map[string]any) {
+		t.Helper()
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = strings.NewReader(string(b))
+		}
+		req, err := http.NewRequest(method, hubTS.URL+path, r)
+		if err != nil {
+			t.Fatalf("new hub req: %v", err)
+		}
+		req.Header.Set("Cookie", adminCookie)
+		req.Header.Set("X-CSRF-Token", adminCSRF)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		out := map[string]any{}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 2. Start local maesgate-agent gateway with NO Hub bound.
+	store, err := agentcli.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	ui, err := agentui.New(store)
+	if err != nil {
+		t.Fatalf("agentui.New: %v", err)
+	}
+	t.Cleanup(func() { ui.Close() })
+	agentTS := httptest.NewServer(ui.Handler())
+	t.Cleanup(agentTS.Close)
+
+	localSecret := ui.LocalSecret()
+	localCall := func(method, path, secret string, body any) (int, map[string]any) {
+		t.Helper()
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = strings.NewReader(string(b))
+		}
+		req, err := http.NewRequest(method, agentTS.URL+path, r)
+		if err != nil {
+			t.Fatalf("new local req: %v", err)
+		}
+		if secret != "" {
+			req.Header.Set("X-Maesgate-Local-Secret", secret)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		out := map[string]any{}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// Verify local secret enforcement (missing or wrong secret -> 401).
+	if code, _ := localCall(http.MethodPost, "/local/v1/clients/register", "wrong-secret", map[string]any{
+		"client_id": "dsh-web", "host": "dsh", "role": "executor",
+	}); code != http.StatusUnauthorized {
+		t.Fatalf("wrong local secret expected 401, got %d", code)
+	}
+
+	// 3. Register 2 DSH executors (dsh-web, dsh-desktop) + 1 Antigravity architect to local maesgate-agent.
+	for _, client := range []map[string]any{
+		{"client_id": "dsh-web", "display_name": "DeepSeek Harness (web)", "host": "dsh", "role": "executor", "profile": "web", "capabilities": map[string]any{"autoSession": true}},
+		{"client_id": "dsh-desktop", "display_name": "DeepSeek Harness (desktop)", "host": "dsh", "role": "executor", "profile": "desktop", "capabilities": map[string]any{"autoSession": true}},
+		{"client_id": "antigravity-local", "display_name": "Antigravity Architect", "host": "antigravity", "role": "architect"},
+	} {
+		code, resp := localCall(http.MethodPost, "/local/v1/clients/register", localSecret, client)
+		if code != http.StatusOK || resp["hub_status"] != "unbound" {
+			t.Fatalf("register %v = (%d, %+v)", client["client_id"], code, resp)
+		}
+	}
+
+	// Assert all 3 appear in maesgate-agent overview as unbound AND Hub received ZERO non-admin traffic!
+	code, ov := apiCall(t, http.MethodGet, agentTS.URL+"/api/v1/overview", nil)
+	if code != http.StatusOK {
+		t.Fatalf("overview = %d", code)
+	}
+	clients, _ := ov["online_clients"].([]any)
+	if len(clients) != 3 {
+		t.Fatalf("expected 3 unbound online clients, got %d: %+v", len(clients), clients)
+	}
+	for _, id := range []string{"dsh-web", "dsh-desktop", "antigravity-local"} {
+		c := findObjectBy(t, clients, "id", id)
+		if c["state"] != "unbound" || c["authorized"] != false {
+			t.Fatalf("expected %s unbound & unauthorized, got %+v", id, c)
+		}
+	}
+	if hits := nonAdminHits.Load(); hits != 0 {
+		t.Fatalf("Hub must receive ZERO traffic while unbound, got %d requests", hits)
+	}
+
+	// Open local SSE stream for dsh-web so we can verify hub_connected frame delivery on approval.
+	sseCtx, sseCancel := context.WithCancel(context.Background())
+	t.Cleanup(sseCancel)
+	sseReq, err := http.NewRequestWithContext(sseCtx, http.MethodGet, agentTS.URL+"/local/v1/clients/dsh-web/events", nil)
+	if err != nil {
+		t.Fatalf("new local sse req: %v", err)
+	}
+	sseReq.Header.Set("X-Maesgate-Local-Secret", localSecret)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("open local sse: %v", err)
+	}
+	t.Cleanup(func() { _ = sseResp.Body.Close() })
+	hubConnectedCh := make(chan struct{}, 1)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			if strings.TrimSpace(scanner.Text()) == "event: hub_connected" {
+				select {
+				case hubConnectedCh <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+
+	// 4. Bind the real Hub -> maesgate-agent automatically reports all 3 live clients as pending on Hub.
+	code, addResp := apiCall(t, http.MethodPost, agentTS.URL+"/api/v1/hubs", map[string]any{
+		"url":   hubTS.URL,
+		"alias": "main",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("bind hub = %d %+v", code, addResp)
+	}
+
+	// Wait for all 3 clients to appear as pending nodes on Hub.
+	var dshWebNodeID string
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		_, nodesResp := hubAdminCall(http.MethodGet, "/api/v1/auth/nodes", nil)
+		nodes, _ := nodesResp["nodes"].([]any)
+		seen := map[string]string{}
+		for _, raw := range nodes {
+			m, _ := raw.(map[string]any)
+			agentID, _ := m["agent_id"].(string)
+			status, _ := m["status"].(string)
+			nodeID, _ := m["node_id"].(string)
+			if agentID != "" {
+				seen[agentID] = status
+				if agentID == "dsh-web" {
+					dshWebNodeID = nodeID
+				}
+			}
+		}
+		if seen["dsh-web"] == "pending" && seen["dsh-desktop"] == "pending" && seen["antigravity-local"] == "pending" && dshWebNodeID != "" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if dshWebNodeID == "" {
+		t.Fatal("dsh-web did not appear as pending node on Hub after binding")
+	}
+	if !strings.HasPrefix(dshWebNodeID, "executor_dsh-web_") {
+		t.Fatalf("executor node_id must be role-prefixed (executor_dsh-web_*), got %q", dshWebNodeID)
+	}
+
+	// Task-system GET /api/v1/executors MUST hide BOTH unauthorized executors before approval!
+	code, execList := hubAdminCall(http.MethodGet, "/api/v1/executors", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/executors = %d", code)
+	}
+	if list, _ := execList["executors"].([]any); len(list) != 0 {
+		t.Fatalf("unauthorized executors must be invisible in task system GET /api/v1/executors, got %+v", list)
+	}
+
+	// 5. Admin approves ONLY dsh-web on Hub (leaving dsh-desktop pending).
+	code, approveResp := hubAdminCall(http.MethodPost, "/api/v1/auth/nodes/"+dshWebNodeID+"/approve", map[string]any{})
+	if code != http.StatusOK || approveResp["ok"] != true {
+		t.Fatalf("approve dsh-web = (%d, %+v)", code, approveResp)
+	}
+
+	// Wait for dsh-web to receive hub_connected on local SSE!
+	select {
+	case <-hubConnectedCh:
+	case <-time.After(8 * time.Second):
+		t.Fatal("timed out waiting for hub_connected on dsh-web local SSE after Hub approval")
+	}
+
+	// Wait for Hub GET /api/v1/executors to show dsh-web online & authorized, while STILL hiding dsh-desktop!
+	var sawDshWebOnline bool
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, listResp := hubAdminCall(http.MethodGet, "/api/v1/executors", nil)
+		list, _ := listResp["executors"].([]any)
+		for _, raw := range list {
+			m, _ := raw.(map[string]any)
+			if m["executor_id"] == "dsh-desktop" {
+				t.Fatalf("unauthorized dsh-desktop must NEVER appear in GET /api/v1/executors: %+v", m)
+			}
+			if m["executor_id"] == "dsh-web" && m["status"] == "online" && m["auth_status"] == "authorized" {
+				sawDshWebOnline = true
+			}
+		}
+		if sawDshWebOnline {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !sawDshWebOnline {
+		t.Fatal("approved dsh-web did not register online in Hub GET /api/v1/executors")
+	}
+
+	// Verify maesgate-agent overview reflects exact states: dsh-web online, dsh-desktop pending_approval.
+	code, ovAfter := apiCall(t, http.MethodGet, agentTS.URL+"/api/v1/overview", nil)
+	if code != http.StatusOK {
+		t.Fatalf("overview after approve = %d", code)
+	}
+	clientsAfter, _ := ovAfter["online_clients"].([]any)
+	webCard := findObjectBy(t, clientsAfter, "id", "dsh-web")
+	desktopCard := findObjectBy(t, clientsAfter, "id", "dsh-desktop")
+	if webCard["state"] != "online" || webCard["authorized"] != true {
+		t.Fatalf("expected dsh-web online+authorized in overview, got %+v", webCard)
+	}
+	if desktopCard["state"] != "pending_approval" || desktopCard["authorized"] != false {
+		t.Fatalf("expected dsh-desktop pending_approval in overview, got %+v", desktopCard)
+	}
+
+	// Verify Hub proxy: authorized dsh-web succeeds (200), unauthorized dsh-desktop is blocked (401).
+	if code, tasksResp := localCall(http.MethodGet, "/local/v1/clients/dsh-web/hub/api/v1/tasks", localSecret, nil); code != http.StatusOK || tasksResp["ok"] != true {
+		t.Fatalf("authorized dsh-web proxy failed: (%d, %+v)", code, tasksResp)
+	}
+	if code, _ := localCall(http.MethodGet, "/local/v1/clients/dsh-desktop/hub/api/v1/tasks", localSecret, nil); code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized dsh-desktop proxy expected 401, got %d", code)
+	}
+
+	// 6. Unbind Hub -> all 3 clients stay visible in maesgate-agent overview and immediately revert to unbound!
+	code, _ = apiCall(t, http.MethodDelete, agentTS.URL+"/api/v1/hubs/main", nil)
+	if code != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/hubs/main = %d", code)
+	}
+	code, ovUnbound := apiCall(t, http.MethodGet, agentTS.URL+"/api/v1/overview", nil)
+	if code != http.StatusOK {
+		t.Fatalf("overview after unbind = %d", code)
+	}
+	clientsUnbound, _ := ovUnbound["online_clients"].([]any)
+	for _, id := range []string{"dsh-web", "dsh-desktop", "antigravity-local"} {
+		c := findObjectBy(t, clientsUnbound, "id", id)
+		if c["state"] != "unbound" {
+			t.Fatalf("after unbind, expected %s state=unbound, got %+v", id, c)
+		}
+	}
+}
+
+func TestRepeatedOverviewRefreshNeverDuplicatesHubNodeID(t *testing.T) {
+	hubCore, err := server.New(server.Options{
+		HomeDir: t.TempDir(),
+		Logger:  log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	t.Cleanup(func() { _ = hubCore.Close() })
+	hubTS := httptest.NewServer(hubCore.Handler())
+	t.Cleanup(hubTS.Close)
+
+	setupResp, err := http.Post(hubTS.URL+"/api/v1/auth/setup", "application/json",
+		strings.NewReader(`{"username":"admin","password":"test-password-123","confirm_password":"test-password-123"}`))
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	var setupData map[string]any
+	_ = json.NewDecoder(setupResp.Body).Decode(&setupData)
+	_ = setupResp.Body.Close()
+	var cookie string
+	for _, c := range setupResp.Cookies() {
+		if c.Name == "maesgate_admin_session" {
+			cookie = c.Name + "=" + c.Value
+		}
+	}
+	csrf, _ := setupData["csrf_token"].(string)
+
+	store, err := agentcli.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	arch, err := store.RegisterAgent(agentcli.AgentIdentity{Host: "antigravity", Role: agentcli.RoleArchitect})
+	if err != nil {
+		t.Fatalf("RegisterAgent: %v", err)
+	}
+	ui, err := agentui.New(store)
+	if err != nil {
+		t.Fatalf("agentui.New: %v", err)
+	}
+	t.Cleanup(func() { ui.Close() })
+	agentTS := httptest.NewServer(ui.Handler())
+	t.Cleanup(agentTS.Close)
+
+	code, _ := apiCall(t, http.MethodPost, agentTS.URL+"/api/v1/hubs", map[string]any{"url": hubTS.URL, "alias": "main"})
+	if code != http.StatusCreated {
+		t.Fatalf("bind hub = %d", code)
+	}
+
+	// Refresh overview 5 times in a row -> node_id must stay 100% identical and Hub must hold ONLY 1 node.
+	var firstNodeID string
+	for i := 0; i < 5; i++ {
+		code, ov := apiCall(t, http.MethodGet, agentTS.URL+"/api/v1/overview", nil)
+		if code != http.StatusOK {
+			t.Fatalf("overview #%d = %d", i, code)
+		}
+		clients, _ := ov["online_clients"].([]any)
+		card := findObjectBy(t, clients, "id", arch.AgentID)
+		nid, _ := card["node_id"].(string)
+		if nid == "" {
+			t.Fatalf("overview #%d returned empty node_id", i)
+		}
+		if firstNodeID == "" {
+			firstNodeID = nid
+		} else if nid != firstNodeID {
+			t.Fatalf("overview #%d changed node_id from %q to %q", i, firstNodeID, nid)
+		}
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, hubTS.URL+"/api/v1/auth/nodes", nil)
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("X-CSRF-Token", csrf)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/auth/nodes: %v", err)
+	}
+	defer resp.Body.Close()
+	var nodesData map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&nodesData)
+	nodes, _ := nodesData["nodes"].([]any)
+	if len(nodes) != 1 {
+		t.Fatalf("expected exactly 1 stable node on Hub after 5 refreshes, got %d: %+v", len(nodes), nodes)
+	}
+	if !strings.HasPrefix(firstNodeID, "architect_antigravity_") {
+		t.Fatalf("architect node_id must be role-prefixed (architect_antigravity_*), got %q", firstNodeID)
+	}
+
+	// One-click approve Antigravity directly on Hub (WITHOUT clicking wait-auth or using Pairing Code):
+	// maesgate-agent's automatic architect approval listener must receive & save the Node Token immediately!
+	approveReq, _ := http.NewRequest(http.MethodPost, hubTS.URL+"/api/v1/auth/nodes/"+firstNodeID+"/approve", strings.NewReader(`{}`))
+	approveReq.Header.Set("Cookie", cookie)
+	approveReq.Header.Set("X-CSRF-Token", csrf)
+	approveReq.Header.Set("Content-Type", "application/json")
+	approveResp, err := http.DefaultClient.Do(approveReq)
+	if err != nil {
+		t.Fatalf("approve architect: %v", err)
+	}
+	var approveBody map[string]any
+	_ = json.NewDecoder(approveResp.Body).Decode(&approveBody)
+	_ = approveResp.Body.Close()
+	if approveResp.StatusCode != http.StatusOK || approveBody["ok"] != true {
+		t.Fatalf("approve architect = (%d, %+v)", approveResp.StatusCode, approveBody)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var archAuthorized bool
+	for time.Now().Before(deadline) {
+		_, ovAfter := apiCall(t, http.MethodGet, agentTS.URL+"/api/v1/overview", nil)
+		clientsAfter, _ := ovAfter["online_clients"].([]any)
+		card := findObjectBy(t, clientsAfter, "id", arch.AgentID)
+		if card["authorized"] == true && card["state"] == "online" {
+			archAuthorized = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !archAuthorized {
+		t.Fatal("architect did not automatically receive & activate Node Token after Hub one-click approve")
+	}
+
+	// Install guide must use universal --host/--role args, never leaking the random machine-specific agent_id.
+	code, guide := apiCall(t, http.MethodGet, agentTS.URL+"/api/v1/install-guide", nil)
+	if code != http.StatusOK {
+		t.Fatalf("install-guide = %d", code)
+	}
+	rawGuide, _ := json.Marshal(guide)
+	if strings.Contains(string(rawGuide), arch.AgentID) {
+		t.Fatalf("install-guide must use generic --host/--role commands, not machine-specific agent_id %q", arch.AgentID)
 	}
 }

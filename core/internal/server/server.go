@@ -417,6 +417,7 @@ func (s *Server) routes() {
 	// 内嵌控制台的本地静态资源。
 	mux.HandleFunc("GET /app.css", s.handleWebAsset("app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.handleWebAsset("app.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /assets/{name}", s.handleWebIconAsset)
 	mux.HandleFunc("GET /modules/{name}", s.handleWebModule)
 	mux.HandleFunc("GET /sdk/{name}", s.handleSDKModule)
 	// 主题发现与主题静态资源：公开只读（与静态资源同级），供登录页与首帧换肤使用。
@@ -473,6 +474,34 @@ func (s *Server) handleSDKModule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func validWebIconName(name string) bool {
+	if name == "" || !strings.HasSuffix(name, ".png") {
+		return false
+	}
+	if strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") || strings.ContainsRune(name, '\x00') {
+		return false
+	}
+	return true
+}
+
+// handleWebIconAsset 服务内嵌的品牌图标资源（仅 assets/<name>.png）。
+func (s *Server) handleWebIconAsset(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !validWebIconName(name) {
+		writeError(w, http.StatusNotFound, "not_found", "icon asset not found")
+		return
+	}
+	data, err := web.FS.ReadFile("assets/" + name)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "icon asset not found")
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)

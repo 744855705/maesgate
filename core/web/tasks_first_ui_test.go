@@ -35,7 +35,7 @@ func TestTasksFirstSidebarLayoutMarkers(t *testing.T) {
 		`data-tab="notify"`,
 		`data-tab="disaster"`,
 		`任务总览`,
-		`执行器与节点`,
+		`节点与授权`,
 		`Helper 留痕`,
 		`消息推送`,
 		`系统与容灾`,

@@ -31,7 +31,7 @@ const MAX_EXCERPT_CHARS = 10_000;
 const DEFAULT_CLIENT_INFO = {
   name: 'codex-maesgate-bridge',
   title: 'Codex MaesGate Bridge',
-  version: '2.0.1',
+  version: '3.0.0',
 };
 
 /**
@@ -70,7 +70,18 @@ export function startCodexBridge(options = {}) {
     ? raw.adapter
     : createCodexAdapter({ ...raw, logger });
   const helperExecutor = resolveHelperExecutor(raw, adapter, logger);
+  const env = raw.env && typeof raw.env === 'object' ? raw.env : process.env;
+  const hasExplicitServerUrl = Boolean(
+    (typeof raw.serverUrl === 'string' && raw.serverUrl.trim())
+    || (typeof env?.MAESGATE_URL === 'string' && env.MAESGATE_URL.trim()),
+  );
+  const localAgent = raw.localAgent !== undefined
+    ? Boolean(raw.localAgent)
+    : !hasExplicitServerUrl;
   const runtime = createBridgeRuntime(adapter, {
+    localAgent,
+    localAgentUrl: raw.localAgentUrl,
+    localAgentSecret: raw.localAgentSecret,
     serverUrl: raw.serverUrl,
     tokenPath: raw.tokenPath,
     reconnectBaseMs: raw.reconnectBaseMs,
@@ -80,7 +91,7 @@ export function startCodexBridge(options = {}) {
     questionTimeoutMs: raw.questionTimeoutMs,
     logger,
     instanceId: raw.instanceId,
-    env: raw.env,
+    env,
     helperExecutor,
     preClaim: raw.preClaim,
     hubAlias: raw.hubAlias,
